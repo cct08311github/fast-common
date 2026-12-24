@@ -1,4 +1,8 @@
 <Solution>
+  <Folder Name="/look/" />
+  <Folder Name="/look/csharp/">
+    <Project Path="look/csharp/Fast.Look.csproj" />
+  </Folder>
   <Folder Name="/protocol/" />
   <Folder Name="/protocol/csharp.peer/">
     <Project Path="protocol/csharp.peer/Fast.Protocol.Peer.csproj" />

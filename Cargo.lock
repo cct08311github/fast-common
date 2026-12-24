@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "fast-look"
+version = "0.1.0"
+
+[[package]]
 name = "fast-protocol"
 version = "0.1.0"
 dependencies = [

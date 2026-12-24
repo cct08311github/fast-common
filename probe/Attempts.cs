@@ -28,6 +28,30 @@ internal static unsafe partial class Attempts
         ("擷取螢幕", _ => ReadScreen()),
     ];
 
+    /// <summary>
+    /// '1' when it worked, '0' when it was refused, '?' when Windows gave no answer for some seconds, as it does with a
+    /// connection that is silently dropped.
+    /// </summary>
+    public static char Try(Func<Targets, bool> works, Targets targets)
+    {
+        const int patience = 4000;
+        var result = '?';
+        var trying = new Thread(() =>
+        {
+            try { result = works(targets) ? '1' : '0'; }
+            // Without windows, some libraries of Windows cannot be loaded at all.
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { result = '0'; }
+        }) { IsBackground = true };
+        trying.Start();
+        return trying.Join(patience) ? result : '?';
+    }
+
+    /// <summary>Ends this process even when an attempt is still stuck somewhere in Windows.</summary>
+    public static void End(uint code) => _ = TerminateProcess(-1, code);
+
+    /// <summary>A library that cannot be loaded is an error to report, not a message to show.</summary>
+    public static void ShowNoErrors() => _ = SetErrorMode(0x8003);
+
     private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, CreateNew = 1, OpenExisting = 3, DeleteOnClose = 0x04000000;
     private const uint KeyRead = 0x20019, KeyWrite = 0x20006, VirtualMemoryRead = 0x10;
 
@@ -139,6 +163,8 @@ internal static unsafe partial class Attempts
 
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint CreateFileW(string path, uint access, uint share, nint security, uint how, uint flags, nint template);
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+    [LibraryImport("kernel32")] private static partial int TerminateProcess(nint process, uint code);
+    [LibraryImport("kernel32")] private static partial uint SetErrorMode(uint mode);
     [LibraryImport("kernel32")] private static partial nint OpenProcess(uint access, int inherit, uint process);
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial int CreateProcessW(string program, nint command, nint process, nint thread, int inherit, uint flags, nint environment, nint folder, byte* start, nint* made);
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint LoadLibraryExW(string name, nint file, uint flags);

@@ -32,7 +32,7 @@ internal static class IsolationCheck
         try
         {
             var targets = new Attempts.Targets(file, (ushort)((IPEndPoint)listener.LocalEndpoint).Port, (uint)Environment.ProcessId);
-            var notShown = await Task.Run(() => Attempts.All.Where(a => !a.Works(targets)).Select(a => a.Name).ToList());
+            var notShown = await Task.Run(() => Attempts.All.Where(a => Attempts.Try(a.Works, targets) != '1').Select(a => a.Name).ToList());
             while (listener.Pending()) (await listener.AcceptSocketAsync()).Dispose();
             var results = new List<IsolationResult>();
             foreach (var kind in (ContainerKind[])[ContainerKind.Strict, ContainerKind.Ordinary])
@@ -62,7 +62,7 @@ internal static class IsolationCheck
             if (answer is null) return Failed(reader.Code is { } code ? $"讀取程式結束，代碼 0x{code:X8}" : "讀取程式沒有回應");
             var lines = Encoding.UTF8.GetString(answer).Split('\n');
             if (lines.Length != Attempts.All.Length + 3 || lines[0] != "ready" || lines[^2] != "end") return Failed("讀取程式的回覆不完整");
-            var worked = Attempts.All.Where((_, i) => lines[i + 1] != "0").Select(a => a.Name).ToList();
+            var worked = Attempts.All.Where((_, i) => lines[i + 1] == "1").Select(a => a.Name).ToList();
             return new(kind, null, worked, clock.Elapsed.TotalMilliseconds);
         }
         catch (IsolationException e) { return Failed($"無法啟動：步驟 {(int)e.Step}（{e.Step}），代碼 {e.NativeErrorCode}"); }

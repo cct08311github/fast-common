@@ -1,5 +1,5 @@
 [workspace]
-members = ["protocol/rust", "sandbox"]
+members = ["look/rust", "protocol/rust", "sandbox"]
 resolver = "2"
 
 [workspace.package]

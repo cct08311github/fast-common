@@ -31,13 +31,14 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release --no-fail-fast -- --show-output
 
-  supply-chain:
+  data-and-supply-chain:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - run: python3 look/make.py --check
       - run: cargo +stable install --locked cargo-deny@0.22.3
       - run: cargo deny --locked check
 
