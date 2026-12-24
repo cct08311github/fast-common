@@ -1,0 +1,168 @@
+//! What is asked of Windows when the program is created, and the proof afterwards that it was granted.
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::os::windows::io::OwnedHandle;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+use windows_sys::Win32::Security::{
+    EqualSid, FreeSid, GetTokenInformation, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
+    TokenIsLessPrivilegedAppContainer, PSID, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY,
+};
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::{
+    GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
+    PROCESS_MITIGATION_POLICY,
+};
+
+use crate::win::{last, ok, owned, raw, Code};
+
+/// One hex digit for each protection; 1 is "always on". From `UpdateProcThreadAttribute` of Windows.
+pub const MITIGATIONS: u64 = 0x1 // Data is never run, with the old exceptions switched off.
+    | 1 << 12 // End on a damaged heap.
+    | 1 << 16 // Random addresses,
+    | 1 << 20 // from the whole range.
+    | 1 << 24 // End on a wrong handle.
+    | 1 << 28 // No system calls for windows and graphics: no screen, no clipboard.
+    | 1 << 32 // No old-style plug-ins of other programs.
+    | 1 << 36 // No new code at run time.
+    | 1 << 48 // No fonts from outside.
+    | 1 << 52 // No libraries from the network,
+    | 1 << 56 // none written by programs with few rights,
+    | 1 << 60; // and those of Windows first.
+
+/// The identity of a container. It follows from the name alone, so nothing is written to the computer.
+pub struct Container(PSID);
+
+impl Container {
+    pub fn named(name: &[u16]) -> Result<Self, Code> {
+        let mut sid = null_mut();
+        // SAFETY: the name ends with a zero, and Windows fills in the pointer.
+        let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
+        if result < 0 {
+            Err(result as u32)
+        } else {
+            Ok(Self(sid))
+        }
+    }
+
+    pub fn sid(&self) -> PSID {
+        self.0
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // SAFETY: made by DeriveAppContainerSidFromAppContainerName, which asks for this.
+        unsafe { FreeSid(self.0) };
+    }
+}
+
+/// A job for one process that ends with the last handle to it. It has no limits on the user interface: with those,
+/// Windows does not allow a job inside another job, and there would be no start where one already exists.
+pub fn job(memory: usize) -> Result<OwnedHandle, Code> {
+    // SAFETY: both arguments may be null.
+    let job = unsafe { owned(CreateJobObjectW(null(), null())) }?;
+    // SAFETY: a structure of numbers, for which zero means "not set".
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_JOB_MEMORY
+        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.JobMemoryLimit = memory;
+    let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+    // SAFETY: the pointer and the size describe `limits`.
+    ok(unsafe {
+        SetInformationJobObject(raw(&job), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)
+    })?;
+    Ok(job)
+}
+
+pub fn check_job(process: &OwnedHandle, job: &OwnedHandle) -> Result<(), Code> {
+    let mut inside = 0;
+    // SAFETY: both handles are open.
+    ok(unsafe { IsProcessInJob(raw(process), raw(job), &mut inside) })?;
+    confirm(inside != 0)
+}
+
+pub fn check_container(process: &OwnedHandle, container: &Container, strict: bool) -> Result<(), Code> {
+    let mut token = null_mut();
+    // SAFETY: the handle is open, and Windows fills in the pointer.
+    ok(unsafe { OpenProcessToken(raw(process), TOKEN_QUERY, &mut token) })?;
+    // SAFETY: just opened for us.
+    let token = unsafe { owned(token) }?;
+
+    confirm(number(&token, TokenIsAppContainer)? != 0)?;
+    let sid = answer(&token, TokenAppContainerSid)?;
+    // SAFETY: Windows answers with this structure; the text it points to is in the same buffer.
+    let sid = unsafe { (*sid.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+    // SAFETY: neither is null.
+    confirm(!sid.is_null() && unsafe { EqualSid(sid, container.sid()) } != 0)?;
+    let capabilities = answer(&token, TokenCapabilities)?;
+    // SAFETY: as above.
+    confirm(unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } == 0)?;
+    if strict {
+        confirm(number(&token, TokenIsLessPrivilegedAppContainer)? != 0)?;
+    }
+    Ok(())
+}
+
+pub fn check_mitigations(process: &OwnedHandle) -> Result<(), Code> {
+    // The lowest bit of each is "on", except for loading: no network, no low label, those of Windows first.
+    for (policy, wanted) in [
+        (ProcessSystemCallDisablePolicy, 0x1),
+        (ProcessDynamicCodePolicy, 0x1),
+        (ProcessExtensionPointDisablePolicy, 0x1),
+        (ProcessImageLoadPolicy, 0x7),
+        (ProcessChildProcessPolicy, 0x1),
+    ] {
+        confirm(mitigation(process, policy)? & wanted == wanted)?;
+    }
+    Ok(())
+}
+
+fn mitigation(process: &OwnedHandle, policy: PROCESS_MITIGATION_POLICY) -> Result<u32, Code> {
+    let mut flags = 0u32;
+    // SAFETY: each policy that is asked for is one 32-bit number.
+    ok(unsafe { GetProcessMitigationPolicy(raw(process), policy, (&raw mut flags).cast(), size_of::<u32>()) })?;
+    Ok(flags)
+}
+
+fn number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u32, Code> {
+    let (mut value, mut length) = (0u32, 0);
+    // SAFETY: the answer is one 32-bit number.
+    ok(unsafe {
+        GetTokenInformation(raw(token), class, (&raw mut value).cast(), size_of::<u32>() as u32, &mut length)
+    })?;
+    Ok(value)
+}
+
+/// An answer of any length, aligned for the pointers in it.
+fn answer(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<*const c_void>, Code> {
+    let mut length = 0;
+    // SAFETY: with no room, Windows only says how much it needs.
+    unsafe { GetTokenInformation(raw(token), class, null_mut(), 0, &mut length) };
+    if length == 0 {
+        return Err(last());
+    }
+    let mut buffer: Vec<*const c_void> = vec![null(); (length as usize).div_ceil(size_of::<*const c_void>()).max(2)];
+    // SAFETY: the buffer has at least `length` bytes.
+    ok(unsafe { GetTokenInformation(raw(token), class, buffer.as_mut_ptr().cast(), length, &mut length) })?;
+    Ok(buffer)
+}
+
+fn confirm(holds: bool) -> Result<(), Code> {
+    if holds {
+        Ok(())
+    } else {
+        Err(ERROR_INVALID_DATA)
+    }
+}

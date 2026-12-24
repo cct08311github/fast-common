@@ -1,0 +1,155 @@
+# How the Fast tools talk to each other
+
+Version 1. This file is the only description of the format; the tools link to it. `cases/` holds samples that every implementation must pass. Where this text and a sample differ, that is a mistake in one of them and must be reported, not worked around.
+
+The tools are independent programs. One may ask another to open a window and fill something in. **No action runs a program, signs in, saves, deletes, moves, unlocks or hands out a password**, and none will be added that does.
+
+## 1. The way
+
+There are two ways for the same text.
+
+1. **The named pipe** of the other program, when it is already open. One request per connection. In front of the request and of the answer stands its length in bytes as an unsigned 32-bit little-endian number.
+2. **`X.exe --request`**, when the pipe does not exist. The request goes to standard input without a length and ends with the end of the input. The answer comes on standard output, which the program then closes. When standard input is not a pipe, it ends at once with exit code 2. The exit code is 0 whenever an answer was written.
+
+`X.exe --capabilities` prints one JSON object and opens no window:
+
+```json
+{"version":1,"program":"FastPdf","program_version":"1.8.0","actions":["compare","open"]}
+```
+
+An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The answer may be remembered together with the path, size and time of the program file. What is not listed in `actions` is not offered to the user.
+
+- **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
+- **Time**: 5 s for the whole exchange, 1 s for `status` and `search`. The receiver answers as soon as it has checked the request, and asks its user afterwards.
+- **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe. When that pipe cannot be used for 2 s, it answers with code 7 and opens no second window.
+
+## 2. The text
+
+One JSON object (RFC 8259), at most **1 MiB** (1,048,576 bytes). Only `capture` may have up to **32 MiB**; a program that does not offer `capture` refuses more than 1 MiB. The length is checked before memory is reserved. A program that offers `capture` reserves memory only as bytes arrive.
+
+Reading is strict, and the same in every program. The whole text is code 1 when any of these holds, also inside fields that nobody knows:
+
+- it is not valid UTF-8, or starts with a byte order mark;
+- something other than white space follows the object, or the outermost value is not an object;
+- one object has the same name twice, compared after resolving escapes;
+- a `\u` escape gives half a surrogate pair;
+- `null` stands anywhere;
+- a number has a fraction or an exponent, is `-0`, or is outside −(2^53−1) to 2^53−1;
+- objects and lists are nested deeper than 8, the outermost counting as 1.
+
+An empty or missing text is code 1 as well.
+
+## 3. The request
+
+| Field | Meaning |
+|---|---|
+| `version` | the number 1 |
+| `request_id` | 1 to 64 characters from `A-Z a-z 0-9 -`, new for each request |
+| `action` | see section 5 |
+
+Further fields belong to the action. Unknown fields are ignored. **A new field that the receiver must understand raises `version`.**
+
+The receiver checks in this order and answers with the first thing that is wrong: length (2), text (1), `request_id` (1), `version` (3), `action` (4), the fields of the action (1), paths (5). A `version` that is missing or not a whole number is code 1. A field with the wrong type is code 1.
+
+## 4. The answer
+
+```json
+{"version":1,"request_id":"7f3a","code":0,"message":"","result":{}}
+```
+
+`message` and `result` may be missing. `request_id` is that of the request, or empty when it could not be read. The caller reads the answer as strictly as the receiver reads the request, refuses another `request_id`, and shows `message` only as plain text of at most 1,000 characters.
+
+| Code | Meaning |
+|---|---|
+| 0 | taken over and handed to the window. **It never means that something has been opened or done** |
+| 1 | the request is malformed |
+| 2 | too large |
+| 3 | version not supported |
+| 4 | action not supported, or switched off by the user |
+| 5 | path not accepted |
+| 6 | cancelled by the user |
+| 7 | busy, or timed out |
+| 8 | check failed: what the request says about a file does not hold |
+
+An unknown code is a failure like any other. The numbers are given out here and never used again for something else.
+
+## 5. Actions
+
+Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1; **a column counts Unicode code points**, not UTF-16 units.
+
+A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` is the serial number of the volume as 16 and `file_id` the id of the file as 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. All zeros or all `f` mean "not known", the same as leaving them out, and are never compared.
+
+| Action | Taken by | Fields |
+|---|---|---|
+| `open` | FastEdit, FastPdf | `files`: files, each with `line`?, `column`?, `page`?. `temporary`?: true keeps them out of recent files, history and the next restore |
+| `compare` | FastEdit, FastPdf | `files`: exactly two, the older first |
+| `merge` | FastPdf | `files` in the order wanted |
+| `word` | FastPdf | `files` to turn into Word documents |
+| `batch` | FastPdf | `files` for the batch window |
+| `find` | FastFiles, FastPdf | `text`?, `folder`?. Opens the search window and fills it in, starts nothing |
+| `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were; `truncated`: whether some are left out |
+| `replace` | FastEdit | `files`, `search`, `replacement` (may be empty), `regex`?, `match_case`?, `whole_word`?, all false unless given. Only fills in; the user starts it |
+| `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less` |
+| `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. Nothing unsaved is closed, no connection is ended or made |
+| `status` | FastEdit | `files`. `result.states` has one entry for each, in the same order: `closed`, `open`, `dirty` or `unknown` |
+| `moved` | FastEdit | `from`, `to`: files |
+| `reveal` | FastFiles | `path`. Shows the folder with the entry selected |
+| `collect` | FastFiles | `files` for the basket. Nothing is touched |
+| `search` | FastFiles, FastRemote | `text`, `limit` from 1 to 20. `result.items`: a list of `{"id", "name", "kind", "modified"?, "folder"?}` |
+| `show_results` | FastNotes | `text`, `x`, `y`, `width`, `height` in pixels of the whole desktop, `x` and `y` may be negative. Shows its own panel there; the answer has no titles and no count |
+| `open_item` | FastFiles, FastNotes, FastRemote | `id`. FastFiles only selects it, FastRemote only selects the host |
+| `capture` | FastNotes | at least one of `text` (up to 1,000,000 characters), `image`, `files`; and `source`: `{"program", "title"?, "path"?}`. Goes to the inbox only |
+| `lock` | FastNotes, FastVault | none. There is no action to unlock |
+
+**`status`**: path **or** identity is enough for a match, so a file opened through another drive letter is found. For a folder, the state is the strongest of everything open below it: `dirty`, then `open`, then `closed`. `unknown` means that the receiver cannot say. The caller shows a missing answer as "cannot be confirmed", never as saved.
+
+**`moved`**: the receiver compares with what it noted when it opened the file. On the same volume the id of `to` must be the noted one; across volumes size and time must agree. When the id is not known the tab does not follow. If the check fails the answer is code 8 and the tab stays as it was. After a move across volumes the receiver compares the content before it overwrites.
+
+**`search`** is the only action that hands names to another program, and any program of the same user can ask. So it can be switched off: then it is missing from `--capabilities` and answered with code 4, and the caller does not ask again. It is on by default only when FastHub is installed. A receiver answers at most 20 a second and gives code 7 beyond that. `kind` is `file`, `folder` or `host`. `id` is 1 to 128 characters from `A-Z a-z 0-9 -`, says nothing about the thing it stands for, and need not outlive the receiver. `modified` is a time in UTC such as `2026-01-31T08:15:00Z`. `folder` is the name of the last folder only; there is never a full path, an address or an account.
+
+**`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. The number of bytes must be exactly width × height × 3, so there is never any `=`. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
+
+## 6. Paths
+
+A path must mean the same file for both programs. Windows silently changes some names: `a.txt.` becomes `a.txt`. The sender does not send such a path and says that the name cannot be handed over. The receiver answers with code 5 and **never corrects a path**. Accepted is only:
+
+- `X:\` with a letter, or `\\server\share`, followed by parts separated by one `\`. No `/`, no `\` at the end except in `X:\`;
+- at most 32,000 UTF-16 units, each part at most 255;
+- no part that is empty, `.` or `..`, or that ends with a dot or a space;
+- none of `< > : " | ? *` and no character below U+0020 in a part, a server or a share. So there are no device paths and no streams;
+- no part whose name up to the first dot, without spaces at its end, is a device, in upper or lower case: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM` or `LPT` with one digit or one of `¹ ² ³`;
+- no `@` in the server, which would make Windows use HTTP, and no share named `pipe`, `mailslot` or `IPC$`.
+
+Whoever is asked to open something on **a server that is not in use** asks the user first, because reaching it already sends a sign-in. This is decided from the text and from the list of connections on this computer, without touching the server. A mapped drive letter counts as its server.
+
+Nothing from a request ever becomes part of a command line.
+
+## 7. The pipe
+
+`\\.\pipe\Fast.1.<program>.<SID>.<session>.<integrity>`, for example `\\.\pipe\Fast.1.FastPdf.S-1-5-21-1-2-3-1001.1.8192`. The number behind `Fast` is the version of this section. `integrity` is the last number of the integrity level of the token.
+
+**The receiver** makes the pipe
+- as the first one of that name, and gives up when there already is one;
+- with remote clients rejected; access for the current user only, and denied for NETWORK;
+- with at most 4 connections at a time, off the thread of its window;
+- and reads the integrity level from the token of the caller. Another level than its own gets no answer.
+
+It does not check which program the caller is.
+
+**The caller**, before it sends the first byte,
+- opens the pipe so that the receiver may identify but not act as the user (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`);
+- checks that the owner of the pipe is the current user and that the integrity label of the pipe is not lower than its own level; a pipe without a label counts as medium;
+- compares the program file of the receiver with the one it means. This avoids mistakes and is no protection;
+- lets that process take the front (`AllowSetForegroundWindow`).
+
+**A program raised by User Account Control** (token of type `TokenElevationTypeFull`, or a type that cannot be read) makes no pipe, sends nothing and takes no request. Where User Account Control is switched off the type is `Default` and everything works as usual.
+
+The other program is found by the full path the user has set, or in the same installation folder. Never through PATH or the current folder.
+
+**What this does not protect against:** another program of the same user. It can start these programs with a path anyway and can, with effort, pretend to be one of them. Safety comes from actions that do no harm and from distrusting everything that is received, not from knowing who sent it.
+
+## 8. The samples
+
+- `cases/requests.json`: texts, each with the code a receiver must give that offers every action. `text` is the request as it is; `hex` is used where the bytes are not valid text. `repeat` puts a text together from `before`, `count` times `part`, and `after`.
+- `cases/answers.json`: the same for answers to the request `q1`, with `valid`.
+- `cases/paths.json`: paths, with `accepted`. `units` is used where the path is not valid UTF-16.

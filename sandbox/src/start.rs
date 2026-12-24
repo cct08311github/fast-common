@@ -1,0 +1,299 @@
+//! The one way to start a program with few rights.
+use std::ffi::{c_void, OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::mem::{size_of, size_of_val};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::OwnedHandle;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    SetHandleInformation, ERROR_INVALID_PARAMETER, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
+use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
+    DETACHED_PROCESS, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+};
+
+use crate::limits::{self, Container};
+use crate::win::{last, ok, owned, raw, wide, Code};
+
+/// How little the container may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Not even what Windows opens to all containers.
+    Strict,
+    /// Also some system files, common registry keys and COM objects.
+    Ordinary,
+}
+
+pub struct Launch<'a> {
+    /// The full path of the program. It gets no arguments; what to do comes through its input.
+    pub program: &'a Path,
+    /// Programs with the same name can reach each other, so two that must not get two names.
+    pub container: &'a str,
+    pub kind: Kind,
+    /// The most memory it may use, in bytes.
+    pub memory: usize,
+}
+
+/// Where a start failed. The numbers are part of the interface for C#.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Step {
+    Arguments = 1,
+    Container = 2,
+    Job = 3,
+    Pipes = 4,
+    Attributes = 5,
+    Create = 6,
+    CheckJob = 7,
+    CheckContainer = 8,
+    CheckMitigations = 9,
+    Resume = 10,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub step: Step,
+    /// The error number of Windows.
+    pub code: Code,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?} failed: {}", self.step, io::Error::from_raw_os_error(self.code as i32))
+    }
+}
+
+impl std::error::Error for Failure {}
+
+trait At<T> {
+    fn at(self, step: Step) -> Result<T, Failure>;
+}
+
+impl<T> At<T> for Result<T, Code> {
+    fn at(self, step: Step) -> Result<T, Failure> {
+        self.map_err(|code| Failure { step, code })
+    }
+}
+
+/// A running program. Dropping it ends the program.
+pub struct Child {
+    /// Closing it tells the program that the input is complete.
+    pub input: Option<File>,
+    pub output: File,
+    pub(crate) process: OwnedHandle,
+    pub(crate) job: OwnedHandle,
+}
+
+impl Child {
+    /// The exit code, or None when the program still runs after that time.
+    pub fn wait(&self, limit: Duration) -> io::Result<Option<u32>> {
+        let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(raw(&self.process), limit) } {
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                // SAFETY: the handle is open.
+                ok(unsafe { GetExitCodeProcess(raw(&self.process), &mut code) })
+                    .map_err(|_| io::Error::last_os_error())?;
+                Ok(Some(code))
+            }
+            WAIT_TIMEOUT => Ok(None),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub fn end(&self) {
+        // SAFETY: the handle is open. A program that has already ended makes no difference.
+        unsafe { TerminateJobObject(raw(&self.job), 1) };
+    }
+}
+
+pub fn start(launch: &Launch) -> Result<Child, Failure> {
+    let wrong = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
+    if !launch.program.is_absolute() || launch.memory == 0 {
+        return Err(wrong);
+    }
+    let program = wide(launch.program.as_os_str()).ok_or(wrong)?;
+    // The program reads its own path from here. A quotation mark cannot be part of a path.
+    let mut command = wide(&quoted(launch.program.as_os_str())).ok_or(wrong)?;
+    let name = wide(OsStr::new(launch.container)).ok_or(wrong)?;
+
+    let container = Container::named(&name).at(Step::Container)?;
+    let job = limits::job(launch.memory).at(Step::Job)?;
+    let (child_input, input) = pipe().at(Step::Pipes)?;
+    let (output, child_output) = pipe().at(Step::Pipes)?;
+    let handed = [raw(&child_input), raw(&child_output)];
+    for handle in handed {
+        // SAFETY: the handle is open.
+        ok(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }).at(Step::Pipes)?;
+    }
+    let system = system_folder().at(Step::Arguments)?;
+    let environment = environment(&system);
+    let system = wide(&system).ok_or(wrong)?;
+
+    // Windows keeps pointers to all of these until the program is created.
+    let capabilities = SECURITY_CAPABILITIES {
+        AppContainerSid: container.sid(),
+        Capabilities: null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    };
+    let jobs = [raw(&job)];
+    const NO_CHILDREN: u32 = 1; // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
+    const OPT_OUT: u32 = 1; // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
+    let mut attributes = Attributes::with_room(6).at(Step::Attributes)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities).at(Step::Attributes)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs).at(Step::Attributes)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handed).at(Step::Attributes)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &limits::MITIGATIONS).at(Step::Attributes)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &NO_CHILDREN).at(Step::Attributes)?;
+    if launch.kind == Kind::Strict {
+        attributes.set(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &OPT_OUT).at(Step::Attributes)?;
+    }
+
+    // SAFETY: structures of numbers and pointers, for which zero means "not set".
+    let (mut info, mut made): (STARTUPINFOEXW, PROCESS_INFORMATION) = unsafe { std::mem::zeroed() };
+    info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    info.StartupInfo.hStdInput = handed[0];
+    info.StartupInfo.hStdOutput = handed[1];
+    info.lpAttributeList = attributes.list();
+    // SAFETY: all texts end with a zero, and everything the attributes point to lives until after the call.
+    let created = unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
+            system.as_ptr(),
+            &raw const info.StartupInfo,
+            &mut made,
+        )
+    };
+    ok(created).at(Step::Create)?;
+    // SAFETY: Windows has just given both handles to us.
+    let (process, thread) = unsafe { (owned(made.hProcess), owned(made.hThread)) };
+    // From here on, leaving early ends the program.
+    let process = Suspended(process.at(Step::Create)?);
+    let thread = thread.at(Step::Create)?;
+
+    limits::check_job(&process.0, &job).at(Step::CheckJob)?;
+    limits::check_container(&process.0, &container, launch.kind == Kind::Strict).at(Step::CheckContainer)?;
+    limits::check_mitigations(&process.0).at(Step::CheckMitigations)?;
+
+    // SAFETY: the handle is open.
+    if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
+        return Err(Failure { step: Step::Resume, code: last() });
+    }
+    Ok(Child { input: Some(File::from(input)), output: File::from(output), process: process.running(), job })
+}
+
+/// Ends the program unless every check has passed. The job would do so too, but only if the program is in it.
+struct Suspended(OwnedHandle);
+
+impl Suspended {
+    fn running(self) -> OwnedHandle {
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the handle has one owner.
+        unsafe { std::ptr::read(&this.0) }
+    }
+}
+
+impl Drop for Suspended {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open.
+        unsafe { TerminateProcess(raw(&self.0), 1) };
+    }
+}
+
+/// The end to read from and the end to write to. Neither is inherited yet.
+fn pipe() -> Result<(OwnedHandle, OwnedHandle), Code> {
+    const ROOM: u32 = 64 * 1024;
+    let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
+    // SAFETY: Windows fills in both.
+    ok(unsafe { CreatePipe(&mut read, &mut write, null(), ROOM) })?;
+    // SAFETY: just made for us.
+    unsafe { Ok((owned(read)?, owned(write)?)) }
+}
+
+fn quoted(path: &OsStr) -> OsString {
+    let mut text = OsString::from("\"");
+    text.push(path);
+    text.push("\"");
+    text
+}
+
+fn system_folder() -> Result<OsString, Code> {
+    let mut buffer = [0u16; 260];
+    // SAFETY: the size is that of the buffer.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(last());
+    }
+    Ok(OsString::from_wide(&buffer[..length]))
+}
+
+/// Only what Windows itself needs. The variables of the user stay out: they name the user, folders and servers.
+fn environment(system: &OsStr) -> Vec<u16> {
+    let windows = Path::new(system).parent().map(Path::as_os_str).unwrap_or(system);
+    let mut block = Vec::new();
+    // Windows wants them in the order of the alphabet.
+    for (name, value) in [("PATH=", system), ("SystemRoot=", windows), ("windir=", windows)] {
+        let mut entry = OsString::from(name);
+        entry.push(value);
+        block.extend(wide(&entry).unwrap_or_default());
+    }
+    block.push(0);
+    block
+}
+
+/// The list of extra settings for a new program.
+struct Attributes(Vec<usize>);
+
+impl Attributes {
+    fn with_room(count: u32) -> Result<Self, Code> {
+        let mut size = 0;
+        // SAFETY: with no list, Windows only says how much room it needs.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
+        let mut room = vec![0usize; size.div_ceil(size_of::<usize>())];
+        // SAFETY: the room has at least `size` bytes.
+        ok(unsafe { InitializeProcThreadAttributeList(room.as_mut_ptr().cast(), count, 0, &mut size) })?;
+        Ok(Self(room))
+    }
+
+    fn list(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.0.as_mut_ptr().cast()
+    }
+
+    /// `value` must live until the program is created: only a pointer to it is kept.
+    fn set<T>(&mut self, kind: u32, value: &T) -> Result<(), Code> {
+        let place = std::ptr::from_ref(value).cast::<c_void>();
+        // SAFETY: the pointer and the size describe `value`.
+        ok(unsafe {
+            UpdateProcThreadAttribute(self.list(), 0, kind as usize, place, size_of_val(value), null_mut(), null())
+        })
+    }
+}
+
+impl Drop for Attributes {
+    fn drop(&mut self) {
+        // SAFETY: made in `with_room`.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}

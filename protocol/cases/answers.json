@@ -1,0 +1,22 @@
+{
+  "about": "See SPEC.md. Each is an answer to the request q1.",
+  "cases": [
+    {"name": "smallest", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0}"},
+    {"name": "with everything", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"message\":\"\",\"result\":{\"states\":[\"open\",\"dirty\"]}}"},
+    {"name": "refused", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":5,\"message\":\"path not accepted\"}"},
+    {"name": "refused without an id, because the request could not be read", "valid": true, "text": "{\"version\":1,\"request_id\":\"\",\"code\":1}"},
+    {"name": "taken over without an id", "valid": false, "text": "{\"version\":1,\"request_id\":\"\",\"code\":0}"},
+    {"name": "unknown code", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":99}"},
+    {"name": "unknown field", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"x\":1}"},
+    {"name": "answer to something else", "valid": false, "text": "{\"version\":1,\"request_id\":\"q2\",\"code\":0}"},
+    {"name": "no code", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\"}"},
+    {"name": "code is a text", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":\"0\"}"},
+    {"name": "negative code", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":-1}"},
+    {"name": "other version", "valid": false, "text": "{\"version\":2,\"request_id\":\"q1\",\"code\":0}"},
+    {"name": "result is a list", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"result\":[]}"},
+    {"name": "message is null", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"message\":null}"},
+    {"name": "code given twice", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"code\":5}"},
+    {"name": "cut off", "valid": false, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0"},
+    {"name": "empty", "valid": false, "text": ""}
+  ]
+}
