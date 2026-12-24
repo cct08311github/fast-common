@@ -4,6 +4,7 @@
     <RootNamespace>Fast.Read</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="FastRead" />
     <InternalsVisibleTo Include="Fast.Read.Tests" />
   </ItemGroup>
 </Project>

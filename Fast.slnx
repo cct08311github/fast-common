@@ -15,5 +15,8 @@
   </Folder>
   <Project Path="probe/app/FastProbe.csproj" />
   <Project Path="probe/reader/FastProbe.Reader.csproj" />
+  <Project Path="read/core/Fast.Read.Core.csproj" />
+  <Project Path="read/reader/FastRead.csproj" />
+  <Project Path="read/tests/Fast.Read.Tests.csproj" />
   <Project Path="sandbox/csharp/Fast.Sandbox.csproj" />
 </Solution>

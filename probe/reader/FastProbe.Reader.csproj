@@ -10,7 +10,5 @@
   <ItemGroup>
     <Compile Include="../Attempts.cs" />
   </ItemGroup>
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
-    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
-  </ItemGroup>
+  <Import Project="../../sandbox/csharp/Fast.Sandbox.Reader.targets" />
 </Project>

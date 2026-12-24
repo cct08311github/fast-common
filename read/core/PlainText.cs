@@ -131,8 +131,11 @@ internal static class PlainText
             if (length > 0) runs.Add(encoding.GetString(line[..length]));
             line = line[length..];
             if (line.IsEmpty) break;
-            var bad = 1;
-            while (bad < line.Length && Whole(line[bad..Math.Min(bad + 4, line.Length)], encoding) == 0) bad++;
+            // UTF-16 goes on at the next pair of bytes, everything else at the next byte.
+            var step = encoding is UnicodeEncoding ? 2 : 1;
+            var bad = step;
+            while (bad < line.Length && Whole(line[bad..Math.Min(bad + 4, line.Length)], encoding) == 0) bad += step;
+            bad = Math.Min(bad, line.Length);
             runs.Add(Convert.ToHexString(line[..bad]), RunMarks.Unreadable);
             line = line[bad..];
         }

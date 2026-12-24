@@ -109,13 +109,19 @@ internal static unsafe partial class Attempts
         const uint localServer = 4;
         var unknown = new Guid("00000000-0000-0000-C000-000000000046");
         nint made;
-        _ = CoInitializeEx(0, 0);
-        if (CoCreateInstance(&kind, 0, localServer, &unknown, &made) < 0) return false;
+        var begin = (delegate* unmanaged[Stdcall]<nint, uint, int>)Export("ole32.dll", "CoInitializeEx");
+        var create = (delegate* unmanaged[Stdcall]<Guid*, nint, uint, Guid*, nint*, int>)Export("ole32.dll", "CoCreateInstance");
+        // The library that ole32 only passes this on to can be there without it.
+        if (create is null) create = (delegate* unmanaged[Stdcall]<Guid*, nint, uint, Guid*, nint*, int>)Export("combase.dll", "CoCreateInstance");
+        if (begin is null) begin = (delegate* unmanaged[Stdcall]<nint, uint, int>)Export("combase.dll", "CoInitializeEx");
+        if (begin is null || create is null) return false;
+        _ = begin(0, 0);
+        if (create(&kind, 0, localServer, &unknown, &made) < 0) return false;
         ((delegate* unmanaged[Stdcall]<nint, uint>)(*(nint**)made)[2])(made);
         return true;
     }
 
-    // Loaded by name when they are used: a program without windows must not need this library to start.
+    // Loaded by name when they are used: a program that needs these libraries to start does not start in the container.
     private static nint User(string name) => Export("user32.dll", name);
 
     private static nint Export(string library, string name)
@@ -175,6 +181,4 @@ internal static unsafe partial class Attempts
     [LibraryImport("ws2_32")] private static partial nint WSASocketW(int family, int kind, int protocol, nint info, uint group, uint flags);
     [LibraryImport("ws2_32")] private static partial int connect(nint socket, byte* address, int length);
     [LibraryImport("ws2_32")] private static partial int closesocket(nint socket);
-    [LibraryImport("ole32")] private static partial int CoInitializeEx(nint reserved, uint kind);
-    [LibraryImport("ole32")] private static partial int CoCreateInstance(Guid* kind, nint outer, uint where, Guid* id, nint* made);
 }

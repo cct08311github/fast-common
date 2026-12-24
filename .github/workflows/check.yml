@@ -60,6 +60,7 @@ jobs:
       - run: cargo build --locked --release -p fast-protocol --example peer
       - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
+      - run: dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
 
   probe:
     runs-on: windows-latest
@@ -83,7 +84,10 @@ jobs:
         shell: pwsh
         run: |
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | Select-Object -Last 1
-          & $vs /imports artifacts/FastProbe/reader/FastProbe.Reader.exe | Select-String '^    \S+\.dll|^ +[0-9A-F]+ (Co|Reg|WSA)\w+'
+          $needs = & $vs /dependents artifacts/FastProbe/reader/FastProbe.Reader.exe | Select-String '^ +\S+\.dll$' | ForEach-Object { $_.Line.Trim() }
+          $needs
+          # These cannot be loaded in the container.
+          if ($needs -match '^(ole32|user32|gdi32|combase|shell32)\.dll$') { throw 'The reader cannot start in the container.' }
       - name: Try the isolation
         shell: pwsh
         run: |
