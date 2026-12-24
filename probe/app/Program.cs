@@ -1,4 +1,9 @@
 using System.Text;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Styling;
+using Avalonia.Themes.Fluent;
 
 namespace Fast.Probe;
 
@@ -8,14 +13,34 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows()) return 1;
-        // For the automatic checks: only the first part, written to a file. 0 when at least one kind of container holds.
-        if (args is ["--isolation", var output])
+        switch (args)
         {
-            var (results, notShown) = IsolationCheck.Run().GetAwaiter().GetResult();
-            var lines = results.Select(IsolationCheck.Describe).Append($"對照組做不到：{string.Join("、", notShown)}");
-            File.WriteAllLines(output, lines, Encoding.UTF8);
-            return results.Any(r => r.Holds) ? 0 : 3;
+            // For the automatic checks: only the first part, written to a file. 0 when both kinds of container hold.
+            case ["--isolation", var output]:
+                var (results, notShown) = IsolationCheck.Run().GetAwaiter().GetResult();
+                File.WriteAllLines(output, results.Select(IsolationCheck.Describe).Append($"對照組做不到：{string.Join("、", notShown)}"), Encoding.UTF8);
+                return results.All(r => r.Holds) ? 0 : 3;
+            // Started by the second part after consent. Does nothing else.
+            case ["--raised"]:
+                return Environment.IsPrivilegedProcess ? 0 : 3;
+            default:
+                return AppBuilder.Configure<App>().UsePlatformDetect().With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] })
+                    .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
         }
-        return 1;
+    }
+
+    private sealed class App : Application
+    {
+        public override void Initialize()
+        {
+            Styles.Add(new FluentTheme());
+            RequestedThemeVariant = ThemeVariant.Light;
+        }
+
+        public override void OnFrameworkInitializationCompleted()
+        {
+            if (OperatingSystem.IsWindows() && ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.MainWindow = new ProbeWindow();
+            base.OnFrameworkInitializationCompleted();
+        }
     }
 }

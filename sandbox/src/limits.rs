@@ -6,13 +6,11 @@ use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, ERROR_INVALID_DATA};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-};
+use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetTokenInformation, SecurityIdentification,
     TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
@@ -59,29 +57,30 @@ fn code(result: i32) -> Result<(), Code> {
 
 impl Container {
     /// Windows starts nothing in a container that it has no profile of: a folder and a registry key of the user, which
-    /// only containers with this name can reach. The first start makes it.
-    pub fn named(name: &[u16]) -> Result<Self, Code> {
-        // Two first starts at the same moment disturb each other. In one program they take turns, and one that is
-        // disturbed by another program tries again.
+    /// only containers with this name can reach. Each start makes a new one, so that nothing of the document before is
+    /// left. The caller makes sure that no program runs in the container.
+    pub fn fresh(name: &[u16]) -> Result<Self, Code> {
+        // Making two at the same moment fails now and then, also in another program.
         static TURN: Mutex<()> = Mutex::new(());
         const TRIES: u32 = 5;
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut sid, text) = (null_mut(), name.as_ptr());
-        for left in (0..TRIES).rev() {
-            // SAFETY: the name ends with a zero, and Windows fills in the pointer.
-            match code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) }) {
+        let mut left = TRIES;
+        loop {
+            let made = Self::forget(name).and_then(|()| {
+                // SAFETY: the name ends with a zero, and Windows fills in the pointer.
+                code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) })
+            });
+            left -= 1;
+            match made {
                 Ok(()) => return Ok(Self(sid)),
-                Err(ERROR_ALREADY_EXISTS) => break,
-                Err(other) if left == 0 => return Err(other),
+                Err(error) if left == 0 => return Err(error),
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         }
-        // SAFETY: as above.
-        code(unsafe { DeriveAppContainerSidFromAppContainerName(text, &mut sid) })?;
-        Ok(Self(sid))
     }
 
-    /// Deletes what the first start has made.
+    /// Deletes the profile.
     pub fn forget(name: &[u16]) -> Result<(), Code> {
         // SAFETY: the name ends with a zero.
         code(unsafe { DeleteAppContainerProfile(name.as_ptr()) })
@@ -94,16 +93,21 @@ impl Container {
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // SAFETY: made by one of the two functions in `named`, which ask for this.
+        // SAFETY: made by CreateAppContainerProfile, which asks for this.
         unsafe { FreeSid(self.0) };
     }
 }
 
-/// A job for one process that ends with the last handle to it. It has no limits on the user interface: with those,
+/// A job for one process that ends with the last handle to it. Its name keeps a container to one program at a time, also
+/// when several tools use the same one: whoever comes second is told that it is busy. It has no limits on the user interface: with those,
 /// Windows does not allow a job inside another job, and there would be no start where one already exists.
-pub fn job(memory: usize) -> Result<OwnedHandle, Code> {
-    // SAFETY: both arguments may be null.
-    let job = unsafe { owned(CreateJobObjectW(null(), null())) }?;
+pub fn job(container: &str, memory: usize) -> Result<OwnedHandle, Code> {
+    let name: Vec<u16> = format!("Local\\Fast.Sandbox.{container}").encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero.
+    let job = unsafe { owned(CreateJobObjectW(null(), name.as_ptr())) }?;
+    if last() == ERROR_ALREADY_EXISTS {
+        return Err(ERROR_BUSY);
+    }
     // SAFETY: a structure of numbers, for which zero means "not set".
     let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS

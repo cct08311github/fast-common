@@ -1,7 +1,7 @@
 //! Starts a small program that reads untrusted data with as few rights as Windows allows.
 //!
 //! The program gets one pipe to read from and one to write to, and nothing else: no file, no network, no window, no
-//! child process. The exception is a folder and a registry key that Windows makes for each container and nobody else uses. There is no way to start it with less protection by accident: every limit is read back from Windows
+//! child process. The exception is a folder and a registry key that Windows makes for each container; both are new for each start. There is no way to start it with less protection by accident: every limit is read back from Windows
 //! while the program is still suspended, and when one is missing it is ended and the start fails.
 #![cfg(windows)]
 

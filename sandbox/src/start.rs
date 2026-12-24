@@ -40,7 +40,8 @@ pub enum Kind {
 pub struct Launch<'a> {
     /// The full path of the program. It gets no arguments; what to do comes through its input.
     pub program: &'a Path,
-    /// Programs with the same name can reach each other, so two that must not get two names.
+    /// The name of the container, up to 64 letters, digits, dots, spaces, `-` and `_`. One program at a time runs in it;
+    /// starting a second one fails with ERROR_BUSY.
     pub container: &'a str,
     pub kind: Kind,
     /// The most memory it may use, in bytes.
@@ -121,8 +122,8 @@ impl Child {
     }
 }
 
-/// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; no program may
-/// run in the container.
+/// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
+/// it by itself. No program may run in the container.
 pub fn forget(container: &str) -> Result<(), Failure> {
     let name = wide(OsStr::new(container)).ok_or(Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER })?;
     Container::forget(&name).at(Step::Container)
@@ -138,8 +139,8 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     let mut command = wide(&quoted(launch.program.as_os_str())).ok_or(wrong)?;
     let name = wide(OsStr::new(launch.container)).ok_or(wrong)?;
 
-    let container = Container::named(&name).at(Step::Container)?;
-    let job = limits::job(launch.memory).at(Step::Job)?;
+    let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
+    let container = Container::fresh(&name).at(Step::Container)?;
     let (child_input, input) = pipe().at(Step::Pipes)?;
     let (output, child_output) = pipe().at(Step::Pipes)?;
     let handed = [raw(&child_input), raw(&child_output)];

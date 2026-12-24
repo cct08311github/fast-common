@@ -18,9 +18,11 @@ internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IRea
 [SupportedOSPlatform("windows")]
 internal static class IsolationCheck
 {
+    public static string Reader { get; } = Path.Combine(AppContext.BaseDirectory, "reader", "FastProbe.Reader.exe");
+
     private const string Container = "Fast.Probe";
     private const long Memory = 128L << 20;
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(75);
 
     /// <summary>Attempts that do not even work for this program, so that refusing them inside the container shows nothing.</summary>
     public static async Task<(IReadOnlyList<IsolationResult> Results, IReadOnlyList<string> NotShown)> Run()
@@ -56,11 +58,15 @@ internal static class IsolationCheck
         IsolationResult Failed(string why) => new(kind, why, [], clock.Elapsed.TotalMilliseconds);
         try
         {
-            var program = Path.Combine(AppContext.BaseDirectory, "reader", "FastProbe.Reader.exe");
-            using var reader = await Task.Run(() => Isolated.Start(program, Container, kind, Memory));
+            using var reader = await Task.Run(() => Isolated.Start(Reader, Container, kind, Memory));
             var answer = await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), 4096, Patience);
-            if (answer is null) return Failed(reader.Code is { } code ? $"讀取程式結束，代碼 0x{code:X8}" : "讀取程式沒有回應");
-            var lines = Encoding.UTF8.GetString(answer).Split('\n');
+            var lines = Encoding.UTF8.GetString(answer.Output).Split('\n');
+            if (!answer.Ended)
+            {
+                // "ready", the attempts so far, and what follows the last line break.
+                var at = lines.Length < 2 ? "開始前" : lines.Length - 2 < Attempts.All.Length ? $"「{Attempts.All[lines.Length - 2].Name}」時" : "最後";
+                return Failed(answer.Code is { } code ? $"讀取程式在{at}結束，代碼 0x{code:X8}" : $"讀取程式在{at}沒有回應");
+            }
             if (lines.Length != Attempts.All.Length + 3 || lines[0] != "ready" || lines[^2] != "end") return Failed("讀取程式的回覆不完整");
             var worked = Attempts.All.Where((_, i) => lines[i + 1] == "1").Select(a => a.Name).ToList();
             return new(kind, null, worked, clock.Elapsed.TotalMilliseconds);

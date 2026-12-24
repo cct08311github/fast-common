@@ -33,7 +33,7 @@ def too_weak(look):
 def rust(look):
     fields = "\n".join(f"    /// {text}.\n    pub {name}: u32," for name, (_, _, text) in look["colors"].items())
     themes = "\n\n".join(
-        f"pub const {theme.upper()}: Colors = Colors {{\n"
+        f"pub const {theme.upper()}: Palette = Palette {{\n"
         + "\n".join(f"    {name}: 0x{values[i]}," for name, values in look["colors"].items()) + "\n};"
         for i, theme in enumerate(("light", "dark")))
     fonts = "\n".join(f'/// {text}.\npub const FONT_{n.upper()}: &str = "{v}";' for n, (v, text) in look["fonts"].items())
@@ -44,7 +44,7 @@ def rust(look):
 #![cfg_attr(rustfmt, rustfmt_skip)]
 
 /// Every color by what it is for, as 0xRRGGBB.
-pub struct Colors {{
+pub struct Palette {{
 {fields}
 }}
 
@@ -69,7 +69,7 @@ def csharp(look):
     fields = ", ".join(f"uint {pascal(name)}" for name in look["colors"])
     about = "\n".join(f'/// <param name="{pascal(name)}">{text}.</param>' for name, (_, _, text) in look["colors"].items())
     themes = "\n".join(
-        f"    public static readonly Colors {theme} = new({', '.join('0x' + v[i] for v in look['colors'].values())});"
+        f"    public static readonly Palette {theme} = new({', '.join('0x' + v[i] for v in look['colors'].values())});"
         for i, theme in enumerate(("Light", "Dark")))
     text = '"{}"'.format
     return f"""// {NOTE}
@@ -77,7 +77,7 @@ namespace Fast.Look;
 
 /// <summary>Every color by what it is for, as 0xRRGGBB.</summary>
 {about}
-public sealed record Colors({fields})
+public sealed record Palette({fields})
 {{
 {themes}
 }}

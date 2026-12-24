@@ -82,12 +82,21 @@ jobs:
       - name: Try the isolation
         shell: pwsh
         run: |
-          $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -Wait -PassThru
+          $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -PassThru
+          $ended = $run.WaitForExit(200000)
           if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
+          if (-not $ended) { Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime; throw 'It does not end.' }
           "Exit code $($run.ExitCode)"
           exit $run.ExitCode
+      - name: Look at the window
+        if: always()
+        shell: pwsh
+        run: ./probe/try-window.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
         with:
           name: FastProbe
-          path: artifacts/FastProbe.zip
+          path: |
+            artifacts/FastProbe.zip
+            artifacts/window.png
           retention-days: 30

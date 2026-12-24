@@ -24,6 +24,15 @@ public sealed class IsolationException(StartStep step, int code) : Win32Exceptio
     public StartStep Step => step;
 }
 
+/// <summary>What came of one document.</summary>
+/// <param name="Output">What arrived, also when the program failed.</param>
+/// <param name="Code">The exit code. Null when the program took too long.</param>
+public readonly record struct Outcome(byte[] Output, uint? Code)
+{
+    /// <summary>The program came to its end by itself. Whether the output is complete is for its format to say.</summary>
+    public bool Ended => Code == 0;
+}
+
 /// <summary>
 /// A running program that reads untrusted data with as few rights as Windows allows. It has one pipe to read from and
 /// one to write to, and nothing else. Disposing ends it.
@@ -31,6 +40,8 @@ public sealed class IsolationException(StartStep step, int code) : Win32Exceptio
 [SupportedOSPlatform("windows")]
 public sealed partial class Isolated : IDisposable
 {
+    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(2);
+
     private readonly SafeWaitHandle _process;
     private readonly SafeFileHandle _job;
     private readonly FileStream _input, _output;
@@ -43,11 +54,8 @@ public sealed partial class Isolated : IDisposable
         _output = new FileStream(new SafeFileHandle(started.Output, true), FileAccess.Read, 0);
     }
 
-    /// <summary>The exit code, once <see cref="Exchange"/> is over. Null when it had to be ended.</summary>
-    public uint? Code { get; private set; }
-
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
-    /// <param name="container">Programs with the same name can reach each other, so two that must not get two names.</param>
+    /// <param name="container">The name of the container. One program at a time runs in it; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
     public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory)
     {
@@ -65,23 +73,23 @@ public sealed partial class Isolated : IDisposable
     }
 
     /// <summary>
-    /// Sends the input and collects the answer at the same time; one after the other, both programs could wait for each
-    /// other for ever. Null when the program fails, takes too long, or answers with more than <paramref name="most"/> bytes.
+    /// Sends the input and collects the output at the same time; one after the other, both programs could wait for each
+    /// other for ever. The program is ended when it takes too long or puts out more than <paramref name="most"/> bytes.
     /// </summary>
-    public async Task<byte[]?> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
+    public async Task<Outcome> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
     {
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
         await using var end = clock.Token.Register(End);
-        var sending = Task.Run(() => Send(input), CancellationToken.None);
-        var answer = await Task.Run(() => Receive(most), CancellationToken.None);
-        if (answer is null) End();
-        await sending;
+        var output = new MemoryStream();
+        var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), Task.Run(() => Receive(output, most), CancellationToken.None));
+        // Even a program that Windows cannot end does not hold this one.
+        try { await both.WaitAsync(limit + Grace, CancellationToken.None); }
+        catch (TimeoutException) { return new([], null); }
         stop.ThrowIfCancellationRequested();
-        if (answer is null || clock.IsCancellationRequested) return null;
-        Code = await Task.Run(ExitCode, CancellationToken.None);
-        return Code == 0 ? answer : null;
+        var code = clock.IsCancellationRequested ? null : await Task.Run(ExitCode, CancellationToken.None);
+        return new(output.ToArray(), code);
     }
 
     private void End() => _ = TerminateJobObject(_job, 1);
@@ -98,27 +106,24 @@ public sealed partial class Isolated : IDisposable
         }
     }
 
-    private byte[]? Receive(int most)
+    private void Receive(MemoryStream output, int most)
     {
-        var answer = new MemoryStream();
         var part = new byte[64 * 1024];
         try
         {
             while (_output.Read(part) is > 0 and var count)
             {
-                if (answer.Length + count > most) return null;
-                answer.Write(part, 0, count);
+                if (output.Length + count > most) End();
+                else output.Write(part, 0, count);
             }
         }
-        catch (IOException) { return null; }
-        return answer.ToArray();
+        catch (IOException) { End(); }
     }
 
     /// <summary>The output is closed, so the program is about to end.</summary>
     private uint? ExitCode()
     {
-        const uint patience = 2000;
-        return WaitForSingleObject(_process, patience) == 0 && GetExitCodeProcess(_process, out var code) != 0 ? code : null;
+        return WaitForSingleObject(_process, (uint)Grace.TotalMilliseconds) == 0 && GetExitCodeProcess(_process, out var code) != 0 ? code : null;
     }
 
     public void Dispose()

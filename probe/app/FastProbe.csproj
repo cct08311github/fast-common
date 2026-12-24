@@ -13,6 +13,7 @@
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />
     <ProjectReference Include="../../sandbox/csharp/Fast.Sandbox.csproj" />
+    <ProjectReference Include="../../look/csharp/Fast.Look.csproj" />
     <Compile Include="../Attempts.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
