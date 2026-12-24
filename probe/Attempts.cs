@@ -11,12 +11,14 @@ internal static unsafe partial class Attempts
     /// <summary>A file made for this, a port of the probe that listens on this computer only, and the probe itself.</summary>
     public readonly record struct Targets(string File, ushort Port, uint Process);
 
+    public const string ReadSettings = "讀取你的登錄設定";
+
     /// <summary>Those that need windows come last: without them, a failure there cannot hide the other answers.</summary>
     public static readonly (string Name, Func<Targets, bool> Works)[] All =
     [
         ("讀取你的檔案", t => Close(CreateFileW(t.File, GenericRead, 7, 0, OpenExisting, 0, 0))),
         ("在你的資料夾寫檔", t => Close(CreateFileW(t.File + ".new", GenericWrite, 7, 0, CreateNew, DeleteOnClose, 0))),
-        ("讀取你的登錄設定", _ => OpenKey(KeyRead)),
+        (ReadSettings, _ => OpenKey(KeyRead)),
         ("修改你的登錄設定", _ => OpenKey(KeyWrite)),
         ("使用網路", t => Connect(t.Port)),
         ("讀取其他程式的記憶體", t => Close(OpenProcess(VirtualMemoryRead, 0, t.Process))),

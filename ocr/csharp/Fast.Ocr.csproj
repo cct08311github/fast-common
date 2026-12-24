@@ -2,4 +2,7 @@
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../sandbox/csharp/Fast.Sandbox.csproj" />
+  </ItemGroup>
 </Project>

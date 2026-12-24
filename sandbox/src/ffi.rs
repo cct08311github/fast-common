@@ -22,7 +22,8 @@ pub struct Started {
 /// 0 when the program runs, otherwise the number of the step that failed.
 ///
 /// # Safety
-/// `program` and `container` must each point to that many UTF-16 units, and `started` to a `Started`.
+/// `program`, `container` and `folder` must each point to that many UTF-16 units, and `started` to a `Started`. Only
+/// `folder` may be null, for none.
 #[no_mangle]
 pub unsafe extern "C" fn fast_sandbox_start(
     program: *const u16,
@@ -31,17 +32,23 @@ pub unsafe extern "C" fn fast_sandbox_start(
     container_length: usize,
     strict: u32,
     memory: usize,
+    folder: *const u16,
+    folder_length: usize,
     started: *mut Started,
 ) -> u32 {
     // SAFETY: promised by the caller.
     let (program, container) = unsafe {
         (std::slice::from_raw_parts(program, program_length), std::slice::from_raw_parts(container, container_length))
     };
+    // SAFETY: promised by the caller.
+    let folder =
+        (!folder.is_null()).then(|| OsString::from_wide(unsafe { std::slice::from_raw_parts(folder, folder_length) }));
+    let folder = folder.as_deref().map(Path::new);
     let kind = if strict == 0 { Kind::Ordinary } else { Kind::Strict };
     let result = match String::from_utf16(container) {
         Ok(container) => {
             let program = OsString::from_wide(program);
-            start(&Launch { program: Path::new(&program), container: &container, kind, memory })
+            start(&Launch { program: Path::new(&program), container: &container, kind, memory, folder })
         }
         Err(_) => Err(Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER }),
     };

@@ -151,7 +151,10 @@
         }
       },
       "fast.ocr": {
-        "type": "Project"
+        "type": "Project",
+        "dependencies": {
+          "Fast.Sandbox": "[0.1.0, )"
+        }
       },
       "fast.ocr.core": {
         "type": "Project",
@@ -159,6 +162,9 @@
           "Fast.Ocr": "[0.1.0, )",
           "Microsoft.ML.OnnxRuntime": "[1.32.0, )"
         }
+      },
+      "fast.sandbox": {
+        "type": "Project"
       }
     }
   }

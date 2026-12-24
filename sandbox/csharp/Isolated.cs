@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -16,7 +17,7 @@ public enum ContainerKind
 }
 
 /// <summary>Where a start failed. The numbers are those of Step in start.rs.</summary>
-public enum StartStep { Arguments = 1, Container, Job, Pipes, Attributes, Create, CheckJob, CheckContainer, CheckMitigations, Resume }
+public enum StartStep { Arguments = 1, Container, Job, Pipes, Attributes, Create, CheckJob, CheckContainer, CheckMitigations, Resume, Folder }
 
 /// <summary>The program was not started, or was ended before it ran, because one of the limits is missing.</summary>
 public sealed class IsolationException(StartStep step, int code) : Win32Exception(code)
@@ -57,12 +58,13 @@ public sealed partial class Isolated : IDisposable
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
     /// <param name="container">The name of the container. One program at a time runs in it; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
-    public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory)
+    /// <param name="folder">A folder on this computer that it may read, such as one with the libraries and data that belong to it.</param>
+    public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
     {
         Started started;
         uint step;
-        fixed (char* path = program, name = container)
-            step = fast_sandbox_start(path, (nuint)program.Length, name, (nuint)container.Length, (uint)kind, (nuint)memory, &started);
+        fixed (char* path = program, name = container, open = folder)
+            step = fast_sandbox_start(path, (nuint)program.Length, name, (nuint)container.Length, (uint)kind, (nuint)memory, open, (nuint)(folder?.Length ?? 0), &started);
         return step == 0 ? new Isolated(started) : throw new IsolationException((StartStep)step, (int)started.Code);
     }
 
@@ -90,6 +92,43 @@ public sealed partial class Isolated : IDisposable
         stop.ThrowIfCancellationRequested();
         var code = clock.IsCancellationRequested ? null : await Task.Run(ExitCode, CancellationToken.None);
         return new(Copy(output), code);
+    }
+
+    /// <summary>
+    /// For a program that is asked several times: sends the parts of one question and returns its answer, which has its
+    /// length in front as 32 bits. Null when it did not answer as it should; the program has been ended then.
+    /// </summary>
+    /// <param name="question">Nothing to wait for what it says by itself when it is ready.</param>
+    public async Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default)
+    {
+        using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        clock.CancelAfter(limit);
+        await using var end = clock.Token.Register(End);
+        var talk = Task.Run(() => Talk(question, most), CancellationToken.None);
+        byte[]? answer = null;
+        try { answer = await talk.WaitAsync(limit + Grace, CancellationToken.None); }
+        catch (TimeoutException) { }
+        stop.ThrowIfCancellationRequested();
+        if (answer is null) End();
+        return answer;
+    }
+
+    /// <summary>The program reads a whole question before it answers, so one after the other is enough.</summary>
+    private byte[]? Talk(IReadOnlyList<ReadOnlyMemory<byte>> question, int most)
+    {
+        try
+        {
+            foreach (var part in question) _input.Write(part.Span);
+            var head = new byte[4];
+            _output.ReadExactly(head);
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
+            if (length > most) return null;
+            var answer = new byte[length];
+            _output.ReadExactly(answer);
+            return answer;
+        }
+        // It ended.
+        catch (IOException) { return null; }
     }
 
     /// <summary>Nothing may be added while it is copied.</summary>
@@ -149,7 +188,7 @@ public sealed partial class Isolated : IDisposable
     }
 
     [LibraryImport("fast_sandbox")]
-    private static unsafe partial uint fast_sandbox_start(char* program, nuint programLength, char* container, nuint containerLength, uint strict, nuint memory, Started* started);
+    private static unsafe partial uint fast_sandbox_start(char* program, nuint programLength, char* container, nuint containerLength, uint strict, nuint memory, char* folder, nuint folderLength, Started* started);
     [LibraryImport("fast_sandbox")]
     private static unsafe partial uint fast_sandbox_forget(char* container, nuint containerLength);
     [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeFileHandle job, uint code);

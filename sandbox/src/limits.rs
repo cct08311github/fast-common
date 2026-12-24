@@ -6,21 +6,28 @@ use std::ptr::{null, null_mut};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_EXECUTE, GENERIC_READ,
+};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
+    SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1,
+    SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{
-    AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetTokenInformation, SecurityIdentification,
-    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
-    PSID, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetAce, GetTokenInformation, SecurityIdentification,
+    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, ACCESS_ALLOWED_ACE, ACL,
+    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
     ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
@@ -89,12 +96,120 @@ impl Container {
     pub fn sid(&self) -> PSID {
         self.0
     }
+
+    /// Lets programs in this container read a folder and what is in it, unless they already may.
+    pub fn may_read(&self, folder: &[u16], strict: bool) -> Result<(), Code> {
+        let (mut descriptor, mut rules) = (null_mut(), null_mut());
+        // SAFETY: the name ends with a zero, and Windows fills in the pointers.
+        done(unsafe {
+            GetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut rules,
+                null_mut(),
+                &mut descriptor,
+            )
+        })?;
+        // `rules` points into it.
+        let _descriptor = Local(descriptor);
+        // Windows opens the folders of programs to all containers, and there this program may not change anything.
+        let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
+        if rules.is_null() || lets_read(rules, self.0)? || lets_read(rules, all.0)? {
+            return Ok(());
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: READ,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: self.0.cast(),
+            },
+        };
+        let mut wider = null_mut();
+        // SAFETY: one entry, and Windows allocates the new list.
+        done(unsafe { SetEntriesInAclW(1, &entry, rules, &mut wider) })?;
+        let wider = Local(wider.cast());
+        // SAFETY: the name ends with a zero, and the list is alive.
+        done(unsafe {
+            SetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                wider.0.cast(),
+                null(),
+            )
+        })
+    }
 }
 
 impl Drop for Container {
     fn drop(&mut self) {
         // SAFETY: made by CreateAppContainerProfile, which asks for this.
         unsafe { FreeSid(self.0) };
+    }
+}
+
+const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+/// The same as Windows writes it into rules that are only for what is inside.
+const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
+
+/// Whether an entry of the list lets this group read the folder and everything in it.
+fn lets_read(rules: *const ACL, group: PSID) -> Result<bool, Code> {
+    const INHERITED: u8 = SUB_CONTAINERS_AND_OBJECTS_INHERIT as u8;
+    // SAFETY: a list that Windows has given us.
+    let count = u32::from(unsafe { (*rules).AceCount });
+    for index in 0..count {
+        let mut entry = null_mut();
+        // SAFETY: as above, and the index is inside the list.
+        ok(unsafe { GetAce(rules, index, &mut entry) })?;
+        let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: every entry begins with this header, and one that allows has a mask and then the identity.
+        let allows = unsafe {
+            u32::from((*entry).Header.AceType) == ACCESS_ALLOWED_ACE_TYPE
+                && (*entry).Header.AceFlags & INHERITED == INHERITED
+                && ((*entry).Mask & READ == READ || (*entry).Mask & ANY_READ == ANY_READ)
+                && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), group) != 0
+        };
+        if allows {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Something that Windows has allocated for us with LocalAlloc.
+struct Local(*mut c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // SAFETY: nobody else frees it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn sid(text: &str) -> Result<Local, Code> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut sid = null_mut();
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+    ok(unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) })?;
+    Ok(Local(sid))
+}
+
+/// Some functions answer with the error number itself.
+fn done(result: u32) -> Result<(), Code> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(result)
     }
 }
 
@@ -197,15 +312,15 @@ fn may_open(token: &OwnedHandle, group: &str) -> Result<bool, Code> {
             null_mut(),
         )
     })?;
+    let descriptor = Local(descriptor);
     let kinds = GENERIC_MAPPING { GenericRead: 1, GenericWrite: 2, GenericExecute: 4, GenericAll: 7 };
     // SAFETY: a structure of numbers.
     let mut used: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
     let (mut room, mut granted, mut allowed) = (size_of::<PRIVILEGE_SET>() as u32, 0, 0);
     // SAFETY: everything pointed to is alive, and the room is that of `used`.
-    let asked =
-        ok(unsafe { AccessCheck(descriptor, raw(&copy), 1, &kinds, &mut used, &mut room, &mut granted, &mut allowed) });
-    // SAFETY: allocated by Windows for us.
-    unsafe { LocalFree(descriptor) };
+    let asked = ok(unsafe {
+        AccessCheck(descriptor.0, raw(&copy), 1, &kinds, &mut used, &mut room, &mut granted, &mut allowed)
+    });
     asked.map(|()| allowed != 0)
 }
 

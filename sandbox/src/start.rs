@@ -37,7 +37,8 @@ use crate::win::{last, ok, owned, raw, wide, Code};
 pub enum Kind {
     /// Not even what Windows opens to all containers.
     Strict,
-    /// Also some system files, common registry keys and COM objects.
+    /// Also some system files and COM objects, and most of the user's settings in the registry, for reading only. Only for
+    /// computers on which `Strict` does not work.
     Ordinary,
 }
 
@@ -50,6 +51,9 @@ pub struct Launch<'a> {
     pub kind: Kind,
     /// The most memory it may use, in bytes.
     pub memory: usize,
+    /// A folder on this computer that it may read, such as one with the libraries and data that belong to it. The right
+    /// stays with the folder and holds for all programs in a container of this name.
+    pub folder: Option<&'a Path>,
 }
 
 /// Where a start failed. The numbers are part of the interface for C#.
@@ -66,6 +70,7 @@ pub enum Step {
     CheckContainer = 8,
     CheckMitigations = 9,
     Resume = 10,
+    Folder = 11,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +150,10 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
 
     let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
     let container = Container::fresh(&name).at(Step::Container)?;
+    if let Some(folder) = launch.folder {
+        let folder = wide(folder.as_os_str()).filter(|_| folder.is_absolute()).ok_or(wrong)?;
+        container.may_read(&folder, launch.kind == Kind::Strict).at(Step::Folder)?;
+    }
     let (child_input, input) = pipe().at(Step::Pipes)?;
     let (output, child_output) = pipe().at(Step::Pipes)?;
     let handed = [raw(&child_input), raw(&child_output)];
@@ -182,7 +191,6 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = handed[0];
     info.StartupInfo.hStdOutput = handed[1];
-    info.StartupInfo.hStdError = handed[1]; // LOOKING FOR AN ERROR
     info.lpAttributeList = attributes.list();
     let quiet = NoErrorWindows::new();
     // SAFETY: all texts end with a zero, and everything the attributes point to lives until after the call.

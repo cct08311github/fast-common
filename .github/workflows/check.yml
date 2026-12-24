@@ -49,7 +49,6 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
       FAST_PEER_CSHARP: ${{ github.workspace }}\protocol\csharp.peer\bin\Release\net10.0\Fast.Protocol.Peer.exe
-      FAST_READER: ${{ github.workspace }}\artifacts\FastRead\FastRead.exe
       FAST_PEER_RUST: ${{ github.workspace }}\target\release\examples\peer.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -61,15 +60,43 @@ jobs:
       - run: cargo build --locked --release -p fast-protocol --example peer
       - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
+      - run: dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
+      - run: dotnet run -c Release --project ocr/tests -p:RestoreLockedMode=true
+
+  # The real readers in the container.
+  readers:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      FAST_READER: artifacts/FastRead/FastRead.exe
+      FAST_OCR: artifacts/FastOcr
+      FAST_OCR_PARTS: artifacts/FastOcr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Fast.slnx --locked-mode
       - run: cargo build --locked --release -p fast-sandbox -p without-com
-      # In this order: publishing for one system changes the lock files.
-      - run: dotnet build read/tests -c Release -p:RestoreLockedMode=true
-      - run: dotnet restore read/reader --locked-mode
+      # In this order: publishing for one system changes what has been restored.
+      - run: dotnet build read/tests -c Release --no-restore
+      - run: dotnet build ocr/tests -c Release --no-restore
       - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
+      - run: ./ocr/pack.ps1
       - run: ./sandbox/check-reader.ps1 artifacts/FastRead/FastRead.exe
-      - run: |
+      - run: ./sandbox/check-reader.ps1 artifacts/FastOcr/FastOcr.exe
+      - name: Read in the container
+        if: always()
+        run: |
           $env:PATH = "$PWD/target/release;$env:PATH"
-          dotnet run -c Release --no-build --project read/tests
+          dotnet run -c Release --no-build --project read/tests -- -showLiveOutput
+          $read = $LASTEXITCODE
+          dotnet run -c Release --no-build --project ocr/tests -- -showLiveOutput
+          exit $read + $LASTEXITCODE
 
   probe:
     runs-on: windows-latest
@@ -97,7 +124,6 @@ jobs:
           $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -PassThru
           $ended = $run.WaitForExit(100000)
           if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
-          if (Test-Path artifacts/raw.txt) { Get-Content artifacts/raw.txt }
           if (-not $ended) { Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime; throw 'It does not end.' }
           "Exit code $($run.ExitCode)"
           exit $run.ExitCode

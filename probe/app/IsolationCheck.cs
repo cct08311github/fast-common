@@ -10,8 +10,11 @@ namespace Fast.Probe;
 /// <summary>What one kind of container did on this computer.</summary>
 internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IReadOnlyList<string> NotRefused, double Milliseconds)
 {
-    /// <summary>It ran, and every attempt was refused.</summary>
-    public bool Holds => Failure is null && NotRefused.Count == 0;
+    /// <summary>It ran, and every attempt was refused that this kind has to refuse.</summary>
+    public bool Holds => Failure is null && NotRefused.All(name => Open && name == Attempts.ReadSettings);
+
+    /// <summary>Windows lets ordinary containers read the user's settings, but not change them.</summary>
+    public bool Open => Kind == ContainerKind.Ordinary && NotRefused.Contains(Attempts.ReadSettings);
 }
 
 /// <summary>Starts the reader in both kinds of container and lets it try what it must not be able to do.</summary>
@@ -63,7 +66,6 @@ internal static class IsolationCheck
             var lines = Encoding.UTF8.GetString(answer.Output).Split('\n');
             if (!answer.Ended)
             {
-                File.AppendAllText("artifacts/raw.txt", $"{kind} {answer.Code:X} {Encoding.UTF8.GetString(answer.Output)}\n"); // LOOKING FOR AN ERROR
                 // "ready", the attempts so far, and what follows the last line break.
                 var at = lines.Length < 2 ? "開始前" : lines.Length - 2 < Attempts.All.Length ? $"「{Attempts.All[lines.Length - 2].Name}」時" : "最後";
                 return Failed(answer.Code is { } code ? $"讀取程式在{at}結束，代碼 0x{code:X8}" : $"讀取程式在{at}沒有回應");
@@ -80,6 +82,7 @@ internal static class IsolationCheck
         var name = result.Kind == ContainerKind.Strict ? "最嚴格" : "一般";
         if (result.Failure is not null) return $"{name}：不可用。{result.Failure}";
         var time = $"{result.Milliseconds:0} 毫秒";
+        if (result.Holds && result.Open) return $"{name}：可用，{Attempts.All.Length - 1} 種越界動作被擋下；讀得到登錄設定，這是 Windows 對這一種的設計（{time}）";
         return result.Holds ? $"{name}：可用，{Attempts.All.Length} 種越界動作全部被擋下（{time}）" : $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}（{time}）";
     }
 }

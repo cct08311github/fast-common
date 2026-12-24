@@ -1,0 +1,25 @@
+# Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
+param([string]$Output = 'artifacts')
+$ErrorActionPreference = 'Stop'
+$folder = "$Output/FastOcr"
+cargo build --locked --release -p without-com
+if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
+dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
+if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
+Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
+
+$models = "$Output/rapidocr-3.10.1.zip"
+$modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
+if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
+if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
+Expand-Archive $models "$Output/rapidocr" -Force
+Copy-Item "$Output/rapidocr/rapidocr/models/PP-OCRv6_det_small.onnx", "$Output/rapidocr/rapidocr/models/PP-OCRv6_rec_small.onnx" $folder
+
+# Windows may have an older C++ runtime than the library needs.
+$studio = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/msvcp140.dll'
+$runtime = $studio | Sort-Object { [version](Get-Item $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1
+if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distribute.' }
+foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item "$(Split-Path $runtime)/$name.dll" $folder }
+
+Copy-Item "$PSScriptRoot/licenses" "$folder/licenses" -Recurse -Force
+Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

@@ -20,7 +20,7 @@ fn child() -> PathBuf {
 fn launch(container: &str, kind: Kind) -> Child {
     let program = child();
     let begin = Instant::now();
-    let child = start(&Launch { program: &program, container, kind, memory: MEMORY });
+    let child = start(&Launch { program: &program, container, kind, memory: MEMORY, folder: None });
     println!("{kind:?} started in {:?}", begin.elapsed());
     child.unwrap_or_else(|e| panic!("{kind:?}: {e}"))
 }
@@ -76,7 +76,8 @@ fn one_at_a_time_and_nothing_is_left_for_the_next() {
     const NAME: &str = "Fast.Test.Left";
     let program = child();
     let mut first = launch(NAME, Kind::Strict);
-    let second = start(&Launch { program: &program, container: NAME, kind: Kind::Strict, memory: MEMORY });
+    let second =
+        start(&Launch { program: &program, container: NAME, kind: Kind::Strict, memory: MEMORY, folder: None });
     let failure = second.err().unwrap();
     assert_eq!((failure.step, failure.code), (Step::Job, 170)); // ERROR_BUSY
 
@@ -98,7 +99,9 @@ fn one_at_a_time_and_nothing_is_left_for_the_next() {
 #[test]
 fn wrong_requests_say_where() {
     let step = |program: &Path, memory| {
-        start(&Launch { program, container: "Fast.Test.Wrong", kind: Kind::Ordinary, memory }).err().map(|e| e.step)
+        start(&Launch { program, container: "Fast.Test.Wrong", kind: Kind::Ordinary, memory, folder: None })
+            .err()
+            .map(|e| e.step)
     };
     assert_eq!(step(Path::new("child.exe"), MEMORY), Some(Step::Arguments));
     assert_eq!(step(&child(), 0), Some(Step::Arguments));
@@ -117,4 +120,33 @@ fn libraries_for_windows_do_not_load() {
         assert_eq!(code, 0);
         assert!(output.contains("bcrypt.dll 0") && !output.contains("user32.dll 0"));
     }
+}
+
+#[test]
+fn a_folder_can_be_opened_for_reading_only() {
+    let folder = std::env::temp_dir().join(format!("fast-sandbox-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("inner")).unwrap();
+    let file = folder.join("inner").join("file.txt");
+    std::fs::write(&file, "content").unwrap();
+    let program = child();
+    let ask = |kind, folder, order: String| {
+        let launch = Launch { program: &program, container: "Fast.Test.Folder", kind, memory: MEMORY, folder };
+        let mut child = start(&launch).unwrap_or_else(|e| panic!("{e}"));
+        child.input.take().unwrap().write_all(order.as_bytes()).unwrap();
+        let mut output = String::new();
+        child.output.read_to_string(&mut output).unwrap();
+        (child.wait(PATIENCE).unwrap(), output)
+    };
+    let look = format!("look\n{}\n", file.display());
+    for kind in [Kind::Strict, Kind::Ordinary] {
+        assert_eq!(ask(kind, None, look.clone()), (Some(0), "nothing".into()));
+    }
+    for kind in [Kind::Strict, Kind::Ordinary, Kind::Strict] {
+        assert_eq!(ask(kind, Some(&folder), look.clone()), (Some(0), "content".into()));
+    }
+    let leave = |name| format!("leave\n{}\n", folder.join(name).display());
+    assert_ne!(ask(Kind::Ordinary, Some(&folder), leave("new.txt")).0, Some(0));
+    assert_ne!(ask(Kind::Ordinary, Some(&folder), leave(r"inner\file.txt")).0, Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
+    std::fs::remove_dir_all(&folder).unwrap();
 }
