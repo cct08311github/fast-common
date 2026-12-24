@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="probe/app/FastProbe.csproj" />
+  <Project Path="probe/reader/FastProbe.Reader.csproj" />
+  <Project Path="sandbox/csharp/Fast.Sandbox.csproj" />
+</Solution>

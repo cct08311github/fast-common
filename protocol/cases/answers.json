@@ -3,6 +3,7 @@
   "cases": [
     {"name": "smallest", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0}"},
     {"name": "with everything", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"message\":\"\",\"result\":{\"states\":[\"open\",\"dirty\"]}}"},
+    {"name": "some tabs stayed", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":0,\"result\":{\"followed\":3,\"kept\":1}}"},
     {"name": "refused", "valid": true, "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":5,\"message\":\"path not accepted\"}"},
     {"name": "refused without an id, because the request could not be read", "valid": true, "text": "{\"version\":1,\"request_id\":\"\",\"code\":1}"},
     {"name": "taken over without an id", "valid": false, "text": "{\"version\":1,\"request_id\":\"\",\"code\":0}"},

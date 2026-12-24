@@ -40,3 +40,34 @@ jobs:
           persist-credentials: false
       - run: cargo +stable install --locked cargo-deny@0.22.3
       - run: cargo deny --locked check
+
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      AVALONIA_TELEMETRY_OPTOUT: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Fast.slnx --locked-mode
+      - name: Build the probe
+        shell: pwsh
+        run: ./probe/pack.ps1
+      - name: Try the isolation
+        shell: pwsh
+        run: |
+          $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -Wait -PassThru
+          if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
+          "Exit code $($run.ExitCode)"
+          exit $run.ExitCode
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastProbe
+          path: artifacts/FastProbe.zip
+          retention-days: 30

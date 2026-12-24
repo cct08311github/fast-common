@@ -20,8 +20,8 @@ There are two ways for the same text.
 An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The answer may be remembered together with the path, size and time of the program file. What is not listed in `actions` is not offered to the user.
 
 - **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
-- **Time**: 5 s for the whole exchange, 1 s for `status` and `search`. The receiver answers as soon as it has checked the request, and asks its user afterwards.
-- **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe. When that pipe cannot be used for 2 s, it answers with code 7 and opens no second window.
+- **Time**: 5 s for the whole exchange through the pipe, 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
+- **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe, and lets that process take the front as every caller does (section 7). When that pipe cannot be used for 2 s, it answers with code 7 and opens no second window.
 
 ## 2. The text
 
@@ -69,7 +69,7 @@ The receiver checks in this order and answers with the first thing that is wrong
 | 5 | path not accepted |
 | 6 | cancelled by the user |
 | 7 | busy, or timed out |
-| 8 | check failed: what the request says about a file does not hold |
+| 8 | the file or item that is meant does not match or does not exist |
 
 An unknown code is a failure like any other. The numbers are given out here and never used again for something else.
 
@@ -86,26 +86,27 @@ A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` is the 
 | `merge` | FastPdf | `files` in the order wanted |
 | `word` | FastPdf | `files` to turn into Word documents |
 | `batch` | FastPdf | `files` for the batch window |
-| `find` | FastFiles, FastPdf | `text`?, `folder`?. Opens the search window and fills it in, starts nothing |
+| `show` | all | none. Brings the window to the front as it is; what is locked stays locked |
+| `find` | FastFiles, FastPdf, FastRemote | `text`?, `folder`? (not for FastRemote). Opens the search and fills it in, starts nothing |
 | `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were; `truncated`: whether some are left out |
 | `replace` | FastEdit | `files`, `search`, `replacement` (may be empty), `regex`?, `match_case`?, `whole_word`?, all false unless given. Only fills in; the user starts it |
 | `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less` |
-| `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. Nothing unsaved is closed, no connection is ended or made |
+| `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. When it knows no such name and the request has nothing for it, it changes nothing and answers with code 8. Nothing unsaved is closed, no connection is ended or made |
 | `status` | FastEdit | `files`. `result.states` has one entry for each, in the same order: `closed`, `open`, `dirty` or `unknown` |
 | `moved` | FastEdit | `from`, `to`: files |
 | `reveal` | FastFiles | `path`. Shows the folder with the entry selected |
 | `collect` | FastFiles | `files` for the basket. Nothing is touched |
 | `search` | FastFiles, FastRemote | `text`, `limit` from 1 to 20. `result.items`: a list of `{"id", "name", "kind", "modified"?, "folder"?}` |
 | `show_results` | FastNotes | `text`, `x`, `y`, `width`, `height` in pixels of the whole desktop, `x` and `y` may be negative. Shows its own panel there; the answer has no titles and no count |
-| `open_item` | FastFiles, FastNotes, FastRemote | `id`. FastFiles only selects it, FastRemote only selects the host |
+| `open_item` | FastFiles, FastNotes, FastRemote | `id`. FastFiles only selects it, FastRemote only selects the host. An id that is not known any more is code 8 |
 | `capture` | FastNotes | at least one of `text` (up to 1,000,000 characters), `image`, `files`; and `source`: `{"program", "title"?, "path"?}`. Goes to the inbox only |
 | `lock` | FastNotes, FastVault | none. There is no action to unlock |
 
-**`status`**: path **or** identity is enough for a match, so a file opened through another drive letter is found. For a folder, the state is the strongest of everything open below it: `dirty`, then `open`, then `closed`. `unknown` means that the receiver cannot say. The caller shows a missing answer as "cannot be confirmed", never as saved.
+**`status`**: path **or** identity is enough for a match, so a file opened through another drive letter is found. `closed` is only said when it is certain: nothing is open, or every open file is known to be another one by its identity. A different path alone does not show that; then the state is `unknown`. For a folder, the state is the strongest of what may be open below it: `dirty`, `open`, `unknown`, `closed`. The caller shows a missing answer as "cannot be confirmed", never as saved.
 
-**`moved`**: the receiver compares with what it noted when it opened the file. On the same volume the id of `to` must be the noted one; across volumes size and time must agree. When the id is not known the tab does not follow. If the check fails the answer is code 8 and the tab stays as it was. After a move across volumes the receiver compares the content before it overwrites.
+**`moved`**: the receiver compares with what it noted when it opened the file. On the same volume the id of `to` must be the noted one; across volumes size and time must agree. When the id is not known the tab does not follow. When the check fails the tab stays as it was. When `from` is a folder, this is done for every open file below it, each with the same path below `to`; `C:\ab` is not below `C:\a`. `result` is `{"followed", "kept"}`, how many tabs follow and how many stay because their check failed; both are 0 when nothing of it is open. When some stay and none follows, the code is 8. After a move across volumes the receiver compares the content before it overwrites.
 
-**`search`** is the only action that hands names to another program, and any program of the same user can ask. So it can be switched off: then it is missing from `--capabilities` and answered with code 4, and the caller does not ask again. It is on by default only when FastHub is installed. A receiver answers at most 20 a second and gives code 7 beyond that. `kind` is `file`, `folder` or `host`. `id` is 1 to 128 characters from `A-Z a-z 0-9 -`, says nothing about the thing it stands for, and need not outlive the receiver. `modified` is a time in UTC such as `2026-01-31T08:15:00Z`. `folder` is the name of the last folder only; there is never a full path, an address or an account.
+**`search`** is the only action that hands names to another program, and any program of the same user can ask. So it can be switched off: then it is missing from `--capabilities` and answered with code 4, and the caller does not ask again. It is on by default only when FastHub is installed. A receiver answers at most 20 a second and gives code 7 beyond that. `kind` is `file`, `folder` or `host`. `id` is 1 to 128 characters from `A-Z a-z 0-9 -`, says nothing about the thing it stands for, and need not outlive the receiver. `modified` is a time in UTC such as `2026-01-31T08:15:00Z`. `folder` is the name of the last folder only; there is never a full path, an address or an account. Names that are not valid UTF-16 are left out. The caller shows control and direction characters in names as visible signs, because they can disguise an ending.
 
 **`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. The number of bytes must be exactly width × height × 3, so there is never any `=`. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
 

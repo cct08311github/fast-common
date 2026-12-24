@@ -39,10 +39,11 @@ pub enum Action {
     OpenItem(OpenItem),
     Capture(Capture),
     Lock {},
+    Show {},
 }
 
 /// The names of all actions, as they stand in the text.
-pub const ACTIONS: [&str; 19] = [
+pub const ACTIONS: [&str; 20] = [
     "open",
     "compare",
     "merge",
@@ -62,6 +63,7 @@ pub const ACTIONS: [&str; 19] = [
     "open_item",
     "capture",
     "lock",
+    "show",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,7 +318,7 @@ impl Action {
                     && a.host_group.as_deref().is_none_or(|g| is_id(g, 128))
             }
             Self::Moved(a) => a.from.is_well_formed() && a.to.is_well_formed(),
-            Self::Reveal(_) | Self::Lock {} => true,
+            Self::Reveal(_) | Self::Lock {} | Self::Show {} => true,
             Self::Search(a) => is_term(&a.text) && (1..=20).contains(&a.limit),
             Self::ShowResults(a) => is_term(&a.text) && a.width > 0 && a.height > 0,
             Self::OpenItem(a) => is_id(&a.id, 128),
@@ -353,7 +355,7 @@ impl Action {
             Self::Capture(a) => {
                 a.source.path.as_deref().into_iter().chain(a.files.iter().flatten().map(|f| f.path.as_str())).collect()
             }
-            Self::Search(_) | Self::ShowResults(_) | Self::OpenItem(_) | Self::Lock {} => Vec::new(),
+            Self::Search(_) | Self::ShowResults(_) | Self::OpenItem(_) | Self::Lock {} | Self::Show {} => Vec::new(),
         }
     }
 }

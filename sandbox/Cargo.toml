@@ -10,7 +10,8 @@ publish.workspace = true
 workspace = true
 
 [lib]
-crate-type = ["rlib", "staticlib"]
+# staticlib for programs in C# that are compiled ahead of time, cdylib for their tests.
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

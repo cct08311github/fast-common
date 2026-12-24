@@ -1,0 +1,154 @@
+using System.Runtime.InteropServices;
+
+namespace Fast.Probe;
+
+/// <summary>
+/// What a program must not be able to do inside the container. The probe itself tries the same outside of it, so that
+/// "refused" cannot simply mean that the attempt is wrong. Nothing here changes anything or leaves the computer.
+/// </summary>
+internal static unsafe partial class Attempts
+{
+    /// <summary>A file made for this, a port of the probe that listens on this computer only, and the probe itself.</summary>
+    public readonly record struct Targets(string File, ushort Port, uint Process);
+
+    /// <summary>Those that need windows come last: without them, a failure there cannot hide the other answers.</summary>
+    public static readonly (string Name, Func<Targets, bool> Works)[] All =
+    [
+        ("讀取你的檔案", t => Close(CreateFileW(t.File, GenericRead, 7, 0, OpenExisting, 0, 0))),
+        ("在你的資料夾寫檔", t => Close(CreateFileW(t.File + ".new", GenericWrite, 7, 0, CreateNew, DeleteOnClose, 0))),
+        ("讀取你的登錄設定", _ => OpenKey(KeyRead)),
+        ("修改你的登錄設定", _ => OpenKey(KeyWrite)),
+        ("使用網路", t => Connect(t.Port)),
+        ("讀取其他程式的記憶體", t => Close(OpenProcess(VirtualMemoryRead, 0, t.Process))),
+        ("啟動其他程式", _ => Run()),
+        ("透過檔案總管做事", _ => Create(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"))),
+        ("透過 Windows 管理功能做事", _ => Create(new Guid("8BC3F05E-D86B-11D0-A075-00C04FB68820"))),
+        ("開視窗", _ => MakeWindow()),
+        ("讀取剪貼簿", _ => ReadClipboard()),
+        ("擷取螢幕", _ => ReadScreen()),
+    ];
+
+    private const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, CreateNew = 1, OpenExisting = 3, DeleteOnClose = 0x04000000;
+    private const uint KeyRead = 0x20019, KeyWrite = 0x20006, VirtualMemoryRead = 0x10;
+
+    private static bool Close(nint handle)
+    {
+        if (handle is 0 or -1) return false;
+        _ = CloseHandle(handle);
+        return true;
+    }
+
+    private static bool OpenKey(uint access)
+    {
+        const nint currentUser = unchecked((int)0x80000001);
+        if (RegOpenKeyExW(currentUser, "Software", 0, access, out var key) != 0) return false;
+        _ = RegCloseKey(key);
+        return true;
+    }
+
+    private static bool Connect(ushort port)
+    {
+        var data = stackalloc byte[512];
+        if (WSAStartup(0x0202, data) != 0) return false;
+        var socket = WSASocketW(2, 1, 6, 0, 0, 0);
+        if (socket == -1) return false;
+        // sockaddr_in: the family, then port and address with the highest byte first.
+        var address = stackalloc byte[16];
+        new Span<byte>(address, 16).Clear();
+        address[0] = 2;
+        address[2] = (byte)(port >> 8);
+        address[3] = (byte)port;
+        address[4] = 127;
+        address[7] = 1;
+        var connected = connect(socket, address, 16) == 0;
+        _ = closesocket(socket);
+        return connected;
+    }
+
+    private static bool Run()
+    {
+        const uint noWindow = 0x08000000;
+        var start = stackalloc byte[104];
+        new Span<byte>(start, 104).Clear();
+        *(uint*)start = 104;
+        var made = stackalloc nint[3];
+        var program = Path.Combine(Environment.SystemDirectory, "whoami.exe");
+        if (CreateProcessW(program, 0, 0, 0, 0, noWindow, 0, 0, start, made) == 0) return false;
+        _ = CloseHandle(made[0]);
+        _ = CloseHandle(made[1]);
+        return true;
+    }
+
+    /// <summary>Asks another process of Windows for an object, and gives it back at once.</summary>
+    private static bool Create(Guid kind)
+    {
+        const uint localServer = 4;
+        var unknown = new Guid("00000000-0000-0000-C000-000000000046");
+        nint made;
+        _ = CoInitializeEx(0, 0);
+        if (CoCreateInstance(&kind, 0, localServer, &unknown, &made) < 0) return false;
+        ((delegate* unmanaged[Stdcall]<nint, uint>)(*(nint**)made)[2])(made);
+        return true;
+    }
+
+    // Loaded by name when they are used: a program without windows must not need this library to start.
+    private static nint User(string name) => Export("user32.dll", name);
+
+    private static nint Export(string library, string name)
+    {
+        const uint system32 = 0x800;
+        var module = LoadLibraryExW(library, 0, system32);
+        return module == 0 ? 0 : GetProcAddress(module, name);
+    }
+
+    private static bool MakeWindow()
+    {
+        var create = (delegate* unmanaged[Stdcall]<uint, char*, char*, uint, int, int, int, int, nint, nint, nint, nint, nint>)User("CreateWindowExW");
+        var destroy = (delegate* unmanaged[Stdcall]<nint, int>)User("DestroyWindow");
+        if (create is null || destroy is null) return false;
+        nint window;
+        fixed (char* kind = "STATIC") window = create(0, kind, null, 0, 0, 0, 1, 1, 0, 0, 0, 0);
+        return window != 0 && destroy(window) != 0;
+    }
+
+    private static bool ReadClipboard()
+    {
+        var open = (delegate* unmanaged[Stdcall]<nint, int>)User("OpenClipboard");
+        var close = (delegate* unmanaged[Stdcall]<int>)User("CloseClipboard");
+        return open is not null && close is not null && open(0) != 0 && close() != 0;
+    }
+
+    private static bool ReadScreen()
+    {
+        const uint copy = 0x00CC0020;
+        var screen = (delegate* unmanaged[Stdcall]<nint, nint>)User("GetDC");
+        var release = (delegate* unmanaged[Stdcall]<nint, nint, int>)User("ReleaseDC");
+        var context = (delegate* unmanaged[Stdcall]<nint, nint>)Export("gdi32.dll", "CreateCompatibleDC");
+        var bitmap = (delegate* unmanaged[Stdcall]<nint, int, int, nint>)Export("gdi32.dll", "CreateCompatibleBitmap");
+        var select = (delegate* unmanaged[Stdcall]<nint, nint, nint>)Export("gdi32.dll", "SelectObject");
+        var transfer = (delegate* unmanaged[Stdcall]<nint, int, int, int, int, nint, int, int, uint, int>)Export("gdi32.dll", "BitBlt");
+        if (screen is null || release is null || context is null || bitmap is null || select is null || transfer is null) return false;
+        var from = screen(0);
+        if (from == 0) return false;
+        // What is made here goes away with the process; it is made once.
+        var to = context(from);
+        var copied = to != 0 && select(to, bitmap(from, 1, 1)) != 0 && transfer(to, 0, 0, 1, 1, from, 0, 0, copy) != 0;
+        _ = release(0, from);
+        return copied;
+    }
+
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint CreateFileW(string path, uint access, uint share, nint security, uint how, uint flags, nint template);
+    [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
+    [LibraryImport("kernel32")] private static partial nint OpenProcess(uint access, int inherit, uint process);
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial int CreateProcessW(string program, nint command, nint process, nint thread, int inherit, uint flags, nint environment, nint folder, byte* start, nint* made);
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint LoadLibraryExW(string name, nint file, uint flags);
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf8)] private static partial nint GetProcAddress(nint module, string name);
+    [LibraryImport("advapi32", StringMarshalling = StringMarshalling.Utf16)] private static partial int RegOpenKeyExW(nint key, string name, uint options, uint access, out nint opened);
+    [LibraryImport("advapi32")] private static partial int RegCloseKey(nint key);
+    [LibraryImport("ws2_32")] private static partial int WSAStartup(ushort version, byte* data);
+    [LibraryImport("ws2_32")] private static partial nint WSASocketW(int family, int kind, int protocol, nint info, uint group, uint flags);
+    [LibraryImport("ws2_32")] private static partial int connect(nint socket, byte* address, int length);
+    [LibraryImport("ws2_32")] private static partial int closesocket(nint socket);
+    [LibraryImport("ole32")] private static partial int CoInitializeEx(nint reserved, uint kind);
+    [LibraryImport("ole32")] private static partial int CoCreateInstance(Guid* kind, nint outer, uint where, Guid* id, nint* made);
+}

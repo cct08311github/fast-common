@@ -121,6 +121,7 @@
     {"name": "workspace with a bad folder", "code": 5, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"workspace\",\"name\":\"a\",\"folders\":[\"work\"]}"},
     {"name": "status", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"status\",\"files\":[{\"path\":\"C:\\\\work\\\\a.txt\"},{\"path\":\"C:\\\\work\"}]}"},
     {"name": "moved", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"moved\",\"from\":{\"path\":\"C:\\\\work\\\\a.txt\",\"volume\":\"00000000a1b2c3d4\",\"file_id\":\"0000000000000000000500000001f2a3\"},\"to\":{\"path\":\"C:\\\\work\\\\b.txt\"}}"},
+    {"name": "moved folder", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"moved\",\"from\":{\"path\":\"C:\\\\old\"},\"to\":{\"path\":\"C:\\\\new\"}}"},
     {"name": "moved without a target", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"moved\",\"from\":{\"path\":\"C:\\\\work\\\\a.txt\"}}"},
     {"name": "reveal", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"reveal\",\"path\":\"C:\\\\work\\\\a.txt\"}"},
     {"name": "reveal a list", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"reveal\",\"path\":[\"C:\\\\work\\\\a.txt\"]}"},
@@ -147,6 +148,7 @@
     {"name": "picture with a line break", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"image\":{\"width\":2,\"height\":1,\"pixels\":\"AAAA\\n////\"},\"source\":{\"program\":\"FastHub\"}}"},
     {"name": "size of a picture that overflows", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"image\":{\"width\":9007199254740991,\"height\":9007199254740991,\"pixels\":\"AAAA\"},\"source\":{\"program\":\"FastHub\"}}"},
     {"name": "source with a bad path", "code": 5, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"text\":\"a\",\"source\":{\"program\":\"FastPdf\",\"path\":\"a.pdf\"}}"},
+    {"name": "show", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show\"}"},
     {"name": "lock with unknown fields", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"reason\":\"a\"}"}
   ]
 }
