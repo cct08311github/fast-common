@@ -41,6 +41,25 @@ jobs:
       - run: cargo +stable install --locked cargo-deny@0.22.3
       - run: cargo deny --locked check
 
+  csharp:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      FAST_PEER_CSHARP: ${{ github.workspace }}\protocol\csharp.peer\bin\Release\net10.0\Fast.Protocol.Peer.exe
+      FAST_PEER_RUST: ${{ github.workspace }}\target\release\examples\peer.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: cargo build --locked --release -p fast-protocol --example peer
+      - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
+      - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
+
   probe:
     runs-on: windows-latest
     timeout-minutes: 30

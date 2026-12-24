@@ -3,15 +3,20 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::os::windows::io::OwnedHandle;
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_INVALID_DATA};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, ERROR_INVALID_DATA};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, FreeSid, GetTokenInformation, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
-    TokenIsLessPrivilegedAppContainer, PSID, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-    TOKEN_QUERY,
+    AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetTokenInformation, SecurityIdentification,
+    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, GENERIC_MAPPING, PRIVILEGE_SET,
+    PSID, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -56,12 +61,20 @@ impl Container {
     /// Windows starts nothing in a container that it has no profile of: a folder and a registry key of the user, which
     /// only containers with this name can reach. The first start makes it.
     pub fn named(name: &[u16]) -> Result<Self, Code> {
+        // Two first starts at the same moment disturb each other. In one program they take turns, and one that is
+        // disturbed by another program tries again.
+        static TURN: Mutex<()> = Mutex::new(());
+        const TRIES: u32 = 5;
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut sid, text) = (null_mut(), name.as_ptr());
-        // SAFETY: the name ends with a zero, and Windows fills in the pointer.
-        match code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) }) {
-            Ok(()) => return Ok(Self(sid)),
-            Err(ERROR_ALREADY_EXISTS) => {}
-            Err(other) => return Err(other),
+        for left in (0..TRIES).rev() {
+            // SAFETY: the name ends with a zero, and Windows fills in the pointer.
+            match code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) }) {
+                Ok(()) => return Ok(Self(sid)),
+                Err(ERROR_ALREADY_EXISTS) => break,
+                Err(other) if left == 0 => return Err(other),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
         }
         // SAFETY: as above.
         code(unsafe { DeriveAppContainerSidFromAppContainerName(text, &mut sid) })?;
@@ -117,7 +130,7 @@ pub fn check_job(process: &OwnedHandle, job: &OwnedHandle) -> Result<(), Code> {
 pub fn check_container(process: &OwnedHandle, container: &Container, strict: bool) -> Result<(), Code> {
     let mut token = null_mut();
     // SAFETY: the handle is open, and Windows fills in the pointer.
-    ok(unsafe { OpenProcessToken(raw(process), TOKEN_QUERY, &mut token) })?;
+    ok(unsafe { OpenProcessToken(raw(process), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) })?;
     // SAFETY: just opened for us.
     let token = unsafe { owned(token) }?;
 
@@ -131,7 +144,10 @@ pub fn check_container(process: &OwnedHandle, container: &Container, strict: boo
     // SAFETY: as above.
     confirm(unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } == 0)?;
     if strict {
-        confirm(number(&token, TokenIsLessPrivilegedAppContainer)? != 0)?;
+        // The answer of Windows to the direct question is not reliable, so this tries it out. The second line shows that
+        // the first one is not refused for another reason.
+        confirm(!may_open(&token, "S-1-15-2-1")?)?; // Open to all containers.
+        confirm(may_open(&token, "S-1-15-2-2")?)?; // Open to the strict ones as well.
     }
     Ok(())
 }
@@ -155,6 +171,38 @@ fn mitigation(process: &OwnedHandle, policy: PROCESS_MITIGATION_POLICY) -> Resul
     // SAFETY: each policy that is asked for is one 32-bit number.
     ok(unsafe { GetProcessMitigationPolicy(raw(process), policy, (&raw mut flags).cast(), size_of::<u32>()) })?;
     Ok(flags)
+}
+
+/// Whether a program with this token could open something that everyone and this group may open.
+fn may_open(token: &OwnedHandle, group: &str) -> Result<bool, Code> {
+    let mut copy = null_mut();
+    // SAFETY: the handle is open, and Windows fills in the pointer.
+    ok(unsafe {
+        DuplicateTokenEx(raw(token), TOKEN_QUERY, null(), SecurityIdentification, TokenImpersonation, &mut copy)
+    })?;
+    // SAFETY: just made for us.
+    let copy = unsafe { owned(copy) }?;
+    let rules: Vec<u16> = format!("O:SYG:SYD:(A;;0x1;;;WD)(A;;0x1;;;{group})").encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+    ok(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    })?;
+    let kinds = GENERIC_MAPPING { GenericRead: 1, GenericWrite: 2, GenericExecute: 4, GenericAll: 7 };
+    // SAFETY: a structure of numbers.
+    let mut used: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
+    let (mut room, mut granted, mut allowed) = (size_of::<PRIVILEGE_SET>() as u32, 0, 0);
+    // SAFETY: everything pointed to is alive, and the room is that of `used`.
+    let asked =
+        ok(unsafe { AccessCheck(descriptor, raw(&copy), 1, &kinds, &mut used, &mut room, &mut granted, &mut allowed) });
+    // SAFETY: allocated by Windows for us.
+    unsafe { LocalFree(descriptor) };
+    asked.map(|()| allowed != 0)
 }
 
 fn number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u32, Code> {

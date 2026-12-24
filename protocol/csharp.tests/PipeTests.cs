@@ -1,0 +1,134 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.Versioning;
+using System.Security.Principal;
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace Fast.Protocol.Tests;
+
+/// <summary>
+/// The pipe on Windows, also with the implementation in Rust at the other end. Each test uses the name of another
+/// program, so that they can run at the same time.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class PipeTests
+{
+    private sealed class Echo : IReceiver
+    {
+        public bool Offers(string action) => action is "word" or "status" or "batch";
+
+        public ValueTask<Answer> Take(RequestAction action) => action switch
+        {
+            WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path })),
+            BatchAction => throw new NotSupportedException(),
+            _ => new(new Answer(Code.Busy)),
+        };
+    }
+
+    private static readonly string ThisFile = Environment.ProcessPath!;
+    private static readonly FileRef[] Files = [new(@"C:\報告\一.pdf")];
+    private static readonly Request Word = new("r1", new WordAction(Files));
+
+    private static async Task Works(FastProgram program)
+    {
+        var (delivery, answer) = await PipeClient.Ask(program, ThisFile, Word);
+        Assert.Equal((Delivery.Answered, Code.Taken), (delivery, answer!.Code));
+        Assert.Equal(Files[0].Path, answer.Result!["path"]!.GetValue<string>());
+    }
+
+    /// <summary>A caller of our own making.</summary>
+    private static NamedPipeClientStream Connect(FastProgram program, TokenImpersonationLevel level = TokenImpersonationLevel.Identification)
+    {
+        var pipe = new NamedPipeClientStream(".", Identity.OfThisProgram().PipeOf(program), PipeDirection.InOut, PipeOptions.Asynchronous, level);
+        pipe.Connect(3000);
+        return pipe;
+    }
+
+    private static void OnlyOnWindows() => Assert.SkipUnless(OperatingSystem.IsWindows(), "The pipe is a part of Windows.");
+
+    [Fact]
+    public async Task ARequestArrivesAndIsAnswered()
+    {
+        OnlyOnWindows();
+        using (new PipeServer(FastProgram.FastEdit, new Echo()))
+        {
+            for (var i = 0; i < 20; i++) await Works(FastProgram.FastEdit);
+            await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Works(FastProgram.FastEdit)));
+            // The name is taken, and another program file is not meant.
+            Assert.ThrowsAny<Exception>(() => new PipeServer(FastProgram.FastEdit, new Echo()));
+            Assert.Equal(Delivery.NotAllowed, (await PipeClient.Ask(FastProgram.FastEdit, @"C:\Windows\System32\notepad.exe", Word)).Delivery);
+        }
+        Assert.Equal(Delivery.NotRunning, (await PipeClient.Ask(FastProgram.FastEdit, ThisFile, Word)).Delivery);
+    }
+
+    [Fact]
+    public async Task BadCallersHarmNobodyElse()
+    {
+        OnlyOnWindows();
+        using var server = new PipeServer(FastProgram.FastFiles, new Echo());
+        var stop = TestContext.Current.CancellationToken;
+
+        // Cut off in the middle.
+        await using (var pipe = Connect(FastProgram.FastFiles)) await pipe.WriteAsync(new byte[] { 100, 0, 0, 0, (byte)'{' }, stop);
+        // More than allowed.
+        await using (var pipe = Connect(FastProgram.FastFiles))
+        {
+            await pipe.WriteAsync(new byte[] { 255, 255, 255, 255 }, stop);
+            Assert.Equal(Code.TooLarge, Answer.Read(await pipe.Receive(Format.Most, stop), "")!.Code);
+        }
+        // Does not say who it is.
+        await using (var pipe = Connect(FastProgram.FastFiles, TokenImpersonationLevel.Anonymous))
+        {
+            await pipe.Send(Word.ToText().Text!, stop);
+            await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, stop));
+        }
+        // An action that fails inside the program.
+        for (var i = 0; i < 6; i++)
+            Assert.Equal(Delivery.NoAnswer, (await PipeClient.Ask(FastProgram.FastFiles, ThisFile, new(new BatchAction(Files)))).Delivery);
+        await Works(FastProgram.FastFiles);
+
+        // All places taken by callers that say nothing: they are sent away after five seconds.
+        var silent = Enumerable.Range(0, 4).Select(_ => Connect(FastProgram.FastFiles)).ToList();
+        await Task.Delay(5500, stop);
+        await Works(FastProgram.FastFiles);
+        silent.ForEach(p => p.Dispose());
+    }
+
+    [Fact]
+    public async Task AReceiverThatSaysNothingDoesNotHoldTheCaller()
+    {
+        OnlyOnWindows();
+        await using var place = PipeServer.MakePlace(Identity.OfThisProgram(), FastProgram.FastNotes, first: true);
+        var clock = Stopwatch.StartNew();
+        Assert.Equal(Delivery.NoAnswer, (await PipeClient.Ask(FastProgram.FastNotes, ThisFile, new(new StatusAction(Files)))).Delivery);
+        Assert.InRange(clock.ElapsedMilliseconds, 900, 3000);
+    }
+
+    [Theory]
+    [InlineData("FAST_PEER_CSHARP", FastProgram.FastPdf)]
+    [InlineData("FAST_PEER_RUST", FastProgram.FastVault)]
+    public async Task AProgramIsStartedOnceAndThenAsked(string variable, FastProgram program)
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
+        static string Way(Reply reply)
+        {
+            Assert.Equal((Delivery.Answered, Code.Taken), (reply.Delivery, reply.Answer!.Code));
+            return reply.Answer.Result!["way"]!.GetValue<string>();
+        }
+        Assert.Equal(["word"], await PipeClient.CapabilitiesOf(program, file));
+        Assert.Null(await PipeClient.CapabilitiesOf(FastProgram.FastHub, file));
+        // The answer is complete while the program goes on.
+        Assert.Equal("start", Way(await PipeClient.StartWith(file, Word)));
+        Assert.Equal("pipe", Way(await PipeClient.Ask(program, file, Word)));
+        // Started again although it is open: the second process passes the request on.
+        Assert.Equal("pipe", Way(await PipeClient.StartWith(file, Word)));
+        Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
+        // Standard input must be a pipe.
+        using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
+        await other.WaitForExitAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(2, other.ExitCode);
+    }
+}
