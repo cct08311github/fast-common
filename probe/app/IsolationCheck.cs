@@ -22,7 +22,7 @@ internal static class IsolationCheck
 
     private const string Container = "Fast.Probe";
     private const long Memory = 128L << 20;
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(75);
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
     /// <summary>Attempts that do not even work for this program, so that refusing them inside the container shows nothing.</summary>
     public static async Task<(IReadOnlyList<IsolationResult> Results, IReadOnlyList<string> NotShown)> Run()

@@ -86,10 +86,16 @@ public sealed partial class Isolated : IDisposable
         var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), Task.Run(() => Receive(output, most), CancellationToken.None));
         // Even a program that Windows cannot end does not hold this one.
         try { await both.WaitAsync(limit + Grace, CancellationToken.None); }
-        catch (TimeoutException) { return new([], null); }
+        catch (TimeoutException) { return new(Copy(output), null); }
         stop.ThrowIfCancellationRequested();
         var code = clock.IsCancellationRequested ? null : await Task.Run(ExitCode, CancellationToken.None);
-        return new(output.ToArray(), code);
+        return new(Copy(output), code);
+    }
+
+    /// <summary>Nothing may be added while it is copied.</summary>
+    private static byte[] Copy(MemoryStream output)
+    {
+        lock (output) return output.ToArray();
     }
 
     private void End() => _ = TerminateJobObject(_job, 1);
@@ -114,7 +120,7 @@ public sealed partial class Isolated : IDisposable
             while (_output.Read(part) is > 0 and var count)
             {
                 if (output.Length + count > most) End();
-                else output.Write(part, 0, count);
+                else lock (output) output.Write(part, 0, count);
             }
         }
         catch (IOException) { End(); }

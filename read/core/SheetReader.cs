@@ -1,0 +1,269 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using System.Xml;
+
+namespace Fast.Read;
+
+/// <summary>The cells of an xlsx, sheet by sheet in the order of the workbook.</summary>
+internal sealed class SheetReader(Package package, Limits limits, Answer answer)
+{
+    private const string S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    private const int Columns = 16_384, Rows = 1_048_576;
+
+    private readonly List<string> _formats = [];
+    private readonly List<int> _styles = [];
+    private readonly ArrayBufferWriter<byte> _shared = new();
+    private readonly List<(int At, int Length)> _texts = [];
+    private bool _from1904;
+    private int _cells;
+
+    /// <summary>Which limits were reached although reading went on.</summary>
+    public Reached Reached { get; private set; }
+
+    public void Read(string main)
+    {
+        var links = Links.Of(package, main, limits);
+        var (sheets, names) = ReadWorkbook(main);
+        answer.Document(DocumentKind.Workbook, marks: _from1904 ? (byte)4 : (byte)0);
+        foreach (var (_, part) in links.Inside(package, "styles").Take(1)) ReadStyles(part);
+        foreach (var (_, part) in links.Inside(package, "sharedStrings").Take(1)) ReadShared(part);
+        answer.Formats(_formats);
+        foreach (var name in names) answer.Note(NoteKind.Name, name);
+        foreach (var (name, id, marks) in sheets)
+        {
+            answer.Section(SectionKind.Sheet, name, marks);
+            // A sheet with a chart or an old macro has no cells. The part is listed as not read.
+            if (links.Inside(package, "worksheet").FirstOrDefault(l => l.Id == id).Part is not { } part) continue;
+            ReadSheet(part);
+            foreach (var (_, comments) in Links.Of(package, part, limits).Inside(package, "comments")) ReadComments(comments, name);
+        }
+    }
+
+    private (List<(string Name, string Id, byte Marks)> Sheets, List<string> Names) ReadWorkbook(string part)
+    {
+        var sheets = new List<(string, string, byte)>();
+        var names = new List<string>();
+        string? defined = null;
+        var root = true;
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (root && reader.NodeType == XmlNodeType.Element)
+            {
+                if (!reader.Is("workbook", S)) throw new RefusedException(Refusal.Unknown);
+                root = false;
+            }
+            if (reader.NodeType == XmlNodeType.Element && reader.NamespaceURI == S)
+            {
+                if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
+                else if (reader.LocalName == "sheet")
+                    sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => 1, "veryHidden" => 2, _ => (byte)0 }));
+                else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = (reader.GetAttribute("name") ?? "") + " = ";
+            }
+            else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined += reader.Value;
+            else if (reader.NodeType == XmlNodeType.EndElement && reader.Is("definedName", S) && defined is not null)
+            {
+                names.Add(defined);
+                defined = null;
+            }
+        });
+        return (sheets, names);
+    }
+
+    private void ReadStyles(string part)
+    {
+        var own = new Dictionary<int, string>();
+        var used = new List<int>();
+        var inCells = false;
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (reader.NamespaceURI != S) return;
+            if (reader.LocalName == "cellXfs") inCells = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
+            if (reader.NodeType != XmlNodeType.Element) return;
+            if (reader.LocalName == "numFmt") own[Xml.Number(reader.GetAttribute("numFmtId"))] = reader.GetAttribute("formatCode") ?? "";
+            else if (inCells && reader.LocalName == "xf") used.Add(Xml.Number(reader.GetAttribute("numFmtId")));
+        });
+        // Cells with the same format share one entry, so that only a real difference counts as one.
+        var places = new Dictionary<string, int>();
+        foreach (var id in used)
+        {
+            var format = own.GetValueOrDefault(id) ?? NumberFormats.BuiltIn(id);
+            if (!places.TryGetValue(format, out var place))
+            {
+                places[format] = place = _formats.Count;
+                _formats.Add(format);
+            }
+            _styles.Add(place);
+        }
+    }
+
+    /// <summary>Kept as UTF-8 in one piece: a workbook may have a million of them.</summary>
+    private void ReadShared(string part)
+    {
+        var text = new TextOfItem();
+        var full = false;
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (full || !text.Take(reader, "si")) return;
+            var value = text.Take();
+            if (_shared.WrittenCount + (long)Encoding.UTF8.GetByteCount(value) > limits.SharedTexts)
+            {
+                (full, Reached) = (true, Reached | Reached.SharedTexts);
+                return;
+            }
+            _texts.Add((_shared.WrittenCount, (int)Encoding.UTF8.GetBytes(value, _shared)));
+        });
+    }
+
+    private void ReadComments(string part, string sheet)
+    {
+        answer.Section(SectionKind.Comments, sheet);
+        var text = new TextOfItem();
+        var place = "";
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (reader.NodeType == XmlNodeType.Element && reader.Is("comment", S)) place = reader.GetAttribute("ref") ?? "";
+            if (text.Take(reader, "comment")) answer.Paragraph([new(RunMarks.Reference, place), new(RunMarks.None, text.Take())]);
+        });
+    }
+
+    private void ReadSheet(string part)
+    {
+        var row = new List<Cell>();
+        var hidden = new List<(int First, int Last)>();
+        var shared = new Dictionary<string, string>();
+        var (number, rowHidden, column, style) = (0, false, 0, 0);
+        var (kind, value, formula, inner) = ("", new StringBuilder(), new StringBuilder(), new TextOfItem());
+        StringBuilder? into = null;
+        string? sharedId = null;
+        var (hasValue, inCell) = (false, false);
+
+        void EndCell()
+        {
+            inCell = false;
+            var text = formula.ToString();
+            byte marks = hidden.Exists(h => column >= h.First && column <= h.Last) ? (byte)1 : (byte)0;
+            if (sharedId is not null)
+            {
+                if (text.Length > 0) shared.TryAdd(sharedId, text);
+                else if (shared.TryGetValue(sharedId, out var first)) (text, marks) = (first, (byte)(marks | 2));
+            }
+            if (!hasValue && text.Length == 0) return;
+            if (++_cells > limits.Cells) throw new ReachedException(Reached.Cells);
+            row.Add(MakeCell(column, kind, value.ToString(), text, marks, style));
+        }
+
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
+            {
+                if (into is not null) into.Append(reader.Value);
+                else if (inCell) inner.Take(reader, "is");
+                return;
+            }
+            if (reader.NamespaceURI != S) return;
+            var (start, empty) = (reader.NodeType == XmlNodeType.Element, reader.IsEmptyElement);
+            switch (reader.LocalName)
+            {
+                case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):
+                    if (hidden.Count < Columns) hidden.Add((Xml.Number(reader.GetAttribute("min")), Xml.Number(reader.GetAttribute("max"))));
+                    break;
+                case "row":
+                    if (start)
+                    {
+                        // Numbers may be left out and then go on from the last one.
+                        var next = Xml.Number(reader.GetAttribute("r"), number + 1);
+                        if (next <= number || next > Rows) throw RefusedException.Damaged;
+                        (number, rowHidden, column) = (next, Xml.IsTrue(reader.GetAttribute("hidden")), 0);
+                        row.Clear();
+                    }
+                    if ((!start || empty) && row.Count > 0) answer.SheetRow(number, rowHidden, row);
+                    break;
+                case "c":
+                    if (start)
+                    {
+                        var at = reader.GetAttribute("r") is { } place ? ColumnOf(place, number) : column + 1;
+                        if (at <= column || at > Columns) throw RefusedException.Damaged;
+                        (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Xml.Number(reader.GetAttribute("s")), null, false, true);
+                        value.Clear();
+                        formula.Clear();
+                    }
+                    if (!start || empty) EndCell();
+                    break;
+                case "v" when inCell:
+                    into = start && !empty ? value : null;
+                    hasValue = true;
+                    break;
+                case "f" when inCell:
+                    if (start && reader.GetAttribute("t") == "shared") sharedId = reader.GetAttribute("si");
+                    into = start && !empty ? formula : null;
+                    break;
+                case "mergeCell" when start: answer.Note(NoteKind.Joined, reader.GetAttribute("ref") ?? ""); break;
+                default:
+                    if (inCell && inner.Take(reader, "is"))
+                    {
+                        value.Append(inner.Take());
+                        hasValue = true;
+                    }
+                    break;
+            }
+        });
+    }
+
+    private Cell MakeCell(int column, string kind, string value, string formula, byte marks, int style)
+    {
+        var format = style >= 0 && style < _styles.Count ? _styles[style] : 0;
+        Cell Of(CellKind what, ReadOnlyMemory<byte> bytes, string shown = "") => new(column, what, marks, format, bytes, formula, shown);
+        ReadOnlyMemory<byte> own = Encoding.UTF8.GetBytes(value);
+        switch (kind)
+        {
+            case "s":
+                var index = Xml.Number(value, -1);
+                if (index >= 0 && index < _texts.Count) return Of(CellKind.Text, _shared.WrittenMemory.Slice(_texts[index].At, _texts[index].Length));
+                // Left out because of a limit is not the same as pointing to nothing.
+                return index >= 0 && Reached.HasFlag(Reached.SharedTexts) ? Of(CellKind.Text, default) : throw RefusedException.Damaged;
+            case "str" or "inlineStr": return Of(CellKind.Text, own);
+            case "b": return Of(CellKind.Truth, own, value == "1" ? "TRUE" : "FALSE");
+            case "e": return Of(CellKind.Error, own);
+            case "d": return Of(CellKind.Date, own);
+            default: return own.IsEmpty ? Of(CellKind.Empty, own) : Of(CellKind.Number, own, NumberFormats.Show(value, format < _formats.Count ? _formats[format] : "", _from1904));
+        }
+    }
+
+    /// <summary>The column of "BC12", whose row must be the one it stands in.</summary>
+    private static int ColumnOf(string place, int row)
+    {
+        var (column, at) = (0, 0);
+        for (; at < place.Length && at < 3 && place[at] is >= 'A' and <= 'Z'; at++) column = column * 26 + place[at] - 'A' + 1;
+        return at > 0 && int.TryParse(place.AsSpan(at), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number == row ? column : throw RefusedException.Damaged;
+    }
+
+    /// <summary>The text of a shared text, a cell with its own text or a comment, without the help for reading it aloud.</summary>
+    private sealed class TextOfItem
+    {
+        private readonly StringBuilder _text = new();
+        private bool _inText, _inHelp;
+
+        /// <summary>True at the end of the element <paramref name="item"/>.</summary>
+        public bool Take(XmlReader reader, string item)
+        {
+            var start = reader.NodeType == XmlNodeType.Element;
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
+            {
+                if (_inText && !_inHelp) _text.Append(reader.Value);
+                return false;
+            }
+            if (reader.NamespaceURI != S) return false;
+            if (reader.LocalName == "t") _inText = start && !reader.IsEmptyElement;
+            else if (reader.LocalName == "rPh") _inHelp = start && !reader.IsEmptyElement;
+            return reader.LocalName == item && (!start || reader.IsEmptyElement);
+        }
+
+        public string Take()
+        {
+            var text = _text.ToString();
+            _text.Clear();
+            return text;
+        }
+    }
+}

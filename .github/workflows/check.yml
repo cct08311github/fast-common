@@ -79,11 +79,16 @@ jobs:
       - name: Build the probe
         shell: pwsh
         run: ./probe/pack.ps1
+      - name: What the reader needs from Windows
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | Select-Object -Last 1
+          & $vs /imports artifacts/FastProbe/reader/FastProbe.Reader.exe | Select-String '^    \S+\.dll|^ +[0-9A-F]+ (Co|Reg|WSA)\w+'
       - name: Try the isolation
         shell: pwsh
         run: |
           $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -PassThru
-          $ended = $run.WaitForExit(200000)
+          $ended = $run.WaitForExit(100000)
           if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
           if (-not $ended) { Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime; throw 'It does not end.' }
           "Exit code $($run.ExitCode)"

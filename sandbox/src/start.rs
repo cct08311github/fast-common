@@ -13,6 +13,10 @@ use windows_sys::Win32::Foundation::{
     SetHandleInformation, ERROR_INVALID_PARAMETER, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
+    THREAD_ERROR_MODE,
+};
 use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
@@ -179,6 +183,7 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     info.StartupInfo.hStdInput = handed[0];
     info.StartupInfo.hStdOutput = handed[1];
     info.lpAttributeList = attributes.list();
+    let quiet = NoErrorWindows::new();
     // SAFETY: all texts end with a zero, and everything the attributes point to lives until after the call.
     let created = unsafe {
         CreateProcessW(
@@ -194,7 +199,9 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
             &mut made,
         )
     };
-    ok(created).at(Step::Create)?;
+    let created = ok(created);
+    drop(quiet);
+    created.at(Step::Create)?;
     // SAFETY: Windows has just given both handles to us.
     let (process, thread) = unsafe { (owned(made.hProcess), owned(made.hThread)) };
     // From here on, leaving early ends the program.
@@ -210,6 +217,28 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
         return Err(Failure { step: Step::Resume, code: last() });
     }
     Ok(Child { input: Some(File::from(input)), output: File::from(output), process: process.running(), job })
+}
+
+/// A program that cannot load its libraries ends with a code. Otherwise Windows shows a message, and until somebody has
+/// closed it not even the job can end the program. New programs take this setting over from the one that starts them.
+struct NoErrorWindows(THREAD_ERROR_MODE);
+
+impl NoErrorWindows {
+    fn new() -> Self {
+        // SAFETY: numbers only.
+        unsafe {
+            let before = GetErrorMode();
+            SetErrorMode(before | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+            Self(before)
+        }
+    }
+}
+
+impl Drop for NoErrorWindows {
+    fn drop(&mut self) {
+        // SAFETY: a number only.
+        unsafe { SetErrorMode(self.0) };
+    }
 }
 
 /// Ends the program unless every check has passed. The job would do so too, but only if the program is in it.

@@ -13,5 +13,10 @@ $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
 $bitmap = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
 [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $bitmap.Size)
 $bitmap.Save("$PWD/$Picture")
+# A small copy in the log, for whoever cannot get the picture.
+$small = [System.Drawing.Bitmap]::new($bitmap, 960, 540)
+$memory = [System.IO.MemoryStream]::new()
+$small.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+"PICTURE $([Convert]::ToBase64String($memory.ToArray()))"
 if ($probe.HasExited) { throw "The window has closed with $($probe.ExitCode)." }
 Stop-Process $probe
