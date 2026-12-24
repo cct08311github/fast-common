@@ -1,0 +1,11 @@
+[package]
+name = "fast-ocr"
+description = "Understands the answer of FastOcr, strictly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+

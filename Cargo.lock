@@ -7,6 +7,10 @@ name = "fast-look"
 version = "0.1.0"
 
 [[package]]
+name = "fast-ocr"
+version = "0.1.0"
+
+[[package]]
 name = "fast-protocol"
 version = "0.1.0"
 dependencies = [
@@ -137,6 +141,10 @@ dependencies = [
 
 [[package]]
 name = "without-com"
+version = "0.1.0"
+
+[[package]]
+name = "without-windows"
 version = "0.1.0"
 
 [[package]]

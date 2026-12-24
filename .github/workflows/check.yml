@@ -70,9 +70,9 @@ jobs:
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
-      FAST_READER: artifacts/FastRead/FastRead.exe
-      FAST_OCR: artifacts/FastOcr
-      FAST_OCR_PARTS: artifacts/FastOcr
+      FAST_READER: ${{ github.workspace }}/artifacts/FastRead/FastRead.exe
+      FAST_OCR: ${{ github.workspace }}/artifacts/FastOcr
+      FAST_OCR_PARTS: ${{ github.workspace }}/artifacts/FastOcr
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
