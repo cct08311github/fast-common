@@ -2,3 +2,4 @@
 look/** text eol=lf
 data/** text eol=lf
 protocol/cases/** text eol=lf
+read/cases/** text eol=lf

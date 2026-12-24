@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <None Include="../cases/*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="cases" />
     <ProjectReference Include="../../sandbox/csharp/Fast.Sandbox.csproj" />
     <ProjectReference Include="../core/Fast.Read.Core.csproj" />
   </ItemGroup>
