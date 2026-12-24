@@ -104,3 +104,17 @@ fn wrong_requests_say_where() {
     assert_eq!(step(&child(), 0), Some(Step::Arguments));
     assert_eq!(step(&child().with_file_name("missing.exe"), MEMORY), Some(Step::Create));
 }
+
+/// What a reader may need, and what it cannot have: the libraries for windows need the system calls that are taken away.
+#[test]
+fn libraries_for_windows_do_not_load() {
+    const ORDER: &[u8] =
+        b"load\nbcrypt.dll advapi32.dll dbghelp.dll setupapi.dll dxgi.dll gdi32.dll user32.dll ole32.dll shell32.dll\n";
+    for kind in [Kind::Strict, Kind::Ordinary] {
+        let (code, output) = run("Fast.Test.Load", kind, ORDER);
+        let output = String::from_utf8(output).unwrap();
+        println!("{kind:?}\n{output}");
+        assert_eq!(code, 0);
+        assert!(output.contains("bcrypt.dll 0") && !output.contains("user32.dll 0"));
+    }
+}

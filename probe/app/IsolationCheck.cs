@@ -63,6 +63,7 @@ internal static class IsolationCheck
             var lines = Encoding.UTF8.GetString(answer.Output).Split('\n');
             if (!answer.Ended)
             {
+                File.AppendAllText("artifacts/raw.txt", $"{kind} {answer.Code:X} {Encoding.UTF8.GetString(answer.Output)}\n"); // LOOKING FOR AN ERROR
                 // "ready", the attempts so far, and what follows the last line break.
                 var at = lines.Length < 2 ? "開始前" : lines.Length - 2 < Attempts.All.Length ? $"「{Attempts.All[lines.Length - 2].Name}」時" : "最後";
                 return Failed(answer.Code is { } code ? $"讀取程式在{at}結束，代碼 0x{code:X8}" : $"讀取程式在{at}沒有回應");

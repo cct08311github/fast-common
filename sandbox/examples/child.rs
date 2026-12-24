@@ -31,6 +31,31 @@ fn main() {
         }
         "leave" => std::fs::write(line(&mut input), "something").unwrap(),
         "look" => print!("{}", std::fs::read_to_string(line(&mut input)).unwrap_or("nothing".into())),
+        "load" => {
+            for name in line(&mut input).split(' ') {
+                println!("{name} {}", load(name));
+            }
+        }
         _ => std::process::exit(3),
     }
+}
+
+/// 0, or the error number of Windows.
+#[cfg(windows)]
+fn load(name: &str) -> u32 {
+    use windows_sys::Win32::{Foundation::GetLastError, System::LibraryLoader::*};
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero, and libraries of Windows run nothing harmful when they are loaded.
+    unsafe {
+        if LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32).is_null() {
+            GetLastError()
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn load(_: &str) -> u32 {
+    0
 }

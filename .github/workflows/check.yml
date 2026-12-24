@@ -62,11 +62,13 @@ jobs:
       - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
       - run: cargo build --locked --release -p fast-sandbox -p without-com
+      # In this order: publishing for one system changes the lock files.
+      - run: dotnet build read/tests -c Release -p:RestoreLockedMode=true
       - run: dotnet restore read/reader --locked-mode
-      - run: dotnet publish read/reader -c Release -r win-x64 --no-restore -o artifacts/FastRead
+      - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
       - run: |
           $env:PATH = "$PWD/target/release;$env:PATH"
-          dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
+          dotnet run -c Release --no-build --project read/tests
 
   probe:
     runs-on: windows-latest
@@ -100,6 +102,7 @@ jobs:
           $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -PassThru
           $ended = $run.WaitForExit(100000)
           if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
+          if (Test-Path artifacts/raw.txt) { Get-Content artifacts/raw.txt }
           if (-not $ended) { Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime; throw 'It does not end.' }
           "Exit code $($run.ExitCode)"
           exit $run.ExitCode

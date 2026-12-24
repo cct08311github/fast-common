@@ -182,6 +182,7 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     info.StartupInfo.hStdInput = handed[0];
     info.StartupInfo.hStdOutput = handed[1];
+    info.StartupInfo.hStdError = handed[1]; // LOOKING FOR AN ERROR
     info.lpAttributeList = attributes.list();
     let quiet = NoErrorWindows::new();
     // SAFETY: all texts end with a zero, and everything the attributes point to lives until after the call.

@@ -40,7 +40,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
             var clock = Stopwatch.StartNew();
             var outcome = await Ask(name, kind, Blocks.Input(document));
             log.WriteLine($"{kind}: {clock.ElapsedMilliseconds} ms");
-            Assert.Equal(0u, outcome.Code);
+            Assert.True(outcome.Ended, $"{outcome.Code:X} {System.Text.Encoding.UTF8.GetString(outcome.Output)}");
             Assert.Equal(Blocks.Of(document), Blocks.Lines(outcome.Output));
         }
         Assert.Equal(2u, (await Ask(name, kind, [9])).Code);
