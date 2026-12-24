@@ -25,7 +25,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var links = Links.Of(package, main, limits);
         var (sheets, names) = ReadWorkbook(main);
-        answer.Document(DocumentKind.Workbook, marks: _from1904 ? (byte)4 : (byte)0);
+        answer.Document(DocumentKind.Workbook, marks: _from1904 ? DocumentMarks.From1904 : 0);
         foreach (var (_, part) in links.Inside(package, "styles").Take(1)) ReadStyles(part);
         foreach (var (_, part) in links.Inside(package, "sharedStrings").Take(1)) ReadShared(part);
         answer.Formats(_formats);
@@ -40,9 +40,9 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         }
     }
 
-    private (List<(string Name, string Id, byte Marks)> Sheets, List<string> Names) ReadWorkbook(string part)
+    private (List<(string Name, string Id, SectionMarks Marks)> Sheets, List<string> Names) ReadWorkbook(string part)
     {
-        var sheets = new List<(string, string, byte)>();
+        var sheets = new List<(string, string, SectionMarks)>();
         var names = new List<string>();
         string? defined = null;
         var root = true;
@@ -57,7 +57,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             {
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
                 else if (reader.LocalName == "sheet")
-                    sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => 1, "veryHidden" => 2, _ => (byte)0 }));
+                    sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => SectionMarks.Hidden, "veryHidden" => SectionMarks.VeryHidden, _ => SectionMarks.None }));
                 else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = (reader.GetAttribute("name") ?? "") + " = ";
             }
             else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined += reader.Value;
@@ -129,7 +129,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
 
     private void ReadSheet(string part)
     {
-        var row = new List<Cell>();
+        var row = new List<RowCell>();
         var hidden = new List<(int First, int Last)>();
         var shared = new Dictionary<string, string>();
         var (number, rowHidden, column, style) = (0, false, 0, 0);
@@ -142,11 +142,11 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         {
             inCell = false;
             var text = formula.ToString();
-            byte marks = hidden.Exists(h => column >= h.First && column <= h.Last) ? (byte)1 : (byte)0;
+            var marks = hidden.Exists(h => column >= h.First && column <= h.Last) ? CellMarks.HiddenColumn : 0;
             if (sharedId is not null)
             {
                 if (text.Length > 0) shared.TryAdd(sharedId, text);
-                else if (shared.TryGetValue(sharedId, out var first)) (text, marks) = (first, (byte)(marks | 2));
+                else if (shared.TryGetValue(sharedId, out var first)) (text, marks) = (first, marks | CellMarks.SharedFormula);
             }
             if (!hasValue && text.Length == 0) return;
             if (++_cells > limits.Cells) throw new ReachedException(Reached.Cells);
@@ -210,10 +210,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         });
     }
 
-    private Cell MakeCell(int column, string kind, string value, string formula, byte marks, int style)
+    private RowCell MakeCell(int column, string kind, string value, string formula, CellMarks marks, int style)
     {
         var format = style >= 0 && style < _styles.Count ? _styles[style] : 0;
-        Cell Of(CellKind what, ReadOnlyMemory<byte> bytes, string shown = "") => new(column, what, marks, format, bytes, formula, shown);
+        RowCell Of(CellKind what, ReadOnlyMemory<byte> bytes, string shown = "") => new(column, what, marks, format, bytes, formula, shown);
         ReadOnlyMemory<byte> own = Encoding.UTF8.GetBytes(value);
         switch (kind)
         {

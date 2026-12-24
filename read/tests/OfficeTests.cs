@@ -98,7 +98,7 @@ public sealed class OfficeTests
     public void Everything_is_listed()
     {
         var lines = Blocks.Of(Make.Word("", ("word/vbaProject.bin", "abc"), ("word/embeddings/a.bin", ""), ("word/media/p.png", "png")));
-        Assert.Contains("part 0 3 BA7816BF word/vbaProject.bin", lines);
+        Assert.Contains("part 0 3 ba7816bf word/vbaProject.bin", lines);
         Assert.Contains("Macros word/vbaProject.bin", lines);
         Assert.Contains("Embedded word/embeddings/a.bin", lines);
         Assert.Equal(5, lines.Count(l => l.StartsWith("part ")));

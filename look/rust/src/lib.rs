@@ -48,7 +48,7 @@ pub struct Palette {
     pub problem_ink: u32,
     /// Between areas; decoration only.
     pub line: u32,
-    /// Around things that can be used, such as input boxes; also text and signs that cannot be used now.
+    /// Around things that can be used, such as input boxes; also text and signs that cannot be used now. Not on selected.
     pub edge: u32,
 }
 

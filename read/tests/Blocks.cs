@@ -1,5 +1,4 @@
 using Xunit;
-using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 
@@ -15,76 +14,27 @@ internal static class Blocks
         return Lines(output.ToArray());
     }
 
-    public static byte[] Input(byte[] document, byte mode = 1, byte encoding = 0)
-    {
-        var input = new byte[8 + document.Length];
-        (input[0], input[1], input[2]) = (1, mode, encoding);
-        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(4), document.Length);
-        document.CopyTo(input, 8);
-        return input;
-    }
+    public static byte[] Input(byte[] document, byte mode = 1, byte encoding = 0) => DocumentAnswer.Question(document, (Purpose)mode, (TextEncoding)encoding);
 
-    private static List<string> Lines(byte[] answer)
-    {
-        var lines = new List<string>();
-        for (var at = 0; at < answer.Length;)
-        {
-            var type = answer[at];
-            var length = BinaryPrimitives.ReadInt32LittleEndian(answer.AsSpan(at + 1));
-            var block = new Taker(answer.AsMemory(at + 5, length));
-            lines.Add(Line(type, block));
-            Assert.True(block.IsEmpty, $"Block {type} is longer than its content.");
-            at += 5 + length;
-        }
-        return lines;
-    }
+    /// <summary>With the parser that other programs use, so that both ends are tested.</summary>
+    public static List<string> Lines(byte[] answer) => ["ready 1", .. DocumentAnswer.Read(answer, 0).Select(Line)];
 
-    private static string Line(byte type, Taker b) => type switch
+    private static string Line(Block block) => block switch
     {
-        1 => $"ready {b.Byte()}",
-        2 => $"document {(DocumentKind)b.Byte()} {b.Byte()} {b.Byte()}",
-        3 => $"{(SectionKind)b.Byte()} {b.Byte()} {b.Text()}".TrimEnd(' '),
-        4 => $"p{b.Byte()}.{b.Byte()}.{b.Byte()} {Runs(b)}".TrimEnd(' '),
-        5 => $"tr{b.Byte()} {string.Join(" | ", b.List(() => Runs(b)))}",
-        6 => $"row {b.Number()} {b.Byte()} {string.Join(" | ", b.List(() => $"{b.Number()}:{(CellKind)b.Byte()}{b.Byte()} f{b.Number()} '{b.Text()}' ={b.Text()} ~{b.Text()}"))}",
-        7 => $"formats {string.Join(" | ", b.List(b.Text))}",
-        8 => $"part {b.Byte()} {b.Long()} {Convert.ToHexString(b.Bytes(32))[..8]} {b.Text()}",
-        9 => $"{(NoteKind)b.Byte()} {b.Text()}",
-        10 => $"end {b.Byte()} {(Reached)b.Number()}",
-        11 => $"refused {(Refusal)b.Byte()}",
+        DocumentBlock b => $"document {b.Kind} {(int)b.Encoding} {(int)b.Marks}",
+        SectionBlock b => $"{b.Kind} {(int)b.Marks} {b.Name}".TrimEnd(' '),
+        ParagraphBlock b => $"p{b.Level}.{b.Depth}.{(int)b.End} {Runs(b.Runs)}".TrimEnd(' '),
+        TableRowBlock b => $"tr{(b.First ? 1 : 0)} {string.Join(" | ", b.Cells.Select(Runs))}",
+        SheetRowBlock b => $"row {b.Number} {(b.Hidden ? 1 : 0)} {string.Join(" | ", b.Cells.Select(c => $"{c.Column}:{c.Kind}{(int)c.Marks} f{c.Format} '{c.Value}' ={c.Formula} ~{c.Shown}"))}",
+        FormatsBlock b => $"formats {string.Join(" | ", b.Formats)}",
+        PartBlock b => $"part {(b.Read ? 1 : 0)} {b.Size} {b.Sha256[..8]} {b.Name}",
+        NoteBlock b => $"{b.Kind} {b.Text}",
+        EndBlock b => $"end {(b.Complete ? 1 : 0)} {b.Reached}",
+        RefusedBlock b => $"refused {b.Reason}",
         _ => throw new InvalidDataException(),
     };
 
-    private static string Runs(Taker b) => string.Concat(b.List(() =>
-    {
-        var marks = (RunMarks)b.Short();
-        return marks == RunMarks.None ? b.Text() : $"<{marks}:{b.Text()}>";
-    }));
-
-    private sealed class Taker(ReadOnlyMemory<byte> rest)
-    {
-        public bool IsEmpty => rest.IsEmpty;
-
-        public byte[] Bytes(int count)
-        {
-            var bytes = rest[..count].ToArray();
-            rest = rest[count..];
-            return bytes;
-        }
-
-        public byte Byte() => Bytes(1)[0];
-        public ushort Short() => BinaryPrimitives.ReadUInt16LittleEndian(Bytes(2));
-        public int Number() => BinaryPrimitives.ReadInt32LittleEndian(Bytes(4));
-        public long Long() => BinaryPrimitives.ReadInt64LittleEndian(Bytes(8));
-        public string Text() => new UTF8Encoding(false, true).GetString(Bytes(Number()));
-
-        public List<string> List(Func<string> one)
-        {
-            var all = new List<string>();
-            for (var left = Number(); left > 0; left--) all.Add(one());
-            return all;
-        }
-    }
+    private static string Runs(IReadOnlyList<Run> runs) => string.Concat(runs.Select(r => r.Marks == RunMarks.None ? r.Text : $"<{r.Marks}:{r.Text}>"));
 }
 
 /// <summary>Documents made of a few parts, as Office would write them.</summary>

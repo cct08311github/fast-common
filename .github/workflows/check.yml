@@ -49,6 +49,7 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
       FAST_PEER_CSHARP: ${{ github.workspace }}\protocol\csharp.peer\bin\Release\net10.0\Fast.Protocol.Peer.exe
+      FAST_READER: ${{ github.workspace }}\artifacts\FastRead\FastRead.exe
       FAST_PEER_RUST: ${{ github.workspace }}\target\release\examples\peer.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,7 +61,12 @@ jobs:
       - run: cargo build --locked --release -p fast-protocol --example peer
       - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
-      - run: dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
+      - run: cargo build --locked --release -p fast-sandbox -p without-com
+      - run: dotnet restore read/reader --locked-mode
+      - run: dotnet publish read/reader -c Release -r win-x64 --no-restore -o artifacts/FastRead
+      - run: |
+          $env:PATH = "$PWD/target/release;$env:PATH"
+          dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
 
   probe:
     runs-on: windows-latest

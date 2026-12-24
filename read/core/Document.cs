@@ -17,7 +17,7 @@ internal static class Document
         if (input.ReadAtLeast(head, HeadLength, throwOnEndOfStream: false) < HeadLength) return false;
         var length = BinaryPrimitives.ReadUInt32LittleEndian(head[4..]);
         if (head[0] != 1 || head[1] is not (1 or 2) || head[2] > 5 || head[3] != 0) return false;
-        var answer = new Answer(output, head[1] == 2 ? Limits.OnlyCells : Limits.ToShow);
+        var answer = new Answer(output, head[1] == (byte)Purpose.OnlyCells ? Limits.OnlyCells : Limits.ToShow);
         if (length > Limits.Document)
         {
             Refuse(answer, Refusal.TooLarge);
@@ -25,7 +25,7 @@ internal static class Document
         }
         var file = GC.AllocateUninitializedArray<byte>((int)length);
         if (input.ReadAtLeast(file, file.Length, throwOnEndOfStream: false) < file.Length || input.ReadByte() >= 0) return false;
-        Read(file, head[1] == 2, head[2], answer);
+        Read(file, head[1] == (byte)Purpose.OnlyCells, (TextEncoding)head[2], answer);
         return true;
     }
 
@@ -35,7 +35,7 @@ internal static class Document
         answer.End(false, 0);
     }
 
-    private static void Read(byte[] file, bool onlyCells, byte encoding, Answer answer)
+    private static void Read(byte[] file, bool onlyCells, TextEncoding encoding, Answer answer)
     {
         var reached = Reached.None;
         try

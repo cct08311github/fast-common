@@ -1,8 +1,5 @@
 namespace Fast.Read;
 
-/// <summary>Why a document is not read (block 11).</summary>
-public enum Refusal : byte { Damaged = 1, Locked = 2, Unknown = 3, TooLarge = 4 }
-
 internal sealed class RefusedException(Refusal reason) : Exception
 {
     public Refusal Reason => reason;
@@ -11,9 +8,6 @@ internal sealed class RefusedException(Refusal reason) : Exception
 }
 
 /// <summary>A limit that makes the answer incomplete (section 5). What has been written stays.</summary>
-[Flags]
-internal enum Reached : uint { None = 0, SharedTexts = 1, Answer = 2, Blocks = 4, Text = 8, Cells = 16 }
-
 internal sealed class ReachedException(Reached limit) : Exception
 {
     public Reached Limit => limit;

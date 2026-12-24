@@ -4,20 +4,8 @@ using System.Text;
 
 namespace Fast.Read;
 
-internal enum DocumentKind : byte { Text = 1, Word = 2, Workbook = 3, Slides = 4 }
-
-internal enum SectionKind : byte { Body = 1, Header, Footer, Footnotes, Endnotes, Comments, TextBox, Sheet, Slide, SlideNotes }
-
-internal enum NoteKind : byte { Outside = 1, Macros, Embedded, Joined, Name }
-
-[Flags]
-internal enum RunMarks : ushort { None = 0, Inserted = 1, Deleted = 2, Hidden = 4, FieldCode = 8, LinkTarget = 16, Unreadable = 32, Reference = 64 }
-
-internal enum CellKind : byte { Empty, Number, Text, Truth, Error, Date }
-
-internal readonly record struct Run(RunMarks Marks, string Text);
-
-internal readonly record struct Cell(int Column, CellKind Kind, byte Marks, int Format, ReadOnlyMemory<byte> Value, string Formula, string Shown);
+/// <summary>A cell before it is written. Shared texts are already UTF-8.</summary>
+internal readonly record struct RowCell(int Column, CellKind Kind, CellMarks Marks, int Format, ReadOnlyMemory<byte> Value, string Formula, string Shown);
 
 /// <summary>Writes the blocks of section 2 and keeps to the limits of section 5.</summary>
 internal sealed class Answer(Stream output, Limits limits)
@@ -33,17 +21,17 @@ internal sealed class Answer(Stream output, Limits limits)
 
     public void Ready() => Block(1, () => Byte(1));
 
-    public void Document(DocumentKind kind, byte encoding = 0, byte marks = 0) => Block(2, () => Bytes([(byte)kind, encoding, marks]));
+    public void Document(DocumentKind kind, TextEncoding encoding = 0, DocumentMarks marks = 0) => Block(2, () => Bytes([(byte)kind, (byte)encoding, (byte)marks]));
 
-    public void Section(SectionKind kind, string name, byte marks = 0) => Block(3, () =>
+    public void Section(SectionKind kind, string name, SectionMarks marks = 0) => Block(3, () =>
     {
-        Bytes([(byte)kind, marks]);
+        Bytes([(byte)kind, (byte)marks]);
         Text(name);
     });
 
-    public void Paragraph(List<Run> runs, byte level = 0, byte depth = 0, byte lineEnd = 0) => Block(4, () =>
+    public void Paragraph(List<Run> runs, byte level = 0, byte depth = 0, LineEnd end = 0) => Block(4, () =>
     {
-        Bytes([level, depth, lineEnd]);
+        Bytes([level, depth, (byte)end]);
         Runs(runs);
     });
 
@@ -54,7 +42,7 @@ internal sealed class Answer(Stream output, Limits limits)
         cells.ForEach(Runs);
     });
 
-    public void SheetRow(int number, bool hidden, List<Cell> cells) => Block(6, () =>
+    public void SheetRow(int number, bool hidden, List<RowCell> cells) => Block(6, () =>
     {
         Number((uint)number);
         Byte(hidden ? (byte)1 : (byte)0);
@@ -62,7 +50,7 @@ internal sealed class Answer(Stream output, Limits limits)
         foreach (var cell in cells)
         {
             Number((uint)cell.Column);
-            Bytes([(byte)cell.Kind, cell.Marks]);
+            Bytes([(byte)cell.Kind, (byte)cell.Marks]);
             Number((uint)cell.Format);
             Text(cell.Value.Span);
             Text(cell.Formula);

@@ -58,7 +58,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             {
                 begun = true;
                 if (!reader.Is(kind == SectionKind.Slide ? "sld" : "notes", P)) throw new RefusedException(Refusal.Unknown);
-                answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? (byte)1 : (byte)0);
+                answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
             }
             if (known.Skips(reader)) return;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)

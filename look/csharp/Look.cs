@@ -24,7 +24,7 @@ namespace Fast.Look;
 /// <param name="ProblemPressed">The button for something dangerous while it is held down.</param>
 /// <param name="ProblemInk">Text on problem.</param>
 /// <param name="Line">Between areas; decoration only.</param>
-/// <param name="Edge">Around things that can be used, such as input boxes; also text and signs that cannot be used now.</param>
+/// <param name="Edge">Around things that can be used, such as input boxes; also text and signs that cannot be used now. Not on selected.</param>
 public sealed record Palette(uint Back, uint Pane, uint Head, uint Hover, uint Pressed, uint Selected, uint Selection, uint Marker, uint Ink, uint Muted, uint MarkerInk, uint Accent, uint AccentHover, uint AccentPressed, uint AccentInk, uint Good, uint Warning, uint Problem, uint ProblemHover, uint ProblemPressed, uint ProblemInk, uint Line, uint Edge)
 {
     public static readonly Palette Light = new(0xE6ECF0, 0xFBFCFD, 0xF1F5F7, 0xEAF0F3, 0xD9E2E8, 0xD3E9EA, 0xB3DADD, 0xFFDC4A, 0x18252F, 0x52626E, 0x18252F, 0x0A6C74, 0x085B62, 0x064A50, 0xFFFFFF, 0x1B7043, 0x8F4D00, 0xB3261E, 0x9C2019, 0x851A14, 0xFFFFFF, 0xD5DEE5, 0x738594);

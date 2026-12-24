@@ -6,12 +6,9 @@ namespace Fast.Read;
 /// <summary>A text file: which encoding, and its lines. Bytes that are no text are shown as such, never as a question mark.</summary>
 internal static class PlainText
 {
-    private const byte Utf8 = 1, Utf16 = 2, Utf16Big = 3, Big5 = 4, Gb18030 = 5;
-    private const byte Mark = 1, Guessed = 2;
-
     static PlainText() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
-    public static void Read(ReadOnlySpan<byte> file, byte asked, Answer answer)
+    public static void Read(ReadOnlySpan<byte> file, TextEncoding asked, Answer answer)
     {
         var (encoding, marks, skip) = Choose(file, asked);
         answer.Document(DocumentKind.Text, encoding, marks);
@@ -21,44 +18,44 @@ internal static class PlainText
         while (!rest.IsEmpty)
         {
             var (length, ending) = Line(rest, encoding);
-            var width = encoding is Utf16 or Utf16Big ? 2 : 1;
-            var lineEnd = ending == 0 ? (byte)0 : ending == 2 * width ? (byte)2 : IsFeed(rest[length..], encoding) ? (byte)1 : (byte)3;
-            answer.Paragraph(Decode(rest[..length], decoder), lineEnd: lineEnd);
+            var width = encoding is TextEncoding.Utf16 or TextEncoding.Utf16BigEndian ? 2 : 1;
+            var end = ending == 0 ? LineEnd.None : ending == 2 * width ? LineEnd.CrLf : IsFeed(rest[length..], encoding) ? LineEnd.Lf : LineEnd.Cr;
+            answer.Paragraph(Decode(rest[..length], decoder), end: end);
             rest = rest[(length + ending)..];
         }
     }
 
-    private static Encoding Make(byte encoding) => encoding switch
+    private static Encoding Make(TextEncoding encoding) => encoding switch
     {
-        Utf8 => new UTF8Encoding(false, true),
-        Utf16 => new UnicodeEncoding(false, false, true),
-        Utf16Big => new UnicodeEncoding(true, false, true),
-        Big5 => Encoding.GetEncoding(950, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
-        Gb18030 => Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
+        TextEncoding.Utf8 => new UTF8Encoding(false, true),
+        TextEncoding.Utf16 => new UnicodeEncoding(false, false, true),
+        TextEncoding.Utf16BigEndian => new UnicodeEncoding(true, false, true),
+        TextEncoding.Big5 => Encoding.GetEncoding(950, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
+        TextEncoding.Gb18030 => Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
         _ => throw new RefusedException(Refusal.Unknown),
     };
 
-    private static (byte Encoding, byte Marks, int Skip) Choose(ReadOnlySpan<byte> file, byte asked)
+    private static (TextEncoding Encoding, DocumentMarks Marks, int Skip) Choose(ReadOnlySpan<byte> file, TextEncoding asked)
     {
-        (byte Encoding, int Length) mark = file.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? (Utf8, 3)
-            : file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) ? (Utf16, 2)
-            : file.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? (Utf16Big, 2) : default;
-        if (asked != 0) return (asked, asked == mark.Encoding ? Mark : (byte)0, asked == mark.Encoding ? mark.Length : 0);
-        if (mark.Length > 0) return (mark.Encoding, Mark, mark.Length);
+        (TextEncoding Encoding, int Length) mark = file.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]) ? (TextEncoding.Utf8, 3)
+            : file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) ? (TextEncoding.Utf16, 2)
+            : file.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]) ? (TextEncoding.Utf16BigEndian, 2) : default;
+        if (asked != TextEncoding.None) return (asked, asked == mark.Encoding ? DocumentMarks.ByteOrderMark : DocumentMarks.None, asked == mark.Encoding ? mark.Length : 0);
+        if (mark.Length > 0) return (mark.Encoding, DocumentMarks.ByteOrderMark, mark.Length);
 
         var sample = file[..Math.Min(file.Length, 1 << 20)];
-        if (System.Text.Unicode.Utf8.IsValid(WithoutCut(sample, file.Length)) && !sample.Contains((byte)0)) return (Utf8, sample.ContainsAnyInRange((byte)0x80, (byte)0xFF) ? (byte)0 : Guessed, 0);
+        if (System.Text.Unicode.Utf8.IsValid(WithoutCut(sample, file.Length)) && !sample.Contains((byte)0)) return (TextEncoding.Utf8, sample.ContainsAnyInRange((byte)0x80, (byte)0xFF) ? DocumentMarks.None : DocumentMarks.Guessed, 0);
         if (sample.Contains((byte)0))
         {
             // Plain letters in UTF-16 have their zero always on the same side.
             int even = 0, odd = 0;
             for (var i = 0; i < sample.Length; i++)
                 if (sample[i] == 0) _ = i % 2 == 0 ? even++ : odd++;
-            if (odd > 4 * even && odd > sample.Length / 20) return (Utf16, Guessed, 0);
-            if (even > 4 * odd && even > sample.Length / 20) return (Utf16Big, Guessed, 0);
+            if (odd > 4 * even && odd > sample.Length / 20) return (TextEncoding.Utf16, DocumentMarks.Guessed, 0);
+            if (even > 4 * odd && even > sample.Length / 20) return (TextEncoding.Utf16BigEndian, DocumentMarks.Guessed, 0);
             throw new RefusedException(Refusal.Unknown);
         }
-        return (Score(sample, Big5) >= Score(sample, Gb18030) ? Big5 : Gb18030, Guessed, 0);
+        return (Score(sample, TextEncoding.Big5) >= Score(sample, TextEncoding.Gb18030) ? TextEncoding.Big5 : TextEncoding.Gb18030, DocumentMarks.Guessed, 0);
     }
 
     /// <summary>The sample may end inside a character.</summary>
@@ -71,7 +68,7 @@ internal static class PlainText
     }
 
     /// <summary>How well bytes fit: frequent characters count, bytes that are no text count heavily against.</summary>
-    private static double Score(ReadOnlySpan<byte> sample, byte encoding)
+    private static double Score(ReadOnlySpan<byte> sample, TextEncoding encoding)
     {
         var (good, bad, all) = (0, 0, 0);
         for (var i = 0; i < sample.Length; i++)
@@ -81,7 +78,7 @@ internal static class PlainText
             all++;
             if (i + 1 == sample.Length) break;
             var trail = sample[++i];
-            if (encoding == Big5)
+            if (encoding == TextEncoding.Big5)
             {
                 // The first level holds the common characters; A1 to A3 are signs.
                 if (lead is < 0xA1 or > 0xF9 || trail is not (>= 0x40 and <= 0x7E or >= 0xA1 and <= 0xFE)) bad++;
@@ -98,11 +95,11 @@ internal static class PlainText
     }
 
     /// <summary>The length of the first line and of its end.</summary>
-    private static (int Length, int Ending) Line(ReadOnlySpan<byte> text, byte encoding)
+    private static (int Length, int Ending) Line(ReadOnlySpan<byte> text, TextEncoding encoding)
     {
-        if (encoding is not (Utf16 or Utf16Big))
+        if (encoding is not (TextEncoding.Utf16 or TextEncoding.Utf16BigEndian))
         {
-            // No second byte of Big5 or GB18030 is a line end.
+            // No second byte of TextEncoding.Big5 or GB18030 is a line end.
             var at = text.IndexOfAny((byte)'\n', (byte)'\r');
             if (at < 0) return (text.Length, 0);
             return (at, text[at] == '\r' && at + 1 < text.Length && text[at + 1] == '\n' ? 2 : 1);
@@ -115,9 +112,9 @@ internal static class PlainText
         return (text.Length, 0);
     }
 
-    private static bool IsFeed(ReadOnlySpan<byte> text, byte encoding) => encoding is Utf16 or Utf16Big ? Unit(text, encoding) == '\n' : text[0] == '\n';
+    private static bool IsFeed(ReadOnlySpan<byte> text, TextEncoding encoding) => encoding is TextEncoding.Utf16 or TextEncoding.Utf16BigEndian ? Unit(text, encoding) == '\n' : text[0] == '\n';
 
-    private static int Unit(ReadOnlySpan<byte> text, byte encoding) => encoding == Utf16 ? text[0] | text[1] << 8 : text[0] << 8 | text[1];
+    private static int Unit(ReadOnlySpan<byte> text, TextEncoding encoding) => encoding == TextEncoding.Utf16 ? text[0] | text[1] << 8 : text[0] << 8 | text[1];
 
     private static List<Run> Decode(ReadOnlySpan<byte> line, Encoding encoding)
     {

@@ -22,7 +22,7 @@
     "problem_pressed": ["851A14", "F08C82", "The button for something dangerous while it is held down"],
     "problem_ink": ["FFFFFF", "2B0B0D", "Text on problem"],
     "line": ["D5DEE5", "2D3D49", "Between areas; decoration only"],
-    "edge": ["738594", "6F8697", "Around things that can be used, such as input boxes; also text and signs that cannot be used now"]
+    "edge": ["738594", "6F8697", "Around things that can be used, such as input boxes; also text and signs that cannot be used now. Not on selected"]
   },
   "contrast": {
     "4.5": [

@@ -129,7 +129,16 @@
           "xunit.v3.runner.common": "[4.0.4]"
         }
       },
+      "fast.read": {
+        "type": "Project"
+      },
       "fast.read.core": {
+        "type": "Project",
+        "dependencies": {
+          "Fast.Read": "[0.1.0, )"
+        }
+      },
+      "fast.sandbox": {
         "type": "Project"
       }
     }

@@ -9,6 +9,8 @@ files. `.gitattributes` keeps Git from changing their line ends, because files a
 | `folding-cases.json` | Pairs of texts that must fold to the same (`equal`) or not (`unequal`). |
 | `version-names.json` | Cases and main rules for names of versions. Written for FastEdit. |
 
+The review of these files is still going on in FastFiles, where they come from. No tool uses this copy before that.
+
 ## Folding
 
 For **finding** only: filtering, searching, selecting, commands. It never decides that two names are one file, that a
