@@ -72,6 +72,7 @@ jobs:
       DOTNET_NOLOGO: 1
       FAST_READER: ${{ github.workspace }}/artifacts/FastRead/FastRead.exe
       FAST_OCR: ${{ github.workspace }}/artifacts/FastOcr
+      FAST_PAGE: ${{ github.workspace }}/artifacts/FastPage/FastPage.exe
       FAST_OCR_PARTS: ${{ github.workspace }}/artifacts/FastOcr
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -85,10 +86,13 @@ jobs:
       # In this order: publishing for one system changes what has been restored.
       - run: dotnet build read/tests -c Release --no-restore
       - run: dotnet build ocr/tests -c Release --no-restore
+      - run: dotnet build page/tests -c Release --no-restore
       - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
       - run: ./ocr/pack.ps1
+      - run: ./page/pack.ps1
       - run: ./sandbox/check-reader.ps1 artifacts/FastRead/FastRead.exe
       - run: ./sandbox/check-reader.ps1 artifacts/FastOcr/FastOcr.exe
+      - run: ./sandbox/check-reader.ps1 artifacts/FastPage/FastPage.exe
       - name: Read in the container
         if: always()
         run: |
@@ -96,7 +100,9 @@ jobs:
           dotnet run -c Release --no-build --project read/tests -- -showLiveOutput
           $read = $LASTEXITCODE
           dotnet run -c Release --no-build --project ocr/tests -- -showLiveOutput
-          exit $read + $LASTEXITCODE
+          $ocr = $LASTEXITCODE
+          dotnet run -c Release --no-build --project page/tests -- -showLiveOutput
+          exit $read + $ocr + $LASTEXITCODE
 
   probe:
     runs-on: windows-latest

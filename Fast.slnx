@@ -17,6 +17,9 @@
   <Project Path="ocr/csharp/Fast.Ocr.csproj" />
   <Project Path="ocr/reader/FastOcr.csproj" />
   <Project Path="ocr/tests/Fast.Ocr.Tests.csproj" />
+  <Project Path="page/csharp/Fast.Page.csproj" />
+  <Project Path="page/reader/FastPage.csproj" />
+  <Project Path="page/tests/Fast.Page.Tests.csproj" />
   <Project Path="probe/app/FastProbe.csproj" />
   <Project Path="probe/reader/FastProbe.Reader.csproj" />
   <Project Path="read/csharp/Fast.Read.csproj" />

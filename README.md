@@ -12,6 +12,7 @@ Parts that the Fast tools share: the format they talk in, their look, and small 
 | `sandbox/` | starts a program in a container without rights, and checks that it really has none |
 | [`read/`](read/SPEC.md) | FastRead: the text of Word, Excel, PowerPoint and plain files |
 | [`ocr/`](ocr/SPEC.md) | FastOcr: the text in pictures |
+| [`page/`](page/DESIGN.md) | FastPage: PDF pages, a prototype |
 | `probe/` | FastProbe: tells whether a computer allows the container |
 
 FastRead and FastOcr run in the container only. Until a computer has shown that the container holds there, no tool starts them, and no tool contains their code.

@@ -95,41 +95,44 @@ public sealed partial class Isolated : IDisposable
     }
 
     /// <summary>
-    /// For a program that is asked several times: sends the parts of one question and returns its answer, which has its
-    /// length in front as 32 bits. Null when it did not answer as it should; the program has been ended then.
+    /// For a program that is asked several times: writes to its input and reads from its output, in this order or in turns.
+    /// Null when that did not come to an end, in time or at all, or gave null; the program has been ended then.
     /// </summary>
-    /// <param name="question">Nothing to wait for what it says by itself when it is ready.</param>
-    public async Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default)
+    public async Task<T?> Talk<T>(Func<Stream, Stream, T?> talk, TimeSpan limit, CancellationToken stop = default) where T : class
     {
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         await using var end = clock.Token.Register(End);
-        var talk = Task.Run(() => Talk(question, most), CancellationToken.None);
-        byte[]? answer = null;
-        try { answer = await talk.WaitAsync(limit + Grace, CancellationToken.None); }
+        var talking = Task.Run(() =>
+        {
+            try { return talk(_input, _output); }
+            // It ended.
+            catch (IOException) { return null; }
+        }, CancellationToken.None);
+        T? answer = null;
+        try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None); }
         catch (TimeoutException) { }
+        finally
+        {
+            if (answer is null) End();
+        }
         stop.ThrowIfCancellationRequested();
-        if (answer is null) End();
         return answer;
     }
 
-    /// <summary>The program reads a whole question before it answers, so one after the other is enough.</summary>
-    private byte[]? Talk(IReadOnlyList<ReadOnlyMemory<byte>> question, int most)
+    /// <summary>Sends the parts of one question and returns its answer, which has its length in front as 32 bits.</summary>
+    /// <param name="question">Nothing to wait for what the program says by itself when it is ready.</param>
+    public Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default) => Talk((input, output) =>
     {
-        try
-        {
-            foreach (var part in question) _input.Write(part.Span);
-            var head = new byte[4];
-            _output.ReadExactly(head);
-            var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
-            if (length > most) return null;
-            var answer = new byte[length];
-            _output.ReadExactly(answer);
-            return answer;
-        }
-        // It ended.
-        catch (IOException) { return null; }
-    }
+        foreach (var part in question) input.Write(part.Span);
+        var head = new byte[4];
+        output.ReadExactly(head);
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
+        if (length > most) return null;
+        var answer = new byte[length];
+        output.ReadExactly(answer);
+        return answer;
+    }, limit, stop);
 
     /// <summary>Nothing may be added while it is copied.</summary>
     private static byte[] Copy(MemoryStream output)
