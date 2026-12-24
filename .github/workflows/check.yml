@@ -29,7 +29,7 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --release
+      - run: cargo test --locked --workspace --release --no-fail-fast -- --show-output
 
   supply-chain:
     runs-on: ubuntu-latest

@@ -262,7 +262,14 @@ fn environment(system: &OsStr) -> Vec<u16> {
     let windows = Path::new(system).parent().map(Path::as_os_str).unwrap_or(system);
     let mut block = Vec::new();
     // Windows wants them in the order of the alphabet.
-    for (name, value) in [("PATH=", system), ("SystemRoot=", windows), ("windir=", windows)] {
+    for (name, value) in [
+        ("LOCALAPPDATA=", system),
+        ("PATH=", system),
+        ("SystemRoot=", windows),
+        ("TEMP=", system),
+        ("TMP=", system),
+        ("windir=", windows),
+    ] {
         let mut entry = OsString::from(name);
         entry.push(value);
         block.extend(wide(&entry).unwrap_or_default());

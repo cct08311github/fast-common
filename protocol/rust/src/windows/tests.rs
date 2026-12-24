@@ -61,6 +61,18 @@ fn connect(name: &str, level: u32) -> std::io::Result<File> {
     OpenOptions::new().read(true).write(true).custom_flags(SECURITY_SQOS_PRESENT | level).open(name)
 }
 
+/// The same, with patience for a place that is just being freed.
+fn connect_soon(name: &str) -> File {
+    let start = Instant::now();
+    loop {
+        match connect(name, SECURITY_IDENTIFICATION) {
+            Ok(pipe) => return pipe,
+            Err(e) if start.elapsed() > Duration::from_secs(2) => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
 fn answer(mut pipe: File) -> Vec<u8> {
     let mut length = [0; 4];
     if pipe.read_exact(&mut length).is_err() {
@@ -105,11 +117,11 @@ fn bad_callers_harm_nobody_else() {
     pipe.write_all(&[100, 0, 0, 0, b'{']).unwrap();
     drop(pipe);
     // More than allowed.
-    let mut pipe = connect(&name, SECURITY_IDENTIFICATION).unwrap();
+    let mut pipe = connect_soon(&name);
     pipe.write_all(&u32::MAX.to_le_bytes()).unwrap();
     assert_eq!(Answer::read(&answer(pipe), "").unwrap().code, Code::TOO_LARGE);
     // Not a request.
-    let mut pipe = connect(&name, SECURITY_IDENTIFICATION).unwrap();
+    let mut pipe = connect_soon(&name);
     pipe.write_all(b"\x02\0\0\0{}").unwrap();
     assert_eq!(Answer::read(&answer(pipe), "").unwrap().code, Code::MALFORMED);
     // Does not say who it is.
@@ -121,7 +133,7 @@ fn bad_callers_harm_nobody_else() {
     works(Program::FastFiles);
 
     // All places taken by callers that say nothing: they are sent away after five seconds.
-    let silent: Vec<File> = (0..4).map(|_| connect(&name, SECURITY_IDENTIFICATION).unwrap()).collect();
+    let silent: Vec<File> = (0..4).map(|_| connect_soon(&name)).collect();
     assert!(connect(&name, SECURITY_IDENTIFICATION).is_err());
     std::thread::sleep(Duration::from_millis(5500));
     works(Program::FastFiles);

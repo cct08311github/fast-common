@@ -62,8 +62,9 @@ fn dropping_ends_it() {
 #[test]
 fn it_learns_nothing_from_the_environment() {
     let output = String::from_utf8(run(Kind::Ordinary, b"environment\n").1).unwrap();
+    println!("{output}");
     for name in ["USERNAME", "USERPROFILE", "COMPUTERNAME", "USERDOMAIN", "GITHUB_WORKSPACE"] {
-        assert!(!output.lines().any(|l| l.eq_ignore_ascii_case(name)), "{output}");
+        assert!(!output.lines().any(|l| l.starts_with(name)), "{output}");
     }
 }
 

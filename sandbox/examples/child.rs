@@ -21,8 +21,8 @@ fn main() {
             }
         }
         "environment" => {
-            for (name, _) in std::env::vars_os() {
-                println!("{}", name.to_string_lossy());
+            for (name, value) in std::env::vars_os() {
+                println!("{}={}", name.to_string_lossy(), value.to_string_lossy());
             }
         }
         _ => std::process::exit(3),
