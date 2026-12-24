@@ -66,6 +66,7 @@ jobs:
       - run: dotnet build read/tests -c Release -p:RestoreLockedMode=true
       - run: dotnet restore read/reader --locked-mode
       - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
+      - run: ./sandbox/check-reader.ps1 artifacts/FastRead/FastRead.exe
       - run: |
           $env:PATH = "$PWD/target/release;$env:PATH"
           dotnet run -c Release --no-build --project read/tests
@@ -88,14 +89,8 @@ jobs:
       - name: Build the probe
         shell: pwsh
         run: ./probe/pack.ps1
-      - name: What the reader needs from Windows
-        shell: pwsh
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | Select-Object -Last 1
-          $needs = & $vs /dependents artifacts/FastProbe/reader/FastProbe.Reader.exe | Select-String '^ +\S+\.dll$' | ForEach-Object { $_.Line.Trim() }
-          $needs
-          # These cannot be loaded in the container.
-          if ($needs -match '^(ole32|user32|gdi32|combase|shell32)\.dll$') { throw 'The reader cannot start in the container.' }
+      - shell: pwsh
+        run: ./sandbox/check-reader.ps1 artifacts/FastProbe/reader/FastProbe.Reader.exe
       - name: Try the isolation
         shell: pwsh
         run: |

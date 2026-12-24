@@ -13,7 +13,6 @@ type Pointer = *const c_void;
 type Out = *mut c_void;
 
 const DONE: i32 = 0;
-const NOT_INITIALIZED: i32 = 0x8004_01F0_u32 as i32; // CO_E_NOTINITIALIZED
 const NOT_REGISTERED: i32 = 0x8004_0154_u32 as i32; // REGDB_E_CLASSNOTREG
 const NOT_POSSIBLE: i32 = 0x8000_4001_u32 as i32; // E_NOTIMPL
 
@@ -31,7 +30,6 @@ macro_rules! instead_of {
 
 instead_of!(CoInitializeEx, __imp_CoInitializeEx, (Pointer, Number), i32, DONE);
 instead_of!(CoUninitialize, __imp_CoUninitialize, (), (), ());
-instead_of!(CoGetApartmentType, __imp_CoGetApartmentType, (Out, Out), i32, NOT_INITIALIZED);
 instead_of!(CoCreateInstance, __imp_CoCreateInstance, (Pointer, Pointer, Number, Pointer, Out), i32, NOT_REGISTERED);
 // Only for threads that have windows.
 instead_of!(
@@ -41,3 +39,22 @@ instead_of!(
     i32,
     NOT_POSSIBLE
 );
+
+/// Programs in C# check that their threads are what they asked for: none has windows, so all are in the common group.
+///
+/// # Safety
+/// Both must point to a number or be null.
+#[no_mangle]
+unsafe extern "system" fn CoGetApartmentType(kind: *mut i32, more: *mut i32) -> i32 {
+    const COMMON: i32 = 1; // APTTYPE_MTA
+    for (place, value) in [(kind, COMMON), (more, 0)] {
+        if !place.is_null() {
+            // SAFETY: promised by the caller.
+            unsafe { place.write(value) };
+        }
+    }
+    DONE
+}
+
+#[no_mangle]
+static __imp_CoGetApartmentType: unsafe extern "system" fn(*mut i32, *mut i32) -> i32 = CoGetApartmentType;

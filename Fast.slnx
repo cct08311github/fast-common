@@ -13,6 +13,10 @@
   <Folder Name="/protocol/csharp/">
     <Project Path="protocol/csharp/Fast.Protocol.csproj" />
   </Folder>
+  <Project Path="ocr/core/Fast.Ocr.Core.csproj" />
+  <Project Path="ocr/csharp/Fast.Ocr.csproj" />
+  <Project Path="ocr/reader/FastOcr.csproj" />
+  <Project Path="ocr/tests/Fast.Ocr.Tests.csproj" />
   <Project Path="probe/app/FastProbe.csproj" />
   <Project Path="probe/reader/FastProbe.Reader.csproj" />
   <Project Path="read/csharp/Fast.Read.csproj" />
