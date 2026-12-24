@@ -17,9 +17,6 @@
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
-    <!-- The launcher is written in Rust and becomes part of this program. -->
-    <DirectPInvoke Include="fast_sandbox" />
-    <NativeLibrary Include="$(MSBuildThisFileDirectory)../../target/release/fast_sandbox.lib" />
-    <NativeLibrary Include="userenv.lib" />
   </ItemGroup>
+  <Import Project="../../sandbox/csharp/Fast.Sandbox.targets" />
 </Project>

@@ -58,6 +58,12 @@ public sealed partial class Isolated : IDisposable
         return step == 0 ? new Isolated(started) : throw new IsolationException((StartStep)step, (int)started.Code);
     }
 
+    /// <summary>Deletes the folder and the registry key that Windows has made for a container. No program may run in it.</summary>
+    public static unsafe bool Forget(string container)
+    {
+        fixed (char* name = container) return fast_sandbox_forget(name, (nuint)container.Length) == 0;
+    }
+
     /// <summary>
     /// Sends the input and collects the answer at the same time; one after the other, both programs could wait for each
     /// other for ever. Null when the program fails, takes too long, or answers with more than <paramref name="most"/> bytes.
@@ -133,6 +139,8 @@ public sealed partial class Isolated : IDisposable
 
     [LibraryImport("fast_sandbox")]
     private static unsafe partial uint fast_sandbox_start(char* program, nuint programLength, char* container, nuint containerLength, uint strict, nuint memory, Started* started);
+    [LibraryImport("fast_sandbox")]
+    private static unsafe partial uint fast_sandbox_forget(char* container, nuint containerLength);
     [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
     [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
     [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);

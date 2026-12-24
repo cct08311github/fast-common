@@ -1,4 +1,4 @@
-//! The same start for programs written in C#. One function; the handles belong to the caller afterwards.
+//! The same for programs written in C#. The handles belong to the caller afterwards.
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::IntoRawHandle;
@@ -6,7 +6,7 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, HANDLE};
 
-use crate::{start, Failure, Kind, Launch, Step};
+use crate::{forget, start, Failure, Kind, Launch, Step};
 
 /// What C# gets back. After a failure all handles are null.
 #[repr(C)]
@@ -58,4 +58,16 @@ pub unsafe extern "C" fn fast_sandbox_start(
     // SAFETY: promised by the caller.
     unsafe { started.write(answer) };
     step
+}
+
+/// 0 when the container is forgotten, otherwise the error number of Windows.
+///
+/// # Safety
+/// `container` must point to that many UTF-16 units.
+#[no_mangle]
+pub unsafe extern "C" fn fast_sandbox_forget(container: *const u16, container_length: usize) -> u32 {
+    // SAFETY: promised by the caller.
+    let container = unsafe { std::slice::from_raw_parts(container, container_length) };
+    let result = String::from_utf16(container).map(|name| forget(&name));
+    result.map_or(ERROR_INVALID_PARAMETER, |result| result.map_or_else(|e| e.code, |()| 0))
 }

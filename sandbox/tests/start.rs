@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fast_sandbox::{start, Child, Kind, Launch, Step};
+use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
 
 const MEMORY: usize = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -11,7 +11,9 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The example next to this test program.
 fn child() -> PathBuf {
     let tests = std::env::current_exe().unwrap();
-    tests.parent().unwrap().parent().unwrap().join(r"examples\child.exe")
+    let child = tests.parent().unwrap().parent().unwrap().join(r"examples\child.exe");
+    assert!(child.is_file(), "{}", child.display());
+    child
 }
 
 fn launch(kind: Kind) -> Child {
@@ -62,6 +64,18 @@ fn it_learns_nothing_from_the_environment() {
     let output = String::from_utf8(run(Kind::Ordinary, b"environment\n").1).unwrap();
     for name in ["USERNAME", "USERPROFILE", "COMPUTERNAME", "USERDOMAIN", "GITHUB_WORKSPACE"] {
         assert!(!output.lines().any(|l| l.eq_ignore_ascii_case(name)), "{output}");
+    }
+}
+
+#[test]
+fn a_container_can_be_forgotten() {
+    let program = child();
+    for _ in 0..2 {
+        let launch = Launch { program: &program, container: "Fast.Test.Forgotten", kind: Kind::Strict, memory: MEMORY };
+        let mut child = start(&launch).unwrap();
+        drop(child.input.take());
+        assert_eq!(child.wait(PATIENCE).unwrap(), Some(3));
+        forget("Fast.Test.Forgotten").unwrap();
     }
 }
 

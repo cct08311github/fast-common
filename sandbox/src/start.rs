@@ -121,6 +121,13 @@ impl Child {
     }
 }
 
+/// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; no program may
+/// run in the container.
+pub fn forget(container: &str) -> Result<(), Failure> {
+    let name = wide(OsStr::new(container)).ok_or(Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER })?;
+    Container::forget(&name).at(Step::Container)
+}
+
 pub fn start(launch: &Launch) -> Result<Child, Failure> {
     let wrong = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
     if !launch.program.is_absolute() || launch.memory == 0 {
@@ -249,7 +256,8 @@ fn system_folder() -> Result<OsString, Code> {
     Ok(OsString::from_wide(&buffer[..length]))
 }
 
-/// Only what Windows itself needs. The variables of the user stay out: they name the user, folders and servers.
+/// Only what Windows itself needs. The variables of the user stay out: they name the user, folders and servers. Windows
+/// adds the paths of the container's own folder.
 fn environment(system: &OsStr) -> Vec<u16> {
     let windows = Path::new(system).parent().map(Path::as_os_str).unwrap_or(system);
     let mut block = Vec::new();

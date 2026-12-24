@@ -18,6 +18,7 @@ internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IRea
 [SupportedOSPlatform("windows")]
 internal static class IsolationCheck
 {
+    private const string Container = "Fast.Probe";
     private const long Memory = 128L << 20;
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(60);
 
@@ -42,7 +43,11 @@ internal static class IsolationCheck
             }
             return (results, notShown);
         }
-        finally { File.Delete(file); }
+        finally
+        {
+            File.Delete(file);
+            Isolated.Forget(Container);
+        }
     }
 
     private static async Task<IsolationResult> Try(ContainerKind kind, Attempts.Targets targets)
@@ -52,7 +57,7 @@ internal static class IsolationCheck
         try
         {
             var program = Path.Combine(AppContext.BaseDirectory, "reader", "FastProbe.Reader.exe");
-            using var reader = await Task.Run(() => Isolated.Start(program, "Fast.Probe", kind, Memory));
+            using var reader = await Task.Run(() => Isolated.Start(program, Container, kind, Memory));
             var answer = await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), 4096, Patience);
             if (answer is null) return Failed(reader.Code is { } code ? $"讀取程式結束，代碼 0x{code:X8}" : "讀取程式沒有回應");
             var lines = Encoding.UTF8.GetString(answer).Split('\n');

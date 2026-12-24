@@ -3,10 +3,14 @@ mod answer;
 mod path;
 mod request;
 mod text;
+#[cfg(windows)]
+mod windows;
 
 pub use answer::{Answer, Code};
 pub use path::is_accepted as is_path_accepted;
 pub use request::*;
+#[cfg(windows)]
+pub use windows::{ask, capabilities_of, from_input, start_with, Failed, Incoming, Receiver, Reply, Server};
 
 /// The most bytes of a request or an answer (section 2).
 pub const MOST: usize = 1024 * 1024;

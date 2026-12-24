@@ -1,0 +1,15 @@
+<Project>
+  <!-- For every program that uses Fast.Sandbox: the launcher is written in Rust and becomes part of the program. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <DirectPInvoke Include="fast_sandbox" />
+    <NativeLibrary Include="$(MSBuildThisFileDirectory)../../target/release/fast_sandbox.lib" />
+    <NativeLibrary Include="userenv.lib" />
+  </ItemGroup>
+  <!-- Rust cannot list the places where exceptions continue, and the linker refuses a program with a partial list.
+       Control Flow Guard and the shadow stack stay on. -->
+  <Target Name="LeaveOutExceptionList" AfterTargets="SetupOSSpecificProps">
+    <ItemGroup>
+      <LinkerArg Remove="/guard:ehcont" />
+    </ItemGroup>
+  </Target>
+</Project>

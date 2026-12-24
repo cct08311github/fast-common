@@ -4,8 +4,10 @@ use std::mem::size_of;
 use std::os::windows::io::OwnedHandle;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
-use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_INVALID_DATA};
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
 use windows_sys::Win32::Security::{
     EqualSid, FreeSid, GetTokenInformation, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
     TokenIsLessPrivilegedAppContainer, PSID, TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
@@ -38,19 +40,38 @@ pub const MITIGATIONS: u64 = 0x1 // Data is never run, with the old exceptions s
     | 1 << 56 // none written by programs with few rights,
     | 1 << 60; // and those of Windows first.
 
-/// The identity of a container. It follows from the name alone, so nothing is written to the computer.
+/// The identity of a container. It follows from the name alone.
 pub struct Container(PSID);
 
+/// Failures of these functions carry the error number of Windows in their lower half.
+fn code(result: i32) -> Result<(), Code> {
+    match result as u32 {
+        0..=0x7FFF_FFFF => Ok(()),
+        failed if failed >> 16 == 0x8007 => Err(failed & 0xFFFF),
+        failed => Err(failed),
+    }
+}
+
 impl Container {
+    /// Windows starts nothing in a container that it has no profile of: a folder and a registry key of the user, which
+    /// only containers with this name can reach. The first start makes it.
     pub fn named(name: &[u16]) -> Result<Self, Code> {
-        let mut sid = null_mut();
+        let (mut sid, text) = (null_mut(), name.as_ptr());
         // SAFETY: the name ends with a zero, and Windows fills in the pointer.
-        let result = unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut sid) };
-        if result < 0 {
-            Err(result as u32)
-        } else {
-            Ok(Self(sid))
+        match code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) }) {
+            Ok(()) => return Ok(Self(sid)),
+            Err(ERROR_ALREADY_EXISTS) => {}
+            Err(other) => return Err(other),
         }
+        // SAFETY: as above.
+        code(unsafe { DeriveAppContainerSidFromAppContainerName(text, &mut sid) })?;
+        Ok(Self(sid))
+    }
+
+    /// Deletes what the first start has made.
+    pub fn forget(name: &[u16]) -> Result<(), Code> {
+        // SAFETY: the name ends with a zero.
+        code(unsafe { DeleteAppContainerProfile(name.as_ptr()) })
     }
 
     pub fn sid(&self) -> PSID {
@@ -60,7 +81,7 @@ impl Container {
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // SAFETY: made by DeriveAppContainerSidFromAppContainerName, which asks for this.
+        // SAFETY: made by one of the two functions in `named`, which ask for this.
         unsafe { FreeSid(self.0) };
     }
 }
