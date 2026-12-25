@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Only for the tests: a program without a window that is started with a request. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../csharp/Fast.Protocol.csproj" />
+  </ItemGroup>
+</Project>

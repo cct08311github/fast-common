@@ -1,0 +1,71 @@
+{
+  "colors": {
+    "back": ["E6ECF0", "152029", "Behind everything"],
+    "pane": ["FBFCFD", "1D2A34", "Behind content: lists, texts, cards"],
+    "head": ["F1F5F7", "22313C", "Behind bars and headings of columns"],
+    "hover": ["EAF0F3", "263742", "Under the pointer"],
+    "pressed": ["D9E2E8", "2F424F", "While a button is held down"],
+    "selected": ["D3E9EA", "234852", "A selected row"],
+    "selection": ["B3DADD", "2C5F6B", "Selected text. Only ink on it"],
+    "marker": ["FFDC4A", "FFDC4A", "Behind a hit, and for the open tab in FastPdf. Always with marker_ink"],
+    "ink": ["18252F", "E4ECF1", "Text"],
+    "muted": ["52626E", "A2B4C1", "Text that explains"],
+    "marker_ink": ["18252F", "18252F", "Text on marker"],
+    "accent": ["0A6C74", "4FC0C6", "What can be used now: links, focus, the main button"],
+    "accent_hover": ["085B62", "6ACDD2", "The main button under the pointer"],
+    "accent_pressed": ["064A50", "3FABB1", "The main button while it is held down"],
+    "accent_ink": ["FFFFFF", "10242B", "Text on accent"],
+    "good": ["1B7043", "6CCB95", "It worked"],
+    "warning": ["8F4D00", "F0AE55", "Look here first"],
+    "problem": ["B3261E", "FFA399", "It failed, or something would be lost"],
+    "problem_hover": ["9C2019", "FFB5AD", "The button for something dangerous under the pointer"],
+    "problem_pressed": ["851A14", "F08C82", "The button for something dangerous while it is held down"],
+    "problem_ink": ["FFFFFF", "2B0B0D", "Text on problem"],
+    "line": ["D5DEE5", "2D3D49", "Between areas; decoration only"],
+    "edge": ["738594", "6F8697", "Around things that can be used, such as input boxes; also text and signs that cannot be used now. Not on selected"]
+  },
+  "contrast": {
+    "4.5": [
+      ["ink", ["back", "pane", "head", "hover", "pressed", "selected", "selection"]],
+      ["muted", ["back", "pane", "head", "hover", "selected"]],
+      ["accent", ["back", "pane", "head", "hover"]],
+      ["good", ["back", "pane", "head"]],
+      ["warning", ["back", "pane", "head"]],
+      ["problem", ["back", "pane", "head"]],
+      ["accent_ink", ["accent", "accent_hover", "accent_pressed"]],
+      ["problem_ink", ["problem", "problem_hover", "problem_pressed"]],
+      ["marker_ink", ["marker"]]
+    ],
+    "3": [
+      ["edge", ["back", "pane", "head"]],
+      ["accent", ["selected"]]
+    ]
+  },
+  "fonts": {
+    "main": ["Segoe UI, Microsoft JhengHei UI", "Letters and Traditional Chinese"],
+    "other": ["Segoe UI, Microsoft YaHei UI", "For a whole text in which the first one misses a character"],
+    "code": ["Cascadia Mono, Consolas, Microsoft JhengHei UI", "Paths, code, numbers in columns"]
+  },
+  "sizes": {
+    "text": [13, "Text"],
+    "small": [12, "Explanations. Nothing is smaller"],
+    "title": [16, "Headings"],
+    "large": [22, "The one heading of a window"],
+    "gap": [4, "Between things that belong together. All other distances are multiples of it"],
+    "row": [28, "Height of a row in a list"],
+    "control": [32, "Height of a button or an input box"],
+    "corner": [6, "Round corners"],
+    "focus": [2, "Width of the frame around what has the keyboard"]
+  },
+  "keys": {
+    "commands": ["Ctrl+Shift+P", "The list of all commands"],
+    "find": ["Ctrl+F", "Find"],
+    "close_tab": ["Ctrl+W", "Close the tab"],
+    "next_tab": ["Ctrl+Tab", "The next tab"],
+    "previous_tab": ["Ctrl+Shift+Tab", "The tab before"],
+    "reopen_tab": ["Ctrl+Shift+T", "Open the tab closed last"],
+    "undo": ["Ctrl+Z", "Undo"],
+    "settings": ["Ctrl+,", "Settings"],
+    "search_everywhere": ["Ctrl+Alt+Space", "The only key for all of Windows. FastHub has it, or FastFiles without FastHub"]
+  }
+}

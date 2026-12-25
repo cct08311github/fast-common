@@ -1,0 +1,7 @@
+# Files that are compared or checked byte by byte.
+look/** text eol=lf
+data/** text eol=lf
+protocol/cases/** text eol=lf
+read/cases/** text eol=lf
+ocr/core/simplified.txt text eol=lf
+ocr/cases/** binary

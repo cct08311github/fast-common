@@ -1,0 +1,13 @@
+[package]
+name = "without-com"
+description = "Stands in for ole32 in readers written in C#, which cannot load it in the container"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["staticlib"]

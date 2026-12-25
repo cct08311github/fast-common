@@ -1,0 +1,356 @@
+//! What is asked of Windows when the program is created, and the proof afterwards that it was granted.
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::os::windows::io::OwnedHandle;
+use std::ptr::{null, null_mut};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_EXECUTE, GENERIC_READ,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
+    SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1,
+    SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+};
+use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
+use windows_sys::Win32::Security::{
+    AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetAce, GetTokenInformation, SecurityIdentification,
+    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, ACCESS_ALLOWED_ACE, ACL,
+    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::Threading::{
+    GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
+    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
+    PROCESS_MITIGATION_POLICY,
+};
+
+use crate::win::{last, ok, owned, raw, Code};
+
+/// One hex digit for each protection; 1 is "always on". From `UpdateProcThreadAttribute` of Windows.
+pub const MITIGATIONS: u64 = 0x1 // Data is never run, with the old exceptions switched off.
+    | 1 << 12 // End on a damaged heap.
+    | 1 << 16 // Random addresses,
+    | 1 << 20 // from the whole range.
+    | 1 << 24 // End on a wrong handle.
+    | 1 << 28 // No system calls for windows and graphics: no screen, no clipboard.
+    | 1 << 32 // No old-style plug-ins of other programs.
+    | 1 << 36 // No new code at run time.
+    | 1 << 48 // No fonts from outside.
+    | 1 << 52 // No libraries from the network,
+    | 1 << 56 // none written by programs with few rights,
+    | 1 << 60; // and those of Windows first.
+
+/// The identity of a container. It follows from the name alone.
+pub struct Container(PSID);
+
+/// Failures of these functions carry the error number of Windows in their lower half.
+fn code(result: i32) -> Result<(), Code> {
+    match result as u32 {
+        0..=0x7FFF_FFFF => Ok(()),
+        failed if failed >> 16 == 0x8007 => Err(failed & 0xFFFF),
+        failed => Err(failed),
+    }
+}
+
+impl Container {
+    /// Windows starts nothing in a container that it has no profile of: a folder and a registry key of the user, which
+    /// only containers with this name can reach. Each start makes a new one, so that nothing of the document before is
+    /// left. The caller makes sure that no program runs in the container.
+    pub fn fresh(name: &[u16]) -> Result<Self, Code> {
+        // Making two at the same moment fails now and then, also in another program.
+        static TURN: Mutex<()> = Mutex::new(());
+        const TRIES: u32 = 5;
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut sid, text) = (null_mut(), name.as_ptr());
+        let mut left = TRIES;
+        loop {
+            let made = Self::forget(name).and_then(|()| {
+                // SAFETY: the name ends with a zero, and Windows fills in the pointer.
+                code(unsafe { CreateAppContainerProfile(text, text, text, null(), 0, &mut sid) })
+            });
+            left -= 1;
+            match made {
+                Ok(()) => return Ok(Self(sid)),
+                Err(error) if left == 0 => return Err(error),
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    /// Deletes the profile.
+    pub fn forget(name: &[u16]) -> Result<(), Code> {
+        // SAFETY: the name ends with a zero.
+        code(unsafe { DeleteAppContainerProfile(name.as_ptr()) })
+    }
+
+    pub fn sid(&self) -> PSID {
+        self.0
+    }
+
+    /// Lets programs in this container read a folder and what is in it, unless they already may.
+    pub fn may_read(&self, folder: &[u16], strict: bool) -> Result<(), Code> {
+        let (mut descriptor, mut rules) = (null_mut(), null_mut());
+        // SAFETY: the name ends with a zero, and Windows fills in the pointers.
+        done(unsafe {
+            GetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut rules,
+                null_mut(),
+                &mut descriptor,
+            )
+        })?;
+        // `rules` points into it.
+        let _descriptor = Local(descriptor);
+        // Windows opens the folders of programs to all containers, and there this program may not change anything.
+        let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
+        if rules.is_null() || lets_read(rules, self.0)? || lets_read(rules, all.0)? {
+            return Ok(());
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: READ,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: self.0.cast(),
+            },
+        };
+        let mut wider = null_mut();
+        // SAFETY: one entry, and Windows allocates the new list.
+        done(unsafe { SetEntriesInAclW(1, &entry, rules, &mut wider) })?;
+        let wider = Local(wider.cast());
+        // SAFETY: the name ends with a zero, and the list is alive.
+        done(unsafe {
+            SetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                wider.0.cast(),
+                null(),
+            )
+        })
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // SAFETY: made by CreateAppContainerProfile, which asks for this.
+        unsafe { FreeSid(self.0) };
+    }
+}
+
+const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+/// The same as Windows writes it into rules that are only for what is inside.
+const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
+
+/// Whether an entry of the list lets this group read the folder and everything in it.
+fn lets_read(rules: *const ACL, group: PSID) -> Result<bool, Code> {
+    const INHERITED: u8 = SUB_CONTAINERS_AND_OBJECTS_INHERIT as u8;
+    // SAFETY: a list that Windows has given us.
+    let count = u32::from(unsafe { (*rules).AceCount });
+    for index in 0..count {
+        let mut entry = null_mut();
+        // SAFETY: as above, and the index is inside the list.
+        ok(unsafe { GetAce(rules, index, &mut entry) })?;
+        let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: every entry begins with this header, and one that allows has a mask and then the identity.
+        let allows = unsafe {
+            u32::from((*entry).Header.AceType) == ACCESS_ALLOWED_ACE_TYPE
+                && (*entry).Header.AceFlags & INHERITED == INHERITED
+                && ((*entry).Mask & READ == READ || (*entry).Mask & ANY_READ == ANY_READ)
+                && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), group) != 0
+        };
+        if allows {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Something that Windows has allocated for us with LocalAlloc.
+struct Local(*mut c_void);
+
+impl Drop for Local {
+    fn drop(&mut self) {
+        // SAFETY: nobody else frees it.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+fn sid(text: &str) -> Result<Local, Code> {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let mut sid = null_mut();
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+    ok(unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut sid) })?;
+    Ok(Local(sid))
+}
+
+/// Some functions answer with the error number itself.
+fn done(result: u32) -> Result<(), Code> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(result)
+    }
+}
+
+/// A job for one process that ends with the last handle to it. Its name keeps a container to one program at a time, also
+/// when several tools use the same one: whoever comes second is told that it is busy. It has no limits on the user interface: with those,
+/// Windows does not allow a job inside another job, and there would be no start where one already exists.
+pub fn job(container: &str, memory: usize) -> Result<OwnedHandle, Code> {
+    let name: Vec<u16> = format!("Local\\Fast.Sandbox.{container}").encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero.
+    let job = unsafe { owned(CreateJobObjectW(null(), name.as_ptr())) }?;
+    if last() == ERROR_ALREADY_EXISTS {
+        return Err(ERROR_BUSY);
+    }
+    // SAFETY: a structure of numbers, for which zero means "not set".
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | JOB_OBJECT_LIMIT_JOB_MEMORY
+        | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    limits.JobMemoryLimit = memory;
+    let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+    // SAFETY: the pointer and the size describe `limits`.
+    ok(unsafe {
+        SetInformationJobObject(raw(&job), JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)
+    })?;
+    Ok(job)
+}
+
+pub fn check_job(process: &OwnedHandle, job: &OwnedHandle) -> Result<(), Code> {
+    let mut inside = 0;
+    // SAFETY: both handles are open.
+    ok(unsafe { IsProcessInJob(raw(process), raw(job), &mut inside) })?;
+    confirm(inside != 0)
+}
+
+pub fn check_container(process: &OwnedHandle, container: &Container, strict: bool) -> Result<(), Code> {
+    let mut token = null_mut();
+    // SAFETY: the handle is open, and Windows fills in the pointer.
+    ok(unsafe { OpenProcessToken(raw(process), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) })?;
+    // SAFETY: just opened for us.
+    let token = unsafe { owned(token) }?;
+
+    confirm(number(&token, TokenIsAppContainer)? != 0)?;
+    let sid = answer(&token, TokenAppContainerSid)?;
+    // SAFETY: Windows answers with this structure; the text it points to is in the same buffer.
+    let sid = unsafe { (*sid.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+    // SAFETY: neither is null.
+    confirm(!sid.is_null() && unsafe { EqualSid(sid, container.sid()) } != 0)?;
+    let capabilities = answer(&token, TokenCapabilities)?;
+    // SAFETY: as above.
+    confirm(unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount } == 0)?;
+    if strict {
+        // The answer of Windows to the direct question is not reliable, so this tries it out. The second line shows that
+        // the first one is not refused for another reason.
+        confirm(!may_open(&token, "S-1-15-2-1")?)?; // Open to all containers.
+        confirm(may_open(&token, "S-1-15-2-2")?)?; // Open to the strict ones as well.
+    }
+    Ok(())
+}
+
+pub fn check_mitigations(process: &OwnedHandle) -> Result<(), Code> {
+    // The lowest bit of each is "on", except for loading: no network, no low label, those of Windows first.
+    for (policy, wanted) in [
+        (ProcessSystemCallDisablePolicy, 0x1),
+        (ProcessDynamicCodePolicy, 0x1),
+        (ProcessExtensionPointDisablePolicy, 0x1),
+        (ProcessImageLoadPolicy, 0x7),
+        (ProcessChildProcessPolicy, 0x1),
+    ] {
+        confirm(mitigation(process, policy)? & wanted == wanted)?;
+    }
+    Ok(())
+}
+
+fn mitigation(process: &OwnedHandle, policy: PROCESS_MITIGATION_POLICY) -> Result<u32, Code> {
+    let mut flags = 0u32;
+    // SAFETY: each policy that is asked for is one 32-bit number.
+    ok(unsafe { GetProcessMitigationPolicy(raw(process), policy, (&raw mut flags).cast(), size_of::<u32>()) })?;
+    Ok(flags)
+}
+
+/// Whether a program with this token could open something that everyone and this group may open.
+fn may_open(token: &OwnedHandle, group: &str) -> Result<bool, Code> {
+    let mut copy = null_mut();
+    // SAFETY: the handle is open, and Windows fills in the pointer.
+    ok(unsafe {
+        DuplicateTokenEx(raw(token), TOKEN_QUERY, null(), SecurityIdentification, TokenImpersonation, &mut copy)
+    })?;
+    // SAFETY: just made for us.
+    let copy = unsafe { owned(copy) }?;
+    let rules: Vec<u16> = format!("O:SYG:SYD:(A;;0x1;;;WD)(A;;0x1;;;{group})").encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+    ok(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    })?;
+    let descriptor = Local(descriptor);
+    let kinds = GENERIC_MAPPING { GenericRead: 1, GenericWrite: 2, GenericExecute: 4, GenericAll: 7 };
+    // SAFETY: a structure of numbers.
+    let mut used: PRIVILEGE_SET = unsafe { std::mem::zeroed() };
+    let (mut room, mut granted, mut allowed) = (size_of::<PRIVILEGE_SET>() as u32, 0, 0);
+    // SAFETY: everything pointed to is alive, and the room is that of `used`.
+    let asked = ok(unsafe {
+        AccessCheck(descriptor.0, raw(&copy), 1, &kinds, &mut used, &mut room, &mut granted, &mut allowed)
+    });
+    asked.map(|()| allowed != 0)
+}
+
+fn number(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<u32, Code> {
+    let (mut value, mut length) = (0u32, 0);
+    // SAFETY: the answer is one 32-bit number.
+    ok(unsafe {
+        GetTokenInformation(raw(token), class, (&raw mut value).cast(), size_of::<u32>() as u32, &mut length)
+    })?;
+    Ok(value)
+}
+
+/// An answer of any length, aligned for the pointers in it.
+fn answer(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<*const c_void>, Code> {
+    let mut length = 0;
+    // SAFETY: with no room, Windows only says how much it needs.
+    unsafe { GetTokenInformation(raw(token), class, null_mut(), 0, &mut length) };
+    if length == 0 {
+        return Err(last());
+    }
+    let mut buffer: Vec<*const c_void> = vec![null(); (length as usize).div_ceil(size_of::<*const c_void>()).max(2)];
+    // SAFETY: the buffer has at least `length` bytes.
+    ok(unsafe { GetTokenInformation(raw(token), class, buffer.as_mut_ptr().cast(), length, &mut length) })?;
+    Ok(buffer)
+}
+
+fn confirm(holds: bool) -> Result<(), Code> {
+    if holds {
+        Ok(())
+    } else {
+        Err(ERROR_INVALID_DATA)
+    }
+}

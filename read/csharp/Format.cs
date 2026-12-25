@@ -1,0 +1,59 @@
+namespace Fast.Read;
+
+// The numbers of SPEC.md, for the reader and for the programs that ask it.
+
+public enum Purpose : byte { Show = 1, OnlyCells = 2 }
+
+public enum TextEncoding : byte { None = 0, Utf8 = 1, Utf16 = 2, Utf16BigEndian = 3, Big5 = 4, Gb18030 = 5 }
+
+public enum DocumentKind : byte { Text = 1, Word = 2, Workbook = 3, Slides = 4 }
+
+[Flags]
+public enum DocumentMarks : byte { None = 0, ByteOrderMark = 1, Guessed = 2, From1904 = 4 }
+
+public enum SectionKind : byte { Body = 1, Header, Footer, Footnotes, Endnotes, Comments, TextBox, Sheet, Slide, SlideNotes }
+
+[Flags]
+public enum SectionMarks : byte { None = 0, Hidden = 1, VeryHidden = 2 }
+
+public enum LineEnd : byte { None = 0, Lf = 1, CrLf = 2, Cr = 3 }
+
+public enum NoteKind : byte { Outside = 1, Macros, Embedded, Joined, Name }
+
+[Flags]
+public enum RunMarks : ushort { None = 0, Inserted = 1, Deleted = 2, Hidden = 4, FieldCode = 8, LinkTarget = 16, Unreadable = 32, Reference = 64 }
+
+public enum CellKind : byte { Empty, Number, Text, Truth, Error, Date }
+
+[Flags]
+public enum CellMarks : byte { None = 0, HiddenColumn = 1, SharedFormula = 2 }
+
+/// <summary>Why a document is not read.</summary>
+public enum Refusal : byte { Damaged = 1, Locked = 2, Unknown = 3, TooLarge = 4 }
+
+/// <summary>A limit that makes the answer incomplete.</summary>
+[Flags]
+public enum Reached : uint { None = 0, SharedTexts = 1, Answer = 2, Blocks = 4, Text = 8, Cells = 16 }
+
+public readonly record struct Run(RunMarks Marks, string Text);
+
+/// <param name="Column">From 1.</param>
+/// <param name="Format">An index into the last <see cref="FormatsBlock"/>, which is checked.</param>
+/// <param name="Shown">Empty when <paramref name="Value"/> is shown as it is. Never compare this.</param>
+public readonly record struct Cell(int Column, CellKind Kind, CellMarks Marks, int Format, string Value, string Formula, string Shown);
+
+/// <summary>One block of the answer. All of it comes from the document and is as untrusted as that.</summary>
+public abstract record Block;
+
+public sealed record DocumentBlock(DocumentKind Kind, TextEncoding Encoding, DocumentMarks Marks) : Block;
+public sealed record SectionBlock(SectionKind Kind, SectionMarks Marks, string Name) : Block;
+public sealed record ParagraphBlock(int Level, int Depth, LineEnd End, IReadOnlyList<Run> Runs) : Block;
+public sealed record TableRowBlock(bool First, IReadOnlyList<IReadOnlyList<Run>> Cells) : Block;
+public sealed record SheetRowBlock(int Number, bool Hidden, IReadOnlyList<Cell> Cells) : Block;
+public sealed record FormatsBlock(IReadOnlyList<string> Formats) : Block;
+public sealed record PartBlock(bool Read, long Size, string Sha256, string Name) : Block;
+public sealed record NoteBlock(NoteKind Kind, string Text) : Block;
+public sealed record RefusedBlock(Refusal Reason) : Block;
+
+/// <summary>Always the last one. Only a complete answer says anything about two documents being equal.</summary>
+public sealed record EndBlock(bool Complete, Reached Reached) : Block;

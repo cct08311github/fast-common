@@ -1,0 +1,187 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+
+namespace Fast.Protocol;
+
+/// <summary>How far a request got. Only after <see cref="NotRunning"/> may the same request be sent in the other way.</summary>
+public enum Delivery
+{
+    /// <summary>There is an answer.</summary>
+    Answered,
+
+    /// <summary>The program has no pipe. Nothing was sent.</summary>
+    NotRunning,
+
+    /// <summary>The pipe is not one to send to, or this program may not ask. Nothing was sent.</summary>
+    NotAllowed,
+
+    /// <summary>Nothing was sent: the receiver would refuse this request, with the code in the answer.</summary>
+    Invalid,
+
+    /// <summary>Nothing was sent, for another reason, such as a program file that cannot be started.</summary>
+    NotSent,
+
+    /// <summary>The request was sent, but no proper answer came. It must not be sent again.</summary>
+    NoAnswer,
+}
+
+/// <param name="Answer">Only for <see cref="Delivery.Answered"/> and <see cref="Delivery.Invalid"/>.</param>
+public readonly record struct Reply(Delivery Delivery, Answer? Answer = null);
+
+/// <summary>The asking end: through the pipe, or by starting the program (sections 1 and 7).</summary>
+[SupportedOSPlatform("windows")]
+public static partial class PipeClient
+{
+    /// <summary>For a whole exchange through the pipe.</summary>
+    internal static readonly TimeSpan Exchange = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Quick = TimeSpan.FromSeconds(1), Starting = TimeSpan.FromSeconds(15);
+
+    /// <summary>Asks a program that is open.</summary>
+    /// <param name="file">The program file that is meant.</param>
+    public static async Task<Reply> Ask(FastProgram program, string file, Request request)
+    {
+        var (text, code) = request.ToText();
+        if (text is null) return new(Delivery.Invalid, new(code));
+        return await PassOn(program, file, text, request.Id, request.Action is StatusAction or SearchAction ? Quick : Exchange, Exchange);
+    }
+
+    /// <summary>Starts a program that is not open and gives it the request.</summary>
+    public static async Task<Reply> StartWith(string file, Request request)
+    {
+        var (text, code) = request.ToText();
+        if (text is null) return new(Delivery.Invalid, new(code));
+        if (Identity.OfThisProgram().Raised) return new(Delivery.NotAllowed);
+        var (started, output) = await Run(file, "--request", text);
+        if (!started) return new(Delivery.NotSent);
+        return output is not null && Answer.Read(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
+    }
+
+    /// <summary>Which actions a program offers, for a version that is known to support the question. Null when it does not say.</summary>
+    public static async Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file)
+    {
+        var (_, output) = await Run(file, "--capabilities", []);
+        return output is null ? null : Format.ActionsIn(output, program);
+    }
+
+    /// <summary>Sends a text that is known to be a proper request.</summary>
+    /// <param name="patience">For reaching a pipe that is busy.</param>
+    internal static async Task<Reply> PassOn(FastProgram program, string file, byte[] text, string id, TimeSpan limit, TimeSpan patience)
+    {
+        var sent = false;
+        try
+        {
+            var me = Identity.OfThisProgram();
+            if (me.Raised) return new(Delivery.NotAllowed);
+            using var clock = new CancellationTokenSource(limit);
+            var handle = await Open($@"\\.\pipe\{me.PipeOf(program)}", limit < patience ? limit : patience);
+            if (handle is null) return new(Delivery.NotRunning);
+            await using var pipe = new NamedPipeClientStream(PipeDirection.InOut, isAsync: true, isConnected: true, handle);
+            if (!IsTheOneMeant(handle, me, file)) return new(Delivery.NotAllowed);
+            // From here on it may have arrived.
+            sent = true;
+            await pipe.Send(text, clock.Token);
+            if (await pipe.Receive(Format.Most, clock.Token) is { } answer && Answer.Read(answer, id) is { } read) return new(Delivery.Answered, read);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or Win32Exception or UnauthorizedAccessException or ArgumentException) { }
+        return new(sent ? Delivery.NoAnswer : Delivery.NotSent);
+    }
+
+    /// <summary>Null when there is no such pipe.</summary>
+    private static async Task<SafePipeHandle?> Open(string name, TimeSpan patience)
+    {
+        // The other end may find out who asks, but not act in that name.
+        const uint readAndWrite = 0xC0000000, openExisting = 3, overlapped = 0x40000000, identifyOnly = 0x00100000 | 0x00010000;
+        const int notFound = 2, busy = 231;
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            var pipe = CreateFileW(name, readAndWrite, 0, 0, openExisting, overlapped | identifyOnly, 0);
+            if (!pipe.IsInvalid) return pipe;
+            var error = Marshal.GetLastPInvokeError();
+            pipe.Dispose();
+            if (error == notFound) return null;
+            if (error != busy || clock.Elapsed > patience) throw new Win32Exception(error);
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>Everything that is looked at before the first byte.</summary>
+    private static unsafe bool IsTheOneMeant(SafePipeHandle pipe, Identity me, string file)
+    {
+        var (owner, integrity) = Identity.OwnerOf(pipe);
+        if (owner != me.Sid || integrity < me.Integrity) return false;
+        if (GetNamedPipeServerProcessId(pipe, out var id) == 0) throw new Win32Exception();
+        const uint query = 0x1000;
+        using var process = OpenProcess(query, 0, id);
+        var path = new char[32_768];
+        var length = (uint)path.Length;
+        fixed (char* place = path)
+            if (process.IsInvalid || QueryFullProcessImageNameW(process, 0, place, ref length) == 0) throw new Win32Exception();
+        if (!IsSameFile(new string(path, 0, (int)length), file)) return false;
+        // If this is refused, the window blinks instead of coming to the front.
+        _ = AllowSetForegroundWindow(id);
+        return true;
+    }
+
+    private static bool IsSameFile(string a, string b)
+    {
+        using var first = File.OpenHandle(a, share: FileShare.ReadWrite | FileShare.Delete);
+        using var second = File.OpenHandle(b, share: FileShare.ReadWrite | FileShare.Delete);
+        return GetFileInformationByHandle(first, out var x) != 0 && GetFileInformationByHandle(second, out var y) != 0
+            && (x.Volume, x.IdHigh, x.IdLow) == (y.Volume, y.IdHigh, y.IdLow);
+    }
+
+    /// <summary>
+    /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
+    /// --request it goes on as the window. No output when it takes too long or prints too much.
+    /// </summary>
+    private static async Task<(bool Started, byte[]? Output)> Run(string file, string argument, byte[] input)
+    {
+        if (!Path.IsPathFullyQualified(file)) return (false, null);
+        using var process = new Process();
+        process.StartInfo = new(file, [argument]) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false };
+        try { process.Start(); }
+        catch (Win32Exception) { return (false, null); }
+        using var clock = new CancellationTokenSource(Starting);
+        // A program that does not read says so by not answering.
+        var sending = Task.Run(async () =>
+        {
+            try
+            {
+                await using var pipe = process.StandardInput.BaseStream;
+                await pipe.WriteAsync(input, clock.Token);
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException) { }
+        });
+        var collecting = Task.Run(() => process.StandardOutput.BaseStream.ReceiveAll(Format.Most, clock.Token));
+        try
+        {
+            // The streams of a process cannot be called off, so waiting for them is.
+            var output = await collecting.WaitAsync(clock.Token);
+            await sending.WaitAsync(clock.Token);
+            return (true, output);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException) { return (true, null); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        public uint Attributes;
+        public long Created, Read, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+    }
+
+    [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafePipeHandle CreateFileW(string name, uint access, uint share, nint security, uint how, uint flags, nint template);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial SafeProcessHandle OpenProcess(uint access, int inherit, uint id);
+    [LibraryImport("kernel32", SetLastError = true)]
+    private static unsafe partial int QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, char* path, ref uint length);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+    [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(uint process);
+}

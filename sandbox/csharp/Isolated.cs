@@ -1,0 +1,200 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+
+namespace Fast.Sandbox;
+
+/// <summary>How little the container may reach.</summary>
+public enum ContainerKind
+{
+    /// <summary>Also some system files, common registry keys and COM objects.</summary>
+    Ordinary = 0,
+
+    /// <summary>Not even what Windows opens to all containers.</summary>
+    Strict = 1,
+}
+
+/// <summary>Where a start failed. The numbers are those of Step in start.rs.</summary>
+public enum StartStep { Arguments = 1, Container, Job, Pipes, Attributes, Create, CheckJob, CheckContainer, CheckMitigations, Resume, Folder }
+
+/// <summary>The program was not started, or was ended before it ran, because one of the limits is missing.</summary>
+public sealed class IsolationException(StartStep step, int code) : Win32Exception(code)
+{
+    public StartStep Step => step;
+}
+
+/// <summary>What came of one document.</summary>
+/// <param name="Output">What arrived, also when the program failed.</param>
+/// <param name="Code">The exit code. Null when the program took too long.</param>
+public readonly record struct Outcome(byte[] Output, uint? Code)
+{
+    /// <summary>The program came to its end by itself. Whether the output is complete is for its format to say.</summary>
+    public bool Ended => Code == 0;
+}
+
+/// <summary>
+/// A running program that reads untrusted data with as few rights as Windows allows. It has one pipe to read from and
+/// one to write to, and nothing else. Disposing ends it.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed partial class Isolated : IDisposable
+{
+    private static readonly TimeSpan Grace = TimeSpan.FromSeconds(2);
+
+    private readonly SafeWaitHandle _process;
+    private readonly SafeFileHandle _job;
+    private readonly FileStream _input, _output;
+
+    private Isolated(in Started started)
+    {
+        _process = new SafeWaitHandle(started.Process, true);
+        _job = new SafeFileHandle(started.Job, true);
+        _input = new FileStream(new SafeFileHandle(started.Input, true), FileAccess.Write, 0);
+        _output = new FileStream(new SafeFileHandle(started.Output, true), FileAccess.Read, 0);
+    }
+
+    /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
+    /// <param name="container">The name of the container. One program at a time runs in it; starting a second one fails with ERROR_BUSY (170).</param>
+    /// <param name="memory">The most memory it may use, in bytes.</param>
+    /// <param name="folder">A folder on this computer that it may read, such as one with the libraries and data that belong to it.</param>
+    public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
+    {
+        Started started;
+        uint step;
+        fixed (char* path = program, name = container, open = folder)
+            step = fast_sandbox_start(path, (nuint)program.Length, name, (nuint)container.Length, (uint)kind, (nuint)memory, open, (nuint)(folder?.Length ?? 0), &started);
+        return step == 0 ? new Isolated(started) : throw new IsolationException((StartStep)step, (int)started.Code);
+    }
+
+    /// <summary>Deletes the folder and the registry key that Windows has made for a container. No program may run in it.</summary>
+    public static unsafe bool Forget(string container)
+    {
+        fixed (char* name = container) return fast_sandbox_forget(name, (nuint)container.Length) == 0;
+    }
+
+    /// <summary>
+    /// Sends the input and collects the output at the same time; one after the other, both programs could wait for each
+    /// other for ever. The program is ended when it takes too long or puts out more than <paramref name="most"/> bytes.
+    /// </summary>
+    public async Task<Outcome> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
+    {
+        using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        clock.CancelAfter(limit);
+        // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
+        await using var end = clock.Token.Register(End);
+        var output = new MemoryStream();
+        var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), Task.Run(() => Receive(output, most), CancellationToken.None));
+        // Even a program that Windows cannot end does not hold this one.
+        try { await both.WaitAsync(limit + Grace, CancellationToken.None); }
+        catch (TimeoutException) { return new(Copy(output), null); }
+        stop.ThrowIfCancellationRequested();
+        var code = clock.IsCancellationRequested ? null : await Task.Run(ExitCode, CancellationToken.None);
+        return new(Copy(output), code);
+    }
+
+    /// <summary>
+    /// For a program that is asked several times: writes to its input and reads from its output, in this order or in turns.
+    /// Null when that did not come to an end, in time or at all, or gave null; the program has been ended then.
+    /// </summary>
+    public async Task<T?> Talk<T>(Func<Stream, Stream, T?> talk, TimeSpan limit, CancellationToken stop = default) where T : class
+    {
+        using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        clock.CancelAfter(limit);
+        await using var end = clock.Token.Register(End);
+        var talking = Task.Run(() =>
+        {
+            try { return talk(_input, _output); }
+            // It ended.
+            catch (IOException) { return null; }
+        }, CancellationToken.None);
+        T? answer = null;
+        try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None); }
+        catch (TimeoutException) { }
+        finally
+        {
+            if (answer is null) End();
+        }
+        stop.ThrowIfCancellationRequested();
+        return answer;
+    }
+
+    /// <summary>Sends the parts of one question and returns its answer, which has its length in front as 32 bits.</summary>
+    /// <param name="question">Nothing to wait for what the program says by itself when it is ready.</param>
+    public Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default) => Talk((input, output) =>
+    {
+        foreach (var part in question) input.Write(part.Span);
+        var head = new byte[4];
+        output.ReadExactly(head);
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
+        if (length > most) return null;
+        var answer = new byte[length];
+        output.ReadExactly(answer);
+        return answer;
+    }, limit, stop);
+
+    /// <summary>Nothing may be added while it is copied.</summary>
+    private static byte[] Copy(MemoryStream output)
+    {
+        lock (output) return output.ToArray();
+    }
+
+    private void End() => _ = TerminateJobObject(_job, 1);
+
+    private void Send(ReadOnlyMemory<byte> input)
+    {
+        try
+        {
+            using (_input) _input.Write(input.Span);
+        }
+        catch (IOException)
+        {
+            // The program ended before it had read everything. Its exit code says whether that is a failure.
+        }
+    }
+
+    private void Receive(MemoryStream output, int most)
+    {
+        var part = new byte[64 * 1024];
+        try
+        {
+            while (_output.Read(part) is > 0 and var count)
+            {
+                if (output.Length + count > most) End();
+                else lock (output) output.Write(part, 0, count);
+            }
+        }
+        catch (IOException) { End(); }
+    }
+
+    /// <summary>The output is closed, so the program is about to end.</summary>
+    private uint? ExitCode()
+    {
+        return WaitForSingleObject(_process, (uint)Grace.TotalMilliseconds) == 0 && GetExitCodeProcess(_process, out var code) != 0 ? code : null;
+    }
+
+    public void Dispose()
+    {
+        End();
+        _input.Dispose();
+        _output.Dispose();
+        _process.Dispose();
+        _job.Dispose();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Started
+    {
+        public nint Input, Output, Process, Job;
+        public uint Code;
+    }
+
+    [LibraryImport("fast_sandbox")]
+    private static unsafe partial uint fast_sandbox_start(char* program, nuint programLength, char* container, nuint containerLength, uint strict, nuint memory, char* folder, nuint folderLength, Started* started);
+    [LibraryImport("fast_sandbox")]
+    private static unsafe partial uint fast_sandbox_forget(char* container, nuint containerLength);
+    [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
+    [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
+    [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);
+}

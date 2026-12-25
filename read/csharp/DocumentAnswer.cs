@@ -1,0 +1,151 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace Fast.Read;
+
+/// <summary>The answer does not follow SPEC.md. Nothing that came before may be used to call two documents equal.</summary>
+public sealed class WrongAnswerException() : Exception("The answer of the reader does not follow its format.");
+
+/// <summary>What a program sends to FastRead, and what comes back.</summary>
+public static class DocumentAnswer
+{
+    public const int MostInput = 200_000_000;
+    private const int HeadLength = 8, BlockHead = 5, LongestBlock = 32 << 20, HashLength = 32;
+
+    /// <summary>The input for one document.</summary>
+    public static byte[] Question(ReadOnlySpan<byte> document, Purpose purpose, TextEncoding encoding = TextEncoding.None)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(document.Length, MostInput, nameof(document));
+        var input = new byte[HeadLength + document.Length];
+        (input[0], input[1], input[2]) = (1, (byte)purpose, (byte)encoding);
+        BinaryPrimitives.WriteInt32LittleEndian(input.AsSpan(4), document.Length);
+        document.CopyTo(input.AsSpan(HeadLength));
+        return input;
+    }
+
+    /// <summary>
+    /// The blocks after "ready". Read them to the end: only then is it known that the whole answer is right.
+    /// </summary>
+    /// <param name="exitCode">That of the reader, or null when it was ended.</param>
+    /// <exception cref="WrongAnswerException">While going through the blocks.</exception>
+    public static IEnumerable<Block> Read(ReadOnlyMemory<byte> answer, uint? exitCode)
+    {
+        if (exitCode != 0) throw new WrongAnswerException();
+        var (rest, formats) = (answer, 0);
+        if (Next(ref rest, formats) is not null) throw new WrongAnswerException();
+        Block? before = null;
+        while (true)
+        {
+            var block = Next(ref rest, formats) ?? throw new WrongAnswerException();
+            var right = block switch
+            {
+                RefusedBlock => true,
+                EndBlock end => rest.IsEmpty && !(end.Complete && (before is null or RefusedBlock || end.Reached != Reached.None)),
+                DocumentBlock => before is null,
+                _ => before is not (null or RefusedBlock),
+            };
+            // A reader that refuses says so and ends.
+            if (!right || (before is RefusedBlock && block is not EndBlock)) throw new WrongAnswerException();
+            if (block is FormatsBlock list) formats = list.Formats.Count;
+            before = block;
+            yield return block;
+            if (block is EndBlock) yield break;
+        }
+    }
+
+    /// <summary>Null for "ready".</summary>
+    private static Block? Next(ref ReadOnlyMemory<byte> rest, int formats)
+    {
+        var head = rest.Span;
+        if (head.Length < BlockHead) throw new WrongAnswerException();
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(head[1..]);
+        if (length > LongestBlock || length > head.Length - BlockHead) throw new WrongAnswerException();
+        var content = new Content(head.Slice(BlockHead, (int)length));
+        var block = Make(head[0], ref content, formats);
+        if (!content.IsEmpty) throw new WrongAnswerException();
+        rest = rest[(BlockHead + (int)length)..];
+        return block;
+    }
+
+    private static Block? Make(byte type, ref Content c, int formats)
+    {
+        switch (type)
+        {
+            case 1: return c.Byte(1) == 1 ? null : throw new WrongAnswerException();
+            case 2: return new DocumentBlock((DocumentKind)c.Byte(4, 1), (TextEncoding)c.Byte(5), (DocumentMarks)c.Byte(7));
+            case 3: return new SectionBlock((SectionKind)c.Byte(10, 1), (SectionMarks)c.Byte(2), c.Text());
+            case 4: return new ParagraphBlock(c.Byte(9), c.Byte(9), (LineEnd)c.Byte(3), c.Runs());
+            case 5:
+                var first = c.Byte(1) == 1;
+                var cells = new IReadOnlyList<Run>[c.Count(4)];
+                for (var i = 0; i < cells.Length; i++) cells[i] = c.Runs();
+                return new TableRowBlock(first, cells);
+            case 6:
+                var (number, hidden) = (c.Number(1_048_576, 1), c.Byte(1) == 1);
+                var row = new Cell[c.Count(22)];
+                var before = 0;
+                for (var i = 0; i < row.Length; i++)
+                {
+                    row[i] = new(c.Number(16_384, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3), c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
+                    // Without any formats, every cell has the general one.
+                    if (row[i].Format >= Math.Max(formats, 1)) throw new WrongAnswerException();
+                    before = row[i].Column;
+                }
+                return new SheetRowBlock(number, hidden, row);
+            case 7:
+                var list = new string[c.Count(4)];
+                for (var i = 0; i < list.Length; i++) list[i] = c.Text();
+                return new FormatsBlock(list);
+            case 8: return new PartBlock(c.Byte(1) == 1, c.Long(), Convert.ToHexStringLower(c.Take(HashLength)), c.Text());
+            case 9: return new NoteBlock((NoteKind)c.Byte(5, 1), c.Text());
+            case 10: return new EndBlock(c.Byte(1) == 1, (Reached)c.Number(31));
+            case 11: return new RefusedBlock((Refusal)c.Byte(4, 1));
+            default: throw new WrongAnswerException();
+        }
+    }
+
+    /// <summary>What is left of one block. Every number is checked against its range before it is used.</summary>
+    private ref struct Content(ReadOnlySpan<byte> rest)
+    {
+        private static readonly UTF8Encoding Strict = new(false, true);
+        private ReadOnlySpan<byte> _rest = rest;
+
+        public readonly bool IsEmpty => _rest.IsEmpty;
+
+        public ReadOnlySpan<byte> Take(int count)
+        {
+            if (count > _rest.Length) throw new WrongAnswerException();
+            var taken = _rest[..count];
+            _rest = _rest[count..];
+            return taken;
+        }
+
+        public byte Byte(int most, int least = 0) => Take(1)[0] is var value && value >= least && value <= most ? value : throw new WrongAnswerException();
+
+        public int Number(int most, int least = 0) =>
+            BinaryPrimitives.ReadUInt32LittleEndian(Take(4)) is var value && value >= least && value <= most ? (int)value : throw new WrongAnswerException();
+
+        public long Long() => BinaryPrimitives.ReadInt64LittleEndian(Take(8)) is >= 0 and var value ? value : throw new WrongAnswerException();
+
+        /// <summary>The number of entries that follow, each of which needs some bytes. So no more room is made than was sent.</summary>
+        public int Count(int bytesEach) => Number(_rest.Length < 4 ? 0 : (_rest.Length - 4) / bytesEach);
+
+        public string Text()
+        {
+            var bytes = Take(Number(int.MaxValue));
+            try { return Strict.GetString(bytes); }
+            catch (DecoderFallbackException) { throw new WrongAnswerException(); }
+        }
+
+        public Run[] Runs()
+        {
+            var runs = new Run[Count(6)];
+            for (var i = 0; i < runs.Length; i++)
+            {
+                var marks = BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
+                runs[i] = marks <= 127 ? new((RunMarks)marks, Text()) : throw new WrongAnswerException();
+            }
+            return runs;
+        }
+    }
+}
