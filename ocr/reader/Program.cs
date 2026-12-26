@@ -5,6 +5,8 @@ try
 {
     using var input = Console.OpenStandardInput();
     using var output = Console.OpenStandardOutput();
+    // Only the package has been granted for reading.
+    Directory.SetCurrentDirectory(AppContext.BaseDirectory);
     using var reader = new PageReader(AppContext.BaseDirectory);
     return Conversation.Go(reader, input, output) ? 0 : 2;
 }

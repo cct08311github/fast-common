@@ -53,8 +53,9 @@ internal static partial class NativeParts
             result = (result << 8) | (image.IsInvalid ? Marshal.GetLastPInvokeError() & 255 : 0);
         }
         fixed (char* path = Path.Combine(AppContext.BaseDirectory, Library))
+        fixed (char* folder = AppContext.BaseDirectory)
         {
-            var context = new Context { Size = (uint)sizeof(Context), Flags = 8, Source = (nint)path, Resource = 2 };
+            var context = new Context { Size = (uint)sizeof(Context), Flags = 8 | 4, Source = (nint)path, Resource = 2, Directory = (nint)folder };
             var handle = Manifest(in context);
             if (handle == -1) return (result << 16) | (Marshal.GetLastPInvokeError() & 65535);
             ReleaseActCtx(handle);
