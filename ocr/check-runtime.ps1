@@ -15,6 +15,7 @@ try {
     # A root entry of type RT_MANIFEST (24) would bring back the activation step that fails under strict isolation.
     $resources = $headers.PEHeader.ResourceTableDirectory
     if ($resources.Size -ne 0) {
+        if ($resources.Size -lt 16) { throw 'Incomplete resource directory header.' }
         $section = $image.GetSectionData($resources.RelativeVirtualAddress)
         [byte[]]$header = $section.GetContent(0, 16)
         $count = [BitConverter]::ToUInt16($header, 12) + [BitConverter]::ToUInt16($header, 14)

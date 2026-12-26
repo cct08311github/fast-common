@@ -15,13 +15,20 @@ function Get-PinnedSource([string]$Folder, [string]$Repo, [string]$Revision) {
     if (-not (Test-Path -LiteralPath $Folder)) {
         # An interrupted fetch must not become the source directory on the next build.
         $pending = Join-Path (Split-Path -Parent $Folder) ([IO.Path]::GetRandomFileName())
-        git init -q $pending
-        if ($LASTEXITCODE -ne 0) { throw "Cannot prepare the source folder for $Repo." }
-        git -C $pending fetch --depth=1 --no-tags "https://github.com/$Repo.git" $Revision
-        if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $Repo." }
-        git -C $pending -c core.autocrlf=false checkout --quiet --detach $Revision
-        if ($LASTEXITCODE -ne 0) { throw "Cannot check out $Repo." }
-        [IO.Directory]::Move($pending, $Folder)
+        # Only clean up a directory we created. A name collision must fail before entering the try block.
+        New-Item -ItemType Directory -Path $pending -ErrorAction Stop | Out-Null
+        try {
+            git init -q $pending
+            if ($LASTEXITCODE -ne 0) { throw "Cannot prepare the source folder for $Repo." }
+            git -C $pending fetch --depth=1 --no-tags "https://github.com/$Repo.git" $Revision
+            if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $Repo." }
+            git -C $pending -c core.autocrlf=false checkout --quiet --detach $Revision
+            if ($LASTEXITCODE -ne 0) { throw "Cannot check out $Repo." }
+            [IO.Directory]::Move($pending, $Folder)
+            $pending = $null
+        } finally {
+            if ($pending) { Remove-Item -LiteralPath $pending -Recurse -Force -ErrorAction Continue }
+        }
     }
     if (-not (Test-Path -LiteralPath "$Folder/.git" -PathType Container)) { throw "Expected a checkout of $Repo." }
     $head = git -C $Folder rev-parse HEAD
@@ -30,6 +37,7 @@ function Get-PinnedSource([string]$Folder, [string]$Repo, [string]$Revision) {
     if ($LASTEXITCODE -ne 0 -or $changes) { throw "Need a clean source tree for $Repo." }
 }
 
+New-Item -ItemType Directory -Force -Path $root | Out-Null
 Get-PinnedSource $source 'microsoft/onnxruntime' 'fab30a46491a40f5e4c968b80e8a59acbbb91b53' # 1.32.0
 # Upstream's mp11 FetchContent declaration names a tag but does not check its archive hash.
 Get-PinnedSource $mp11 'boostorg/mp11' '0a0b5fb001ce0233ae3a6f99d849c0649e5a7361' # boost-1.82.0
