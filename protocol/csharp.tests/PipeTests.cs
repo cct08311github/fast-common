@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text.Json.Nodes;
 using Xunit;
+using FileInformation = Fast.Protocol.PipeClient.FileInformation;
 
 namespace Fast.Protocol.Tests;
 
@@ -46,6 +48,30 @@ public sealed class PipeTests
     }
 
     private static void OnlyOnWindows() => Assert.SkipUnless(OperatingSystem.IsWindows(), "The pipe is a part of Windows.");
+
+    [Fact]
+    public void FileInformationMatchesWindows()
+    {
+        // BY_HANDLE_FILE_INFORMATION has thirteen 32-bit words, including two per FILETIME.
+        static int Offset(string field) => Marshal.OffsetOf<FileInformation>(field).ToInt32();
+        Assert.Equal((52, 28, 44, 48), (Marshal.SizeOf<FileInformation>(), Offset(nameof(FileInformation.Volume)),
+            Offset(nameof(FileInformation.IdHigh)), Offset(nameof(FileInformation.IdLow))));
+    }
+
+    [Fact]
+    public async Task ACopyIsNotTheProgramThatAnswered()
+    {
+        OnlyOnWindows();
+        using var server = new PipeServer(FastProgram.FastRemote, new Echo());
+        var copy = Path.Combine(AppContext.BaseDirectory, Path.GetRandomFileName());
+        File.Copy(ThisFile, copy);
+        try
+        {
+            Assert.Equal(Delivery.NotAllowed, (await PipeClient.Ask(FastProgram.FastRemote, copy, Word)).Delivery);
+            await Works(FastProgram.FastRemote);
+        }
+        finally { File.Delete(copy); }
+    }
 
     [Fact]
     public async Task ARequestArrivesAndIsAnswered()

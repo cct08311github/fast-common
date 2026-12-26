@@ -6,9 +6,11 @@
 
 ## 現況
 
-- 工作分支在 `8d2e342`；`claude/fast-ui` 在 `e427e46`。`main` 只有 README 與授權。
+- 本次分支從 `0e24bfb` 開始。該版的 [Windows 檢查](https://github.com/cct08311github/fast-common/actions/runs/51727683674) 除了下方的 `readers`，`csharp` 也有一次 `BadCallersHarmNobodyElse` 建立連線逾時。保留原測試和時間限制。
+- #8 對齊 C# 與 Windows 的檔案資訊欄位，新增配置檢查與原檔、副本的管道測試。協定格式不變。以 .NET SDK 10.0.116 在 macOS arm64 測試，7 項通過，6 項限 Windows。以本分支 PR 的 `csharp` 檢查核對 Windows 與跨語言結果。
+- `claude/fast-ui` 在 `e427e46`。`main` 只有 README 與授權。
 - 完成：`protocol`、`look`、`sandbox`、`probe`；FastRead 與 FastOcr 的讀取本身。FastPage 是試作。
-- 除了 `readers`，其他檢查都通過。`readers` 的結果：
+- 交接時 `readers` 的結果：
   - FastRead：兩種隔離共 51 項全過。
   - FastOcr：一般隔離可讀；最嚴格隔離沒有準備好，`ContainerTests.Reads(Strict)` 失敗，`PictureReader.Start` 傳回 null，原因未查。
   - FastPage：兩種隔離都能畫頁面，但最嚴格隔離的第一頁要 3.3 秒，一般隔離只要 0.03 秒，原因未查。

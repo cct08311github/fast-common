@@ -169,10 +169,11 @@ public static partial class PipeClient
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct FileInformation
+    internal struct FileInformation
     {
         public uint Attributes;
-        public long Created, Read, Written;
+        // Each FILETIME is a pair of DWORDs with 4-byte alignment.
+        public uint CreatedLow, CreatedHigh, ReadLow, ReadHigh, WrittenLow, WrittenHigh;
         public uint Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
     }
 
