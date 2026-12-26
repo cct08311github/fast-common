@@ -12,14 +12,18 @@ if (-not $studio) { throw 'Need the x64 C++ tools for Visual Studio.' }
 & "$studio/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 
 function Get-PinnedSource([string]$Folder, [string]$Repo, [string]$Revision) {
-    if (-not (Test-Path -LiteralPath "$Folder/.git")) {
-        git init -q $Folder
+    if (-not (Test-Path -LiteralPath $Folder)) {
+        # An interrupted fetch must not become the source directory on the next build.
+        $pending = Join-Path (Split-Path -Parent $Folder) ([IO.Path]::GetRandomFileName())
+        git init -q $pending
         if ($LASTEXITCODE -ne 0) { throw "Cannot prepare the source folder for $Repo." }
-        git -C $Folder fetch --depth=1 --no-tags "https://github.com/$Repo.git" $Revision
+        git -C $pending fetch --depth=1 --no-tags "https://github.com/$Repo.git" $Revision
         if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $Repo." }
-        git -C $Folder -c core.autocrlf=false checkout --quiet --detach $Revision
+        git -C $pending -c core.autocrlf=false checkout --quiet --detach $Revision
         if ($LASTEXITCODE -ne 0) { throw "Cannot check out $Repo." }
+        [IO.Directory]::Move($pending, $Folder)
     }
+    if (-not (Test-Path -LiteralPath "$Folder/.git" -PathType Container)) { throw "Expected a checkout of $Repo." }
     $head = git -C $Folder rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $head -ne $Revision) { throw "Unexpected revision of $Repo." }
     $changes = git -C $Folder -c core.autocrlf=false status --porcelain --untracked-files=all

@@ -24,4 +24,6 @@ From the repository root, run `./ocr/pack.ps1` in PowerShell 7 on Windows x64. A
 
 The CPU library is built from the Microsoft revision matching the C# package. Windows could not create the activation context for the packaged DLL in the strict container. This library needs no side-by-side assemblies, so we link it without a DLL manifest. The build checks the version, x64 architecture, ASLR, NX, CFG and absence of that manifest. The sandbox and the startup deadline stay the same.
 
-CI can reuse the native library for the same build inputs on the same ref. It checks the DLL again and compares the SHA-256 from the build job before and after copying it into `FastOcr/`. The real reader tests require one ready message and a clean exit on empty input, two reads of the same page, and permanent refusal after a timeout, in both containers.
+CI can reuse the native library for the same build inputs, Windows runner image and Git ref. It checks the DLL and its dependencies, then passes the library and licence notices to the test job as a one-day artifact. The test job verifies the archive digest and compares the DLL's SHA-256 with the build job before and after copying it into `FastOcr/`.
+
+The real reader tests require one ready message and a clean exit on empty input, two reads of the same page, and permanent refusal after a timeout, in both containers.
