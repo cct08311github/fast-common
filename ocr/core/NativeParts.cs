@@ -14,6 +14,7 @@ internal static partial class NativeParts
     private static readonly string[] InOrder = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"];
     private static readonly Lock Gate = new();
     private static bool _ready;
+    internal static int Stage { get; private set; }
 
     [LibraryImport("kernel32", EntryPoint = "LoadLibraryExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -33,8 +34,21 @@ internal static partial class NativeParts
         lock (Gate)
         {
             if (_ready || !OperatingSystem.IsWindows()) return;
-            foreach (var name in InOrder) LoadPart(folder, name);
+            Stage = 0x10;
+            foreach (var name in InOrder)
+            {
+                Stage++;
+                LoadPart(folder, name);
+            }
+            Stage = 0x20;
+            foreach (var systemPart in new[] { "dbghelp.dll", "setupapi.dll", "dxgi.dll" })
+            {
+                Stage++;
+                LoadPart(Environment.SystemDirectory, systemPart);
+            }
+            Stage = 0x30;
             var library = LoadPart(folder, Library);
+            Stage = 0x31;
             AppContext.SetSwitch("Microsoft.ML.OnnxRuntime.DisableDllImportResolver", true);
             NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly, (string name, Assembly _, DllImportSearchPath? _) =>
                 Path.GetFileNameWithoutExtension(name).Equals("onnxruntime", StringComparison.OrdinalIgnoreCase) ? library : 0);
