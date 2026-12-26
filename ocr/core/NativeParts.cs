@@ -10,7 +10,7 @@ namespace Fast.Ocr;
 /// </summary>
 internal static partial class NativeParts
 {
-    private const string Library = "onnxruntime.dll";
+    private const string Library = "FastOcr.OnnxRuntime.dll";
     private static readonly string[] InOrder = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"];
     private static readonly Lock Gate = new();
     private static bool _ready;
@@ -19,6 +19,16 @@ internal static partial class NativeParts
     [LibraryImport("kernel32", EntryPoint = "LoadLibraryExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint LoadLibraryEx(string path, nint file, DllImportSearchPath flags);
+
+    [LibraryImport("kernel32", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial Microsoft.Win32.SafeHandles.SafeFileHandle OpenFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    internal static bool CanReadAndExecute()
+    {
+        using var file = OpenFile(Path.Combine(AppContext.BaseDirectory, Library), 0xA0000000, 7, 0, 3, 0, 0);
+        return !file.IsInvalid;
+    }
 
     private static nint LoadPart(string folder, string name)
     {

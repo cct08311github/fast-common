@@ -12,6 +12,7 @@ try
 catch (System.ComponentModel.Win32Exception error)
 {
     // Temporary startup diagnosis, without paths or exception messages.
-    return (NativeParts.Stage << 24) | (error.NativeErrorCode & 0xffff);
+    var rights = NativeParts.CanReadAndExecute() ? 1 : 0;
+    return (NativeParts.Stage << 24) | (rights << 16) | (error.NativeErrorCode & 0xffff);
 }
 catch (Exception) { return 3; }

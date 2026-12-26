@@ -8,6 +8,14 @@ dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
 
+# Give the private runtime an unambiguous name. Do not change the vendor binary.
+$runtimeFile = "$folder/onnxruntime.dll"
+$privateFile = "$folder/FastOcr.OnnxRuntime.dll"
+$hash = (Get-FileHash -LiteralPath $runtimeFile -Algorithm SHA256).Hash
+Move-Item -LiteralPath $runtimeFile -Destination $privateFile -Force
+if ((Get-FileHash -LiteralPath $privateFile -Algorithm SHA256).Hash -ne $hash) { throw 'Unexpected runtime content.' }
+"Packaged ONNX Runtime SHA256 $hash"
+
 $models = "$Output/rapidocr-3.10.1.zip"
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
 if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
