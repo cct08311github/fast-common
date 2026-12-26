@@ -11,6 +11,12 @@ try
 // Otherwise Windows would try to write a report, which can take for ever in the container.
 catch (System.ComponentModel.Win32Exception error)
 {
-    return 0x10000000 | (error.NativeErrorCode & 0xffff);
+    if (error.Message != "onnxruntime.dll") return 0x10000000 | (error.NativeErrorCode & 0xffff);
+    try
+    {
+        var result = NativeParts.CheckPackage();
+        return result == 0 ? 0x20000000 | (error.NativeErrorCode & 0xffff) : result;
+    }
+    catch (Exception) { return 0x40000000; }
 }
 catch (Exception) { return 3; }
