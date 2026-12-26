@@ -7,6 +7,7 @@ if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
     if ($RuntimeSha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $RuntimeSha256) {
         throw 'The Windows runtime does not match the build.'
     }
+    & "$PSScriptRoot/check-runtime.ps1" $native
 } else {
     & "$PSScriptRoot/build-runtime.ps1" -Output $Output
     $RuntimeSha256 = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash

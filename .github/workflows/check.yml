@@ -76,10 +76,10 @@ jobs:
           persist-credentials: false
       - id: identity
         env:
-          INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
+          INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/check-runtime.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
         run: |
-          if (-not $env:INPUTS) { throw 'Missing build inputs.' }
-          "key=fastocr-win-x64-$env:INPUTS" >> $env:GITHUB_OUTPUT
+          if ($env:INPUTS -notmatch '^[0-9a-f]{64}$') { throw 'Missing build inputs.' }
+          "key=fastocr-win-x64-$env:GITHUB_REF-$env:INPUTS" >> $env:GITHUB_OUTPUT
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: runtime
         with:
@@ -89,6 +89,7 @@ jobs:
         run: ./ocr/build-runtime.ps1
       - id: digest
         run: |
+          ./ocr/check-runtime.ps1 artifacts/ort/onnxruntime.dll
           $hash = (Get-FileHash artifacts/ort/onnxruntime.dll -Algorithm SHA256).Hash
           "sha256=$hash" >> $env:GITHUB_OUTPUT
 
@@ -119,19 +120,23 @@ jobs:
       - run: dotnet build page/tests -c Release --no-restore
       - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: runtime
         with:
           path: artifacts/ort/onnxruntime.dll
           key: ${{ needs.ocr-runtime.outputs.key }}
           fail-on-cache-miss: true
       - env:
           RUNTIME_SHA256: ${{ needs.ocr-runtime.outputs.sha256 }}
-        run: ./ocr/pack.ps1 -RuntimeSha256 $env:RUNTIME_SHA256
+          EXACT_MATCH: ${{ steps.runtime.outputs.cache-hit }}
+        run: |
+          if ($env:EXACT_MATCH -ne 'true') { throw 'Missing the exact runtime build.' }
+          ./ocr/pack.ps1 -RuntimeSha256 $env:RUNTIME_SHA256
       - run: ./page/pack.ps1
       - run: ./sandbox/check-reader.ps1 artifacts/FastRead/FastRead.exe
       - run: ./sandbox/check-reader.ps1 artifacts/FastOcr/FastOcr.exe
       - run: ./sandbox/check-reader.ps1 artifacts/FastPage/FastPage.exe
       - name: Read in the container
-        if: always()
+        # Never start a reader after a failed package or dependency check.
         run: |
           $env:PATH = "$PWD/target/release;$env:PATH"
           dotnet run -c Release --no-build --project read/tests -- -showLiveOutput

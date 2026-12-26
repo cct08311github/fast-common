@@ -34,7 +34,8 @@ public sealed class ContainerTests(ITestOutputHelper log)
         {
             var clock = Stopwatch.StartNew();
             using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
-            var outcome = await program.Exchange(ReadOnlyMemory<byte>.Empty, ready.Length, Patience);
+            // Keep room for one more full pipe read so extra bytes cannot be discarded at the output limit.
+            var outcome = await program.Exchange(ReadOnlyMemory<byte>.Empty, ready.Length + 64 * 1024, Patience);
             var code = outcome.Code is uint value ? $"0x{value:X8}" : "unavailable";
             log.WriteLine($"{kind}: exit {code} after {clock.ElapsedMilliseconds} ms, {outcome.Output.Length} bytes");
             Assert.Equal(0u, outcome.Code);
@@ -55,8 +56,8 @@ public sealed class ContainerTests(ITestOutputHelper log)
         try
         {
             using var reader = await PictureReader.Start(folder, name, kind);
-            log.WriteLine($"{kind}: start returned after {clock.ElapsedMilliseconds} ms");
             Assert.NotNull(reader);
+            log.WriteLine($"{kind}: ready after {clock.ElapsedMilliseconds} ms");
             for (var i = 0; i < 2; i++)
             {
                 clock.Restart();
