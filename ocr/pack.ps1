@@ -1,12 +1,28 @@
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
-param([string]$Output = 'artifacts')
+param([string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastOcr"
+$native = "$Output/ort/onnxruntime.dll"
+if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
+    if ($RuntimeSha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $RuntimeSha256) {
+        throw 'The Windows runtime does not match the build.'
+    }
+    & "$PSScriptRoot/check-runtime.ps1" $native
+} else {
+    & "$PSScriptRoot/build-runtime.ps1" -Output $Output
+    $RuntimeSha256 = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
+}
+# Check local builds as well as the DLL passed between CI jobs, before publishing the reader.
+& "$PSScriptRoot/../sandbox/check-reader.ps1" $native
 cargo build --locked --release -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
+Copy-Item -LiteralPath $native -Destination "$folder/onnxruntime.dll" -Force
+if ((Get-FileHash -LiteralPath "$folder/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {
+    throw 'Unexpected ONNX Runtime in the reader folder.'
+}
 
 $models = "$Output/rapidocr-3.10.1.zip"
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'

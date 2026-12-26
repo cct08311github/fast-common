@@ -63,8 +63,54 @@ jobs:
       - run: dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project ocr/tests -p:RestoreLockedMode=true
 
+  # Compiling the CPU library is the slow part of a first build. Keep it outside the readers' time budget.
+  ocr-runtime:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    outputs:
+      artifact: ${{ steps.transfer.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: identity
+        env:
+          INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/check-runtime.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
+        run: |
+          if (-not $env:ImageVersion -or $env:INPUTS -notmatch '^[0-9a-f]{64}$') { throw 'Missing build inputs.' }
+          $inputs = [Text.Encoding]::UTF8.GetBytes("$env:GITHUB_REF $env:ImageVersion $env:INPUTS")
+          $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputs))
+          "key=fastocr-win-x64-$key" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: runtime
+        with:
+          path: artifacts/ort/onnxruntime.dll
+          key: ${{ steps.identity.outputs.key }}
+      - if: steps.runtime.outputs.cache-hit != 'true'
+        run: ./ocr/build-runtime.ps1
+      - id: digest
+        run: |
+          ./ocr/check-runtime.ps1 artifacts/ort/onnxruntime.dll
+          ./sandbox/check-reader.ps1 artifacts/ort/onnxruntime.dll
+          $hash = (Get-FileHash artifacts/ort/onnxruntime.dll -Algorithm SHA256).Hash
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          Copy-Item -LiteralPath 'ocr/licenses/onnxruntime-LICENSE.txt', 'ocr/licenses/onnxruntime-NOTICES.txt', 'ocr/licenses/README.txt' -Destination artifacts/ort/
+      # Only the checked library and its notices go to the test job. Cache eviction cannot break the transfer.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: transfer
+        with:
+          name: FastOcr-test-runtime-${{ github.run_attempt }}
+          path: |
+            artifacts/ort/onnxruntime.dll
+            artifacts/ort/onnxruntime-*.txt
+            artifacts/ort/README.txt
+          if-no-files-found: error
+          retention-days: 1
+
   # The real readers in the container.
   readers:
+    needs: ocr-runtime
     runs-on: windows-latest
     timeout-minutes: 20
     env:
@@ -88,13 +134,22 @@ jobs:
       - run: dotnet build ocr/tests -c Release --no-restore
       - run: dotnet build page/tests -c Release --no-restore
       - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
-      - run: ./ocr/pack.ps1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.ocr-runtime.outputs.artifact != ''
+        with:
+          artifact-ids: ${{ needs.ocr-runtime.outputs.artifact }}
+          merge-multiple: true
+          path: artifacts/ort
+          digest-mismatch: error
+      - env:
+          RUNTIME_SHA256: ${{ needs.ocr-runtime.outputs.sha256 }}
+        run: ./ocr/pack.ps1 -RuntimeSha256 $env:RUNTIME_SHA256
       - run: ./page/pack.ps1
       - run: ./sandbox/check-reader.ps1 artifacts/FastRead/FastRead.exe
       - run: ./sandbox/check-reader.ps1 artifacts/FastOcr/FastOcr.exe
       - run: ./sandbox/check-reader.ps1 artifacts/FastPage/FastPage.exe
       - name: Read in the container
-        if: always()
+        # Never start a reader after a failed package or dependency check.
         run: |
           $env:PATH = "$PWD/target/release;$env:PATH"
           dotnet run -c Release --no-build --project read/tests -- -showLiveOutput
