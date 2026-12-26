@@ -8,28 +8,33 @@ namespace Fast.Ocr;
 /// Windows comes with an old onnxruntime.dll of its own, and its C++ runtime can be older than the one the new library
 /// needs. So both are loaded from our folder by their full names, before anything asks for them by their short names.
 /// </summary>
-internal static class NativeParts
+internal static partial class NativeParts
 {
     private const string Library = "onnxruntime.dll";
     private static readonly string[] InOrder = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"];
     private static readonly Lock Gate = new();
     private static bool _ready;
-    internal static int Stage { get; set; } = 1;
+
+    [LibraryImport("kernel32", EntryPoint = "LoadLibraryExW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint LoadLibraryEx(string path, nint file, DllImportSearchPath flags);
+
+    private static nint LoadPart(string folder, string name)
+    {
+        var path = Path.GetFullPath(Path.Combine(folder, name));
+        var handle = LoadLibraryEx(path, 0, DllImportSearchPath.System32);
+        if (handle != 0) return handle;
+        var error = Marshal.GetLastPInvokeError();
+        throw new System.ComponentModel.Win32Exception(error);
+    }
 
     public static void Load(string folder)
     {
         lock (Gate)
         {
             if (_ready || !OperatingSystem.IsWindows()) return;
-            Stage = 0x10;
-            foreach (var name in InOrder)
-            {
-                Stage++;
-                NativeLibrary.Load(Path.Combine(folder, name));
-            }
-            Stage = 0x15;
-            var library = NativeLibrary.Load(Path.Combine(folder, Library));
-            Stage = 0x16;
+            foreach (var name in InOrder) LoadPart(folder, name);
+            var library = LoadPart(folder, Library);
             AppContext.SetSwitch("Microsoft.ML.OnnxRuntime.DisableDllImportResolver", true);
             NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly, (string name, Assembly _, DllImportSearchPath? _) =>
                 Path.GetFileNameWithoutExtension(name).Equals("onnxruntime", StringComparison.OrdinalIgnoreCase) ? library : 0);

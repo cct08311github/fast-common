@@ -29,7 +29,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
     {
         var folder = Folder();
         var name = "Fast.Test.Ocr.Ready." + kind;
-        var ready = OcrFormat.Write([]);
+        byte[] ready = [5, 0, 0, 0, 1, 0, 0, 0, 0]; // Five bytes: version 1, zero lines.
         try
         {
             var clock = Stopwatch.StartNew();
@@ -37,8 +37,8 @@ public sealed class ContainerTests(ITestOutputHelper log)
             var outcome = await program.Exchange(ReadOnlyMemory<byte>.Empty, ready.Length, Patience);
             var code = outcome.Code is uint value ? $"0x{value:X8}" : "unavailable";
             log.WriteLine($"{kind}: exit {code} after {clock.ElapsedMilliseconds} ms, {outcome.Output.Length} bytes");
-            Assert.True(outcome.Ended);
-            Assert.True(outcome.Output.AsSpan().SequenceEqual(ready));
+            Assert.Equal(0u, outcome.Code);
+            Assert.True(outcome.Output.AsSpan().SequenceEqual(ready), "Expected just the version 1 ready message.");
         }
         finally { Isolated.Forget(name); }
     }

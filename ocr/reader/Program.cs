@@ -1,5 +1,4 @@
 using Fast.Ocr;
-using System.Runtime.InteropServices;
 
 // The pictures of one document in, their text out, as in SPEC.md. The networks are next to this program.
 try
@@ -10,22 +9,20 @@ try
     return Conversation.Go(reader, input, output) ? 0 : 2;
 }
 // Otherwise Windows would try to write a report, which can take for ever in the container.
-catch (Exception error)
+catch (System.ComponentModel.Win32Exception error)
 {
-    // Temporary Windows test: only numbers, never data from the input, a path or a message.
-    var cause = error.GetBaseException();
-    var details = 0;
-    if (NativeParts.Stage == 0x15 && OperatingSystem.IsWindows())
+    // Temporary package diagnosis: a bit for each readable file, plus the native error number.
+    var readable = 0;
+    foreach (var name in new[] { "onnxruntime.dll", "PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx" })
     {
-        // Three system dependencies of the packaged inference library, checked only after a failed load.
-        foreach (var dependency in new[] { "dbghelp.dll", "setupapi.dll", "dxgi.dll" })
+        readable <<= 1;
+        try
         {
-            details <<= 1;
-            if (NativeLibrary.TryLoad(Path.Combine(Environment.SystemDirectory, dependency), out var handle))
-                NativeLibrary.Free(handle);
-            else details |= 1;
+            using var file = File.OpenRead(Path.Combine(AppContext.BaseDirectory, name));
+            if (file.ReadByte() >= 0) readable |= 1;
         }
+        catch (Exception) { }
     }
-    if (cause is Microsoft.ML.OnnxRuntime.OnnxRuntimeException) details = 0x80;
-    return (NativeParts.Stage << 24) | (details << 16) | (cause.HResult & 0xffff);
+    return 0x10000000 | (readable << 16) | (error.NativeErrorCode & 0xffff);
 }
+catch (Exception) { return 3; }
