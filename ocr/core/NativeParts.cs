@@ -20,20 +20,58 @@ internal static partial class NativeParts
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint LoadLibraryEx(string path, nint file, DllImportSearchPath flags);
 
-    // Limited to the remaining system imports of the Windows x64 release.
+    // Check the ordinary Win32 imports in the pinned x64 package after a load error. No functions are called.
     internal static int CheckImports()
     {
-        string[] system = [
-            "kernel32", "advapi32", "api-ms-win-core-path-l1-1-0",
-            "api-ms-win-crt-heap-l1-1-0", "api-ms-win-crt-runtime-l1-1-0", "api-ms-win-crt-math-l1-1-0",
-            "api-ms-win-crt-stdio-l1-1-0", "api-ms-win-crt-convert-l1-1-0", "api-ms-win-crt-string-l1-1-0",
-            "api-ms-win-crt-locale-l1-1-0", "api-ms-win-crt-time-l1-1-0", "api-ms-win-crt-filesystem-l1-1-0",
-            "api-ms-win-crt-environment-l1-1-0"
+        (string, string)[] imports = [
+            ("kernel32.dll",
+                "GetCurrentProcessorNumber GetCurrentThreadId GetCurrentProcessId CreateDirectoryW " +
+                "GetModuleFileNameA FindFirstFileW HeapFree SetLastError CreateEventExW FindNextFileW " +
+                "GetCurrentProcess GetModuleHandleExW RemoveDirectoryW GetFinalPathNameByHandleW " +
+                "GetModuleFileNameW FindClose WaitForSingleObject GetFileAttributesW CreateFile2 " +
+                "UnmapViewOfFile GetModuleHandleA Sleep GetFileInformationByHandle FormatMessageW " +
+                "GetFileAttributesA GetLogicalProcessorInformationEx OutputDebugStringW GetCurrentThread " +
+                "DeleteFileW GetSystemInfo CancelIoEx HeapAlloc GetOverlappedResult SetThreadGroupAffinity " +
+                "GetProcAddress SetFilePointerEx GetProcessHeap GetModuleHandleW FreeLibrary " +
+                "CreateDirectoryA GetEnvironmentVariableA DebugBreak CreateFileMappingW MapViewOfFile " +
+                "LoadLibraryExW IsDebuggerPresent GetCommandLineW GetEnvironmentVariableW LocalFree " +
+                "GlobalMemoryStatusEx LoadLibraryW CreateSemaphoreExW ReleaseSemaphore " +
+                "GetProcessMitigationPolicy ReleaseMutex WaitForSingleObjectEx OpenSemaphoreW CreateMutexExW " +
+                "QueryPerformanceCounter GetSystemTimePreciseAsFileTime GetFileInformationByHandleEx " +
+                "CreateFileW InitializeSRWLock ReleaseSRWLockExclusive AcquireSRWLockExclusive " +
+                "InitializeConditionVariable WakeConditionVariable SleepConditionVariableSRW " +
+                "RtlCaptureStackBackTrace VirtualAlloc GetLogicalProcessorInformation " +
+                "GetMaximumProcessorGroupCount GetMaximumProcessorCount GetStdHandle WriteFile " +
+                "OutputDebugStringA VirtualQuery GetFileType CloseHandle GetFileSizeEx ReadFile " +
+                "VerifyVersionInfoW VerSetConditionMask MultiByteToWideChar GetLastError FormatMessageA " +
+                "WideCharToMultiByte FindFirstFileExW GetFileAttributesExW GetFullPathNameW AreFileApisANSI " +
+                "InitOnceComplete InitOnceBeginInitialize ReleaseSRWLockShared AcquireSRWLockShared " +
+                "WakeAllConditionVariable RtlCaptureContext RtlLookupFunctionEntry RtlVirtualUnwind " +
+                "UnhandledExceptionFilter SetUnhandledExceptionFilter TerminateProcess " +
+                "IsProcessorFeaturePresent GetSystemTimeAsFileTime InitializeSListHead RaiseException " +
+                "VirtualProtect GetLocaleInfoEx LoadLibraryExA"),
+            ("advapi32.dll",
+                "RegQueryValueExW RegCloseKey CloseServiceHandle RegQueryValueExA OpenSCManagerW " +
+                "EnumServicesStatusExW RegOpenKeyExA EventWriteTransfer EventRegister EventSetInformation " +
+                "EventUnregister"),
+            ("dbghelp.dll",
+                "SymFromAddr ImageDirectoryEntryToData"),
+            ("setupapi.dll",
+                "SetupDiDestroyDeviceInfoList SetupDiGetClassDevsA SetupDiOpenDevRegKey " +
+                "SetupDiEnumDeviceInfo SetupDiGetDeviceRegistryPropertyW"),
+            ("dxgi.dll",
+                "CreateDXGIFactory2"),
         ];
-        for (var i = 0; i < system.Length; i++)
+        var index = 0;
+        foreach (var (name, functions) in imports)
         {
-            var handle = LoadLibraryEx(system[i] + ".dll", 0, DllImportSearchPath.System32);
-            if (handle == 0) return i + 1;
+            var handle = LoadLibraryEx(name, 0, DllImportSearchPath.System32);
+            if (handle == 0) return 255;
+            foreach (var function in functions.Split(' '))
+            {
+                index++;
+                if (!NativeLibrary.TryGetExport(handle, function, out _)) return index;
+            }
             NativeLibrary.Free(handle);
         }
         return 0;
