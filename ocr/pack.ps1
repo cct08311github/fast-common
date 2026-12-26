@@ -12,6 +12,8 @@ if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
     & "$PSScriptRoot/build-runtime.ps1" -Output $Output
     $RuntimeSha256 = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
 }
+# Check local builds as well as the DLL passed between CI jobs, before publishing the reader.
+& "$PSScriptRoot/../sandbox/check-reader.ps1" $native
 cargo build --locked --release -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder

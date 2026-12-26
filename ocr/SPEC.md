@@ -22,7 +22,7 @@ The caller refuses the whole answer when a number is not finite or outside its r
 
 From the repository root, run `./ocr/pack.ps1` in PowerShell 7 on Windows x64. Along with the repository's .NET SDK and Rust toolchain, use Visual Studio with the x64 C++ tools and Windows SDK, Git, Python 3.10 or later, CMake 3.28 or later and Ninja. The first build needs a network connection. Use a trusted, private build directory. The default is `artifacts/`. Pass `-Output` with a fresh directory to rebuild from scratch.
 
-The CPU library is built from the Microsoft revision matching the C# package. Windows could not create the activation context for the packaged DLL in the strict container. This library needs no side-by-side assemblies, so we link it without a DLL manifest. The build checks the version, x64 architecture, ASLR, NX, CFG and absence of that manifest. The sandbox and the startup deadline stay the same.
+The CPU library is built from the Microsoft revision matching the C# package. Windows could not create the activation context for the packaged DLL in the strict container. This library needs no side-by-side assemblies, so we link it without a DLL manifest. The build checks the version, x64 architecture, ASLR, NX, CFG and absence of that manifest. Packaging also checks the DLL against the same list of unsupported dependencies as the readers. The sandbox and the startup deadline stay the same.
 
 CI can reuse the native library for the same build inputs, Windows runner image and Git ref. It checks the DLL and its dependencies, then passes the library and licence notices to the test job as a one-day artifact. The test job verifies the archive digest and compares the DLL's SHA-256 with the build job before and after copying it into `FastOcr/`.
 
