@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手。上一棒為 Codex（2026-12-26），完成 [#8](https://github.com/cct08311github/fast-common/issues/8) 的 C# 檔案識別與驗證。工作分支為 `claude/project-thread-j934em`，`claude/fast-ui` 只接受修正。
+**接力棒：** 進行中。Codex（2026-12-26 21:12 UTC+8）在 `codex/10-fastocr-strict` 接手 [#10](https://github.com/cct08311github/fast-common/issues/10) 的 FastOcr 嚴格隔離測試。從 `claude/project-thread-j934em` 的 `e7a3eed` 分支，合回同一工作分支。此次不改 `ui/`。
 
 最後更新：2026-12-26，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
