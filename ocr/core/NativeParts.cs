@@ -14,14 +14,22 @@ internal static class NativeParts
     private static readonly string[] InOrder = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"];
     private static readonly Lock Gate = new();
     private static bool _ready;
+    internal static int Stage { get; set; } = 1;
 
     public static void Load(string folder)
     {
         lock (Gate)
         {
             if (_ready || !OperatingSystem.IsWindows()) return;
-            foreach (var name in InOrder) NativeLibrary.Load(Path.Combine(folder, name));
+            Stage = 0x10;
+            foreach (var name in InOrder)
+            {
+                Stage++;
+                NativeLibrary.Load(Path.Combine(folder, name));
+            }
+            Stage = 0x15;
             var library = NativeLibrary.Load(Path.Combine(folder, Library));
+            Stage = 0x16;
             AppContext.SetSwitch("Microsoft.ML.OnnxRuntime.DisableDllImportResolver", true);
             NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly, (string name, Assembly _, DllImportSearchPath? _) =>
                 Path.GetFileNameWithoutExtension(name).Equals("onnxruntime", StringComparison.OrdinalIgnoreCase) ? library : 0);

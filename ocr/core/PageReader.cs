@@ -19,7 +19,9 @@ internal sealed class PageReader : IDisposable
     public PageReader(string folder)
     {
         NativeParts.Load(folder);
+        NativeParts.Stage = 0x20;
         OrtEnv.Instance().DisableTelemetryEvents();
+        NativeParts.Stage = 0x21;
         using var options = new SessionOptions
         {
             // One processor stays free, so that the window of the caller keeps moving.
@@ -27,15 +29,19 @@ internal sealed class PageReader : IDisposable
             EnableCpuMemArena = false,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
         };
+        NativeParts.Stage = 0x22;
         _finding = new(Path.Combine(folder, FindingFile), options);
+        NativeParts.Stage = 0x23;
         try { _reading = new(Path.Combine(folder, ReadingFile), options); }
         catch
         {
             _finding.Dispose();
             throw;
         }
+        NativeParts.Stage = 0x24;
         _finder = new LineFinder(_finding);
         _reader = new LineReader(_reading);
+        NativeParts.Stage = 0x25;
     }
 
     /// <summary>The lines in reading order. Places are in pixels of the picture.</summary>
