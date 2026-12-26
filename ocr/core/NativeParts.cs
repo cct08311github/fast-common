@@ -10,7 +10,7 @@ namespace Fast.Ocr;
 /// </summary>
 internal static partial class NativeParts
 {
-    private const string Library = "FastOcr.OnnxRuntime.dll";
+    private const string Library = "onnxruntime.dll";
     private static readonly string[] InOrder = ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"];
     private static readonly Lock Gate = new();
     private static bool _ready;
@@ -20,14 +20,23 @@ internal static partial class NativeParts
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint LoadLibraryEx(string path, nint file, DllImportSearchPath flags);
 
-    [LibraryImport("kernel32", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial Microsoft.Win32.SafeHandles.SafeFileHandle OpenFile(string path, uint access, uint share, nint security, uint disposition, uint flags, nint template);
-
-    internal static bool CanReadAndExecute()
+    // Limited to the remaining system imports of the Windows x64 release.
+    internal static int CheckImports()
     {
-        using var file = OpenFile(Path.Combine(AppContext.BaseDirectory, Library), 0xA0000000, 7, 0, 3, 0, 0);
-        return !file.IsInvalid;
+        string[] system = [
+            "kernel32", "advapi32", "api-ms-win-core-path-l1-1-0",
+            "api-ms-win-crt-heap-l1-1-0", "api-ms-win-crt-runtime-l1-1-0", "api-ms-win-crt-math-l1-1-0",
+            "api-ms-win-crt-stdio-l1-1-0", "api-ms-win-crt-convert-l1-1-0", "api-ms-win-crt-string-l1-1-0",
+            "api-ms-win-crt-locale-l1-1-0", "api-ms-win-crt-time-l1-1-0", "api-ms-win-crt-filesystem-l1-1-0",
+            "api-ms-win-crt-environment-l1-1-0"
+        ];
+        for (var i = 0; i < system.Length; i++)
+        {
+            var handle = LoadLibraryEx(system[i] + ".dll", 0, DllImportSearchPath.System32);
+            if (handle == 0) return i + 1;
+            NativeLibrary.Free(handle);
+        }
+        return 0;
     }
 
     private static nint LoadPart(string folder, string name)
