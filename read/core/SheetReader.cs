@@ -81,8 +81,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 if (!reader.Is("workbook", S)) throw new RefusedException(Refusal.Unknown);
                 root = false;
             }
+            NoElementInText(reader, defined is not null);
             if (forms.Skips(reader)) return;
-            if (reader.NodeType == XmlNodeType.Element && defined is not null) throw RefusedException.Damaged;
             if (reader.NodeType == XmlNodeType.Element && reader.NamespaceURI == S)
             {
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
@@ -136,6 +136,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
+            NoElementInText(reader, text.InText);
             if (full || forms.Skips(reader) || !text.Take(reader, "si")) return;
             var value = answer.Cut(text.Take());
             if (_shared.WrittenCount + (long)value.Length > limits.SharedTexts)
@@ -156,6 +157,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
+            NoElementInText(reader, text.InText);
             if (forms.Skips(reader)) return;
             if (reader.NodeType == XmlNodeType.Element && reader.Is("comment", S)) place = reader.GetAttribute("ref") ?? "";
             if (text.Take(reader, "comment")) answer.Paragraph([new(RunMarks.Reference, place), new(RunMarks.None, text.Take())]);
@@ -206,9 +208,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
 
         Xml.Read(package, part, limits, reader =>
         {
+            NoElementInText(reader, into is not null || inner.InText);
             if (forms.Skips(reader)) return;
-            // Of any namespace: whether its text belongs to what is around it could be read in two ways.
-            if (reader.NodeType == XmlNodeType.Element && (into is not null || inner.InText)) throw RefusedException.Damaged;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
                 if (into is not null) into.Append(reader.Value);
@@ -284,6 +285,15 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         });
     }
 
+    /// <summary>
+    /// A formula, value, text or defined name holds text alone: with an element in it, also an AlternateContent, programs
+    /// could differ in what belongs to it. Asked before the alternatives are.
+    /// </summary>
+    private static void NoElementInText(XmlReader reader, bool inText)
+    {
+        if (inText && reader.NodeType == XmlNodeType.Element) throw RefusedException.Damaged;
+    }
+
     /// <summary>What a formula of a special kind says about itself, which its text alone does not tell.</summary>
     private static string SpecialFormula(XmlReader reader, int column, int row)
     {
@@ -350,7 +360,6 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 if (_inText && !_inHelp) _text.Append(reader.Value);
                 return false;
             }
-            if (start && _inText) throw RefusedException.Damaged;
             if (reader.NamespaceURI != S) return false;
             // A text outside of an item, or an item inside another, would let the text of one reach the next.
             if (start && (reader.LocalName == item ? _inItem : reader.LocalName == "t" && !_inItem)) throw RefusedException.Damaged;

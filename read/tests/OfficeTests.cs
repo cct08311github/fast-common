@@ -334,8 +334,8 @@ public sealed class OfficeTests
     public void Forms_in_sheets()
     {
         Assert.Equal(["row 1 0 1:Number0 f0 '1' = ~"], Sheet(Forms("<row r='1'><c><v>9</v></c></row><row r='2'/>", "<row r='1'><c><v>1</v></c></row>")));
-        var lines = Content(Make.Workbook($"<sheetData><row><c><v>1{Forms("2")}</v>{Forms("<f>A1</f>")}</c></row></sheetData>"), "Workbook");
-        Assert.Equal(["formats General", "Sheet 0 一", "UnknownForm urn:x", "UnknownForm urn:x", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二"], lines);
+        var lines = Content(Make.Workbook($"<sheetData><row><c><v>1</v>{Forms("<f>A1</f>")}</c></row></sheetData>"), "Workbook");
+        Assert.Equal(["formats General", "Sheet 0 一", "UnknownForm urn:x", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二"], lines);
     }
 
     [Fact]
@@ -359,8 +359,21 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", Blocks.Of(WithComments("", "<comment ref='A1'><text><t><x xmlns='urn:x'/></t></text></comment>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'>a<x xmlns='urn:x'/></definedName>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'><definedName name='m'/></definedName>")));
-        // What a fallback brings is an element like any other.
-        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData><row><c><v>{Forms("", "<x/>")}</v></c></row></sheetData>")));
+        // An AlternateContent is an element like any other.
+        var forms = Forms("2");
+        Assert.Contains("refused Damaged", Blocks.Of(Row($"<c><v>1{forms}</v></c>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Row($"<c><f>A{forms}</f></c>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Row($"<c t='inlineStr'><is><t>a{forms}</t></is></c>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", $"<si><t>a{forms}</t></si>")));
+        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", $"<comment ref='A1'><text><t>a{forms}</t></text></comment>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>a{forms}</definedName>")));
+    }
+
+    [Fact]
+    public void Elements_in_a_text_that_is_passed_over_are_only_noted()
+    {
+        Assert.Equal(["formats General", "Sheet 0 一", "UnknownForm urn:x", "Sheet 2 二"],
+            Content(Make.Workbook($"<sheetData>{Forms("<row><c><f><x/></f><v><x/></v></c><c t='inlineStr'><is><t><x/></t></is></c></row>")}</sheetData>"), "Workbook"));
     }
 
     /// <summary>A workbook whose sheet has these cells in its first row.</summary>
