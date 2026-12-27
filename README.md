@@ -20,7 +20,7 @@ Parts that the Fast tools share: the format they talk in, their look, and small 
 
 FastRead, FastOcr and FastPage run in the container only. Until a computer has shown that the container holds there, no tool starts them, and no tool contains their code.
 
-A tool that takes a Rust part from here builds it with its own profile, and Cargo ignores the one in this repository. So each tool sets `overflow-checks = true` for its release build itself, as in `Cargo.toml` here. Lengths that come from outside are checked in the code and do not rely on it.
+A tool that takes a Rust part from here builds it with its own profile, and Cargo ignores the one in this repository. So each tool sets `overflow-checks = true` for its release build itself, as in `Cargo.toml` here. The same is true of the linker and compiler flags in `.cargo/config.toml`: a tool needs its own copy. Lengths that come from outside are checked in the code and do not rely on it.
 
 Changes from outside are not accepted. The tools are made for one user, and every line is reviewed before it is used.
 

@@ -22,10 +22,11 @@
 
 ## 工具換提交時會碰到的改變
 
-- 用 C# `PipeServer` 的工具必須換到 `cc4c323` 或之後，舊版的管道可能在呼叫端提早離開後不再回應。
-- `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
+- 用 C# `PipeServer` 的工具必須換到 `cc4c323` 或之後。
+- `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`，後者帶有內容的雜湊。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。
 - Rust 的 `Action` 多了 `HideResults`、`QuickNote`；沒有萬用分支的 `match` 要補上。
+- C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64`。更新套件時要加 `-p:RestoreLockedMode=false`。
 - `CommandAction` 多一個 `InputFocus`：把焦點交給輸入框。沒有萬用分支的 `match` 要補上。
 - `Answer.Read` 讀到的訊息可直接顯示。其他工具傳來的名稱先經過 `Answer.Shown`（Rust 為 `shown`）。
 - 用 `--request` 或 `--capabilities` 啟動的程式，目前資料夾是它自己的資料夾。
@@ -44,10 +45,9 @@
 
 ## 未解決與待確認
 
-- FastPdf 固定的提交早於 `cc4c323`，請 Codex 換版。
 - FastFiles 接協定時，識別碼要依上面的位元組順序；它畫面上顯示的檔案編號是另一種順序，不可直接拿來用（請 Codex 處理）。
 - `data/version-names.json` 的新版要由 FastFiles 補齊 [data/README.md](../data/README.md)「Not settled yet」列的規則與案例（請 Codex 處理）。
-- 測試 `BadCallersHarmNobodyElse` 以前偶爾逾時，推測和 `cc4c323` 修好的是同一個問題，沒有另外證實；再發生時要查，不可只重跑。
+- 測試 `BadCallersHarmNobodyElse` 以前偶爾逾時，原因沒有證實；再發生時要查，不可只重跑。
 - 使用者還沒執行 FastProbe。結果回來前，隔離讀取程式不接到任何工具。
 - 真實的注音選字還沒在 `ui` 測過；`public-check` 的 hook 還沒在 Windows 執行過。
 - Rust 畫面元件若超過約 8,000 行，或需要支援螢幕報讀，要重新評估是否改用 C# 畫面。
