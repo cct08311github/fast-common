@@ -7,6 +7,7 @@ Parts that the Fast tools share: the format they talk in, their look, and small 
 | Folder | What it is |
 | --- | --- |
 | [`protocol/`](protocol/SPEC.md) | how the tools ask each other for something, in Rust and C# |
+| [`log/`](log/SPEC.md) | notes errors and crashes on this computer, without any contents, in Rust and C# |
 | `look/` | colours, sizes and names of keys, one source for both languages |
 | [`data/`](data/README.md) | what characters are equal in a search |
 | `sandbox/` | starts a program in a container without rights, and checks that it really has none |
