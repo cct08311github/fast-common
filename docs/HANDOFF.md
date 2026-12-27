@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手。上一棒 Claude（2026-12-27），在 `claude/project-thread-j934em`，範圍是整個儲存庫。
+**接力棒：** 進行中。Claude（2026-12-27 19:50），在 `claude/project-thread-utpylr`，合併目標是 `claude/project-thread-j934em`，範圍是整個儲存庫。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 
