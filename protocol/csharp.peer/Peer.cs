@@ -24,7 +24,13 @@ switch (args)
 
 internal sealed class Peer : IReceiver
 {
-    public static Answer CameBy(string way, Request request) => new(Code.Taken, Result: new JsonObject { ["way"] = way, ["id"] = request.Id });
+    public static Answer CameBy(string way, Request request)
+    {
+        var result = new JsonObject { ["way"] = way, ["id"] = request.Id };
+        // More than the buffer of a pipe holds, for a caller that does not read.
+        if (request.Action is WordAction { Files.Count: > 100 }) result["big"] = new string('x', 200_000);
+        return new(Code.Taken, Result: result);
+    }
 
     public bool Offers(string action) => action is "word" or "status";
 

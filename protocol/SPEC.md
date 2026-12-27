@@ -9,7 +9,7 @@ The tools are independent programs. One may ask another to open a window and fil
 There are two ways for the same text.
 
 1. **The named pipe** of the other program, when it is already open. One request per connection. In front of the request and of the answer stands its length in bytes as an unsigned 32-bit little-endian number.
-2. **`X.exe --request`**, when the pipe does not exist. The request goes to standard input without a length and ends with the end of the input. The answer comes on standard output, which the program then closes. When standard input is not a pipe, it ends at once with exit code 2; when the input has not ended after 5 s, it drops what has come and ends with exit code 2 as well, without an answer. The exit code is 0 whenever an answer was written.
+2. **`X.exe --request`**, when the pipe does not exist. The request goes to standard input without a length and ends with the end of the input. The answer comes on standard output, which the program then closes. When standard input is not a pipe, it ends at once with exit code 2; when the input has not ended after 5 s, it drops what has come and ends with exit code 2 as well, without an answer. Nor does it wait longer than 5 s for a caller that does not read the answer. The exit code is 0 whenever an answer was written.
 
 `X.exe --capabilities` prints one JSON object and opens no window:
 
@@ -21,7 +21,7 @@ An older version takes `--capabilities` for a file name. So the caller first rea
 
 - **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
 - **Time**: 5 s for the whole exchange through the pipe, for the caller as for the receiver, which then ends the connection whatever has come, so that no caller can hold it by sending or reading slowly; what the receiver itself does between the two should be short, as it keeps the place until then; 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
-- **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe, and lets that process take the front as every caller does (section 7). The time for that is the one of the action: 1 s for `status` and `search`, else 5 s, of which it waits at most 2 s for a pipe that is busy. Without an answer by then, it answers with code 7 and opens no second window.
+- **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe, and lets that process take the front as every caller does (section 7). The time for that is the one of the action: 1 s for `status` and `search`, else 5 s, of which it waits at most 2 s for a pipe that is busy. Without an answer by then, it answers with code 7 and opens no second window. The request may have arrived all the same, so after this code 7 it is not sent again by itself.
 
 ## 2. The text
 

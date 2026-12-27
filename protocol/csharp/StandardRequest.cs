@@ -41,7 +41,7 @@ public sealed partial class StandardRequest
         var left = PipeClient.Exchange - clock.Elapsed;
         byte[]? text;
         try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
-        catch (Exception e) when (e is IOException or TimeoutException) { return (null, notAsked); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException) { return (null, notAsked); }
         var answers = new FileStream(output, FileAccess.Write, 0);
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Protocol.Request.Read(text, offered);
         if (request is null)
@@ -55,17 +55,24 @@ public sealed partial class StandardRequest
         return (null, 0);
     }
 
-    /// <summary>Closing tells the caller that the answer is complete.</summary>
+    /// <summary>
+    /// Closing tells the caller that the answer is complete. A caller that does not read does not keep this program
+    /// longer than an exchange may take.
+    /// </summary>
     private static void Write(FileStream output, byte[] text)
     {
-        try
+        // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
+        var writing = new Thread(() =>
         {
-            using (output) output.Write(text);
-        }
-        catch (IOException)
-        {
-            // A caller that is gone does not matter to the window.
-        }
+            try
+            {
+                using (output) output.Write(text);
+            }
+            // A caller that is gone does not matter to the window, and nothing may end the program from this thread.
+            catch (Exception) { }
+        }) { IsBackground = true };
+        writing.Start();
+        writing.Join(PipeClient.Exchange);
     }
 
     /// <summary>

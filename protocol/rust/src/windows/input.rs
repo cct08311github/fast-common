@@ -34,9 +34,20 @@ pub struct Reply {
 
 impl Reply {
     /// Writes the answer and closes the output, which tells the caller that it is complete.
-    pub fn send(mut self, answer: &Answer) {
-        // A caller that is gone does not matter to the window.
-        _ = self.output.write_all(&answer.to_text(&self.id));
+    /// A caller that does not read does not keep this program longer than an exchange may take.
+    pub fn send(self, answer: &Answer) {
+        let (mut output, text) = (self.output, answer.to_text(&self.id));
+        // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
+        let (done, written) = mpsc::channel();
+        let writing = std::thread::spawn(move || {
+            // A caller that is gone does not matter to the window.
+            _ = output.write_all(&text);
+            drop(output);
+            _ = done.send(());
+        });
+        if written.recv_timeout(EXCHANGE).is_ok() {
+            _ = writing.join();
+        }
     }
 }
 

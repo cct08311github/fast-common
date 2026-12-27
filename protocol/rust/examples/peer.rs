@@ -12,7 +12,11 @@ fn main() {
     struct Peer;
 
     fn came_by(way: &str, request: &Request) -> Answer {
-        let result = [("way".to_owned(), way.into()), ("id".to_owned(), request.id.clone().into())];
+        let mut result = vec![("way".to_owned(), way.into()), ("id".to_owned(), request.id.clone().into())];
+        // More than the buffer of a pipe holds, for a caller that does not read.
+        if matches!(&request.action, Action::Word(word) if word.files.len() > 100) {
+            result.push(("big".to_owned(), "x".repeat(200_000).into()));
+        }
         Answer::with(result.into_iter().collect())
     }
 

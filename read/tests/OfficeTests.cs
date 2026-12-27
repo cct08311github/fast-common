@@ -102,7 +102,6 @@ public sealed class OfficeTests
 
     [Theory]
     [InlineData("A1:B1")]
-    [InlineData("a1:b1")]
     [InlineData("A1:XFD1048576")]
     public void A_cell_in_the_range_takes_the_shared_formula(string range) =>
         Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1"], Sheet($"<row>{Original("A1", "X", range: range)}{User("B1")}</row>"));
@@ -111,6 +110,8 @@ public sealed class OfficeTests
     [Theory]
     [InlineData("A1")]
     [InlineData("a1")]
+    [InlineData("a1:b1")]
+    [InlineData("A1:b1")]
     [InlineData("A1:A2")]
     [InlineData("B1:C1")]
     [InlineData("A2:B2")]

@@ -16,8 +16,38 @@ fn request(path: &str) -> Request {
     Request { id: "r1".into(), action: Action::Word(Files { files: vec![FileRef::new(path)] }) }
 }
 
+/// Starts the program with an answer larger than the pipe holds and never reads it. It becomes the window all the
+/// same, and ends by itself.
+fn an_answer_that_is_not_read_does_not_keep_the_program() {
+    let files = vec![FileRef::new(r"C:\a.pdf"); 101];
+    let big = Request { id: "big".into(), action: Action::Word(Files { files }) };
+    let start = Instant::now();
+    let mut command = Command::new(peer());
+    let mut child = command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&big.to_text().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(ask(Program::FastVault, &peer(), &request(r"C:\a.pdf")).unwrap().result["way"], "pipe");
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(25) {
+            child.kill().unwrap();
+            panic!("it does not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    // Only a part of the answer got out, so the program did meet a pipe that was full.
+    let mut printed = Vec::new();
+    child.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+    assert!(printed.len() < 200_000, "{}", printed.len());
+}
+
 #[test]
 fn a_program_is_started_once_and_then_asked() {
+    // Here, because only one test at a time can have the program as the window.
+    an_answer_that_is_not_read_does_not_keep_the_program();
     let request = request(r"C:\報告\一.pdf");
     let under = |id: &str| Request { id: id.into(), ..request.clone() };
     assert!(matches!(ask(Program::FastVault, &peer(), &request), Err(Failed::NotRunning)));
@@ -27,6 +57,10 @@ fn a_program_is_started_once_and_then_asked() {
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!((answer.code, &answer.result["way"]), (Code::TAKEN, &"start".into()));
     assert_eq!(answer.result["id"], "start-1");
+    // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
+    let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
+    let status = Request { id: "r3".into(), action: Action::Status(files) };
+    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::BUSY);
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.
@@ -35,12 +69,6 @@ fn a_program_is_started_once_and_then_asked() {
     // What it does not offer is refused in the same way.
     let find = Request { id: "r2".into(), action: Action::Find(Find { text: None, folder: None }) };
     assert_eq!(start_with(&peer(), &find).unwrap().code, Code::ACTION);
-    // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
-    let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
-    let status = Request { id: "r3".into(), action: Action::Status(files) };
-    let start = Instant::now();
-    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::BUSY);
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
 }
 
 #[test]

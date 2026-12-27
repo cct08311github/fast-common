@@ -166,20 +166,45 @@ public sealed class PipeTests
         }
         Assert.Equal(["word", "status"], await PipeClient.CapabilitiesOf(program, file));
         Assert.Null(await PipeClient.CapabilitiesOf(FastProgram.FastHub, file));
+        // Here, because only one test at a time can have the program as the window.
+        await AnAnswerThatIsNotReadDoesNotKeepTheProgram(program, file);
         // The answer is complete while the program goes on.
         Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
+        // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
+        Assert.Equal(Code.Busy, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
         Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
         // Started again although it is open: the second process passes the request on.
         Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
         Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
-        // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
-        var clock = Stopwatch.StartNew();
-        Assert.Equal(Code.Busy, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
-        Assert.InRange(clock.ElapsedMilliseconds, 0, 3000);
         // Standard input must be a pipe.
         using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
         await other.WaitForExitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(2, other.ExitCode);
+    }
+
+    /// <summary>
+    /// Starts the program with an answer larger than the pipe holds and never reads it. It becomes the window all the
+    /// same, and ends by itself.
+    /// </summary>
+    private static async Task AnAnswerThatIsNotReadDoesNotKeepTheProgram(FastProgram program, string file)
+    {
+        var stop = TestContext.Current.CancellationToken;
+        var big = new Request("big", new WordAction([.. Enumerable.Repeat(Files[0], 101)]));
+        var clock = Stopwatch.StartNew();
+        using var process = Process.Start(new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(big.ToText().Text!, stop);
+            process.StandardInput.Close();
+            await Task.Delay(6000, stop);
+            Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word)).Delivery);
+            var left = TimeSpan.FromSeconds(25) - clock.Elapsed;
+            await process.WaitForExitAsync(stop).WaitAsync(left, stop);
+            Assert.Equal(0, process.ExitCode);
+            // Only a part of the answer got out, so the program did meet a pipe that was full.
+            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop)).Length, 0, 199_999);
+        }
+        finally { if (!process.HasExited) process.Kill(); }
     }
 
     [Theory]

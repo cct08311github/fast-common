@@ -385,7 +385,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         {
             var at = 0;
             (row, column) = (0, 0);
-            for (; at < text.Length && at < 3 && char.IsAsciiLetter(text[at]); at++) column = column * 26 + (text[at] | 0x20) - 'a' + 1;
+            for (; at < text.Length && at < 3 && char.IsAsciiLetterUpper(text[at]); at++) column = column * 26 + text[at] - 'A' + 1;
             // No zero in front: a row is written in one way.
             return column is > 0 and <= Columns && at < text.Length && text[at] != '0'
                 && int.TryParse(text[at..], NumberStyles.None, CultureInfo.InvariantCulture, out row) && row is > 0 and <= Rows;
