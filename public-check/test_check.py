@@ -1,5 +1,6 @@
 """Each test makes a small repository and really runs the hook or the check in it."""
 
+import codecs
 import json
 import os
 import shutil
@@ -168,6 +169,30 @@ class Push(Repository):
         self.raw_commit(lambda raw: raw.replace(b"\n\n", b"\nmergetag " + tag.replace("\n", "\n ").encode() + b"\n\n", 1))
         self.refused("secret: tag in commit")
 
+    def test_two_addresses_in_one_line(self):
+        self.commit({"a.txt": "a"})
+        self.raw_commit(lambda raw: raw.replace(b"\nauthor someone <", f"\nauthor someone <{PERSON}> <".encode(), 1))
+        code, said = self.run_check("history")
+        self.assertIn("public-check: commit-email: commit", said)
+
+    def test_the_name_of_the_author_is_read(self):
+        self.commit({"a.txt": "a"}, GIT_AUTHOR_NAME=PERSON)
+        self.assertNotIn(PERSON, self.refused("email: commit"))
+
+    def test_every_other_header_is_read(self):
+        for header in ("x-note", "encoding", "gpgsig"):
+            with self.subTest(header):
+                self.commit({"a.txt": header})
+                self.raw_commit(lambda raw: raw.replace(b"\n\n", f"\n{header} one\n {PERSON}\n\n".encode(), 1))
+                self.refused("email: commit")
+                self.back()
+
+    def test_the_names_in_a_tagged_tree(self):
+        blob = self.git("rev-parse", "HEAD:README.md").stdout.decode().strip()
+        made = subprocess.run(["git", "mktree"], cwd=self.repo, capture_output=True, check=True, input=f"100644 blob {blob}\tto {PERSON}.txt\n".encode())
+        self.git("tag", "-a", "v1", "-m", "m", made.stdout.decode().strip())
+        self.assertNotIn(PERSON, self.refused("email: a file name in", "v1"))
+
     def test_a_commit_message_is_read(self):
         self.commit({}, message=f"fix\n\nasked by {PERSON}")
         self.refused("email: commit")
@@ -195,9 +220,34 @@ class Push(Repository):
         self.git("push", "-q", "other", "main")
         self.hook.chmod(0o755)
         self.refused("secret: a.txt:1")
-        # An address has no branches here that say what is there, so everything is read.
+        # The address is asked what it has, and it never got that commit.
         done = self.git("push", str(self.remote), "HEAD:new", good=False)
         self.assertIn("public-check: secret: a.txt:1", done.stderr.decode())
+
+    def test_what_the_address_no_longer_has_is_not_public(self):
+        """What was fetched before says nothing about the place that is pushed to now."""
+        self.hook.chmod(0o644)
+        self.commit({"a.txt": SAMPLE})
+        self.git("push", "-q", "origin", "main")
+        empty = self.place / "empty.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(empty))
+        self.git("remote", "set-url", "origin", str(empty))
+        self.hook.chmod(0o755)
+        self.refused("secret: a.txt:1")
+
+    def test_an_address_that_cannot_be_asked(self):
+        """Only what Git says is there counts then, not what was fetched once."""
+        old = self.commit({"a.txt": SAMPLE})
+        self.git("update-ref", "refs/remotes/origin/main", old)
+        new = self.commit({"b.txt": "clean"})
+
+        def asked(there):
+            line = [sys.executable, str(HERE / "check.py"), "pre-push", str(self.place / "none.git")]
+            given = f"refs/heads/main {new} refs/heads/main {there}\n"
+            return subprocess.run(line, cwd=self.repo, input=given, capture_output=True, text=True, env=self.environment()).returncode
+
+        self.assertEqual(asked("0" * 40), 1)
+        self.assertEqual(asked(old), 0)
 
     def test_the_shipped_hook_can_run(self):
         listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True)
@@ -256,6 +306,22 @@ class Push(Repository):
                 self.refused("email: a.txt:1")
                 self.back()
         self.commit({"a.txt": f"a\0b {PERSON}\n"})
+        self.refused("email: a.txt:1")
+
+    def test_utf16_with_a_control_character(self):
+        for code in ("utf-16-le", "utf-16-be"):
+            with self.subTest(code):
+                self.commit({"a.txt": f"a\x1b\n寄給 {PERSON}".encode(code)})
+                self.refused("email: a.txt:")
+                self.back()
+
+    def test_a_mark_that_does_not_fit(self):
+        self.commit({"a.txt": codecs.BOM_UTF16_LE + f"{SAMPLE}\n".encode() + b"x" * (len(SAMPLE) % 2)})
+        said = self.refused("secret: a.txt:1")
+        self.assertIn("look at it yourself", said)
+        self.back()
+        # What the mark says is still read as text, addresses too.
+        self.commit({"a.txt": codecs.BOM_UTF16_LE + f"{PERSON} ".encode("utf-16-le") + b"x"})
         self.refused("email: a.txt:1")
 
     def test_the_replacement_character_is_still_utf8(self):
@@ -321,6 +387,48 @@ class Push(Repository):
         self.assertIn("email: code.docx", said)
         self.assertIn("email: outer.docx!word/embeddings/book.xlsx", said)
 
+    def package(self, name, parts):
+        with zipfile.ZipFile(self.repo / name, "w", zipfile.ZIP_DEFLATED) as out:
+            for part, text in parts.items():
+                out.writestr(part, text)
+
+    def test_office_authors_in_other_shapes(self):
+        parts = {
+            "a.docx": ("docProps/core.xml", '<dc:creator xmlns:dc="x">王小明</dc:creator>'),
+            "b.xlsx": ("docProps/app.xml", "<Company >王小明</Company>"),
+            "c.docx": ("docProps/core.xml", "<dc:creator><![CDATA[王小明]]></dc:creator>"),
+            "d.odg": ("meta.xml", "<meta:initial-creator>王小明</meta:initial-creator>"),
+            "e.ott": ("meta.xml", "<dc:creator>王小明</dc:creator>"),
+            "f.ots": ("meta.xml", "<dc:creator>王小明</dc:creator>"),
+            "g.otp": ("meta.xml", "<dc:creator>王小明</dc:creator>"),
+            "h.vsdx": ("docProps/core.xml", "<dc:creator>王小明</dc:creator>"),
+            "i.vsdm": ("docProps/core.xml", "<dc:creator>王小明</dc:creator>"),
+        }
+        for name, (part, text) in parts.items():
+            self.package(name, {part: text})
+        self.commit({})
+        said = self.refused("author: a.docx")
+        for name in parts:
+            self.assertIn(f"public-check: author: {name}\n", said)
+
+    def test_office_text_names_and_encodings(self):
+        self.package("cdata.docx", {"word/document.xml": f"<w:t><![CDATA[{PERSON}]]></w:t>"})
+        self.package("name.docx", {f"word/media/{PERSON}.bin": b"\x89\0\0"})
+        # No mark, and a zero byte: the first way to read it is not the right one.
+        self.package("wide.docx", {"word/document.xml": f"<w:t>{PERSON}</w:t>".encode("utf-16-le")})
+        self.commit({})
+        said = self.refused("email: cdata.docx")
+        self.assertIn("email: a name inside name.docx", said)
+        self.assertIn("email: wide.docx!word/document.xml", said)
+        self.assertNotIn(PERSON, said)
+
+    def test_sections_that_never_end_take_no_longer(self):
+        self.package("a.docx", {"word/document.xml": "<![CDATA[" * 200_000})
+        self.commit({})
+        start = time.monotonic()
+        self.passes()
+        self.assertLess(time.monotonic() - start, 30)
+
     def test_the_author_of_a_pdf(self):
         name = "王小明"
         forms = {
@@ -334,6 +442,42 @@ class Push(Repository):
         self.assertIn("author: xmp.pdf", said)
         self.assertNotIn("author: none.pdf", said)
 
+    def test_a_very_long_author_is_still_an_author(self):
+        self.commit(
+            {
+                "a.pdf": b"%PDF-1.7\n/Author (" + b"w" * 5_000 + b")",
+                "b.pdf": b"%PDF-1.7\n/Author <" + b"57" * 5_000 + b">",
+                "c.pdf": b"%PDF-1.7\n<dc:creator><rdf:Seq><rdf:li>" + b"w" * 5_000 + b"</rdf:li>",
+                "d.pdf": b'%PDF-1.7\n<dc:creator xml:lang="x"><rdf:Seq><rdf:li a="1">Wang</rdf:li></rdf:Seq></dc:creator>',
+                "e.pdf": b"junk\n%PDF-1.7\n/Author (Wang)",
+                "f.txt": f"A file begins with %PDF then. {PERSON}\n",
+            }
+        )
+        said = self.refused("author: a.pdf")
+        for name in "bcde":
+            self.assertIn(f"public-check: author: {name}.pdf\n", said)
+        # A text that only names the format is still read as text.
+        self.assertIn("public-check: email: f.txt:1", said)
+
+    def test_what_looks_like_an_author_takes_no_longer(self):
+        forms = (
+            b"/Author(" * 100_000,
+            b"/Author" + b" " * 400_000,
+            b"<dc:creator><rdf:" + b"a" * 400_000,
+            b"<dc:creator>" * 50_000,
+            b"<dc:creator><rdf:a " * 50_000,
+        )
+        self.commit({f"{number}.pdf": b"%PDF-1.7\n" + form for number, form in enumerate(forms)})
+        start = time.monotonic()
+        self.run_check("tree")
+        self.assertLess(time.monotonic() - start, 30)
+
+    def test_very_many_findings(self):
+        self.commit({"a.txt": f"{PERSON}\n" * 100_000})
+        start = time.monotonic()
+        self.assertEqual(self.run_check("tree")[0], 1)
+        self.assertLess(time.monotonic() - start, 30)
+
     def test_one_long_line_takes_no_longer_than_many(self):
         self.commit({name: text * 400_000 for name, text in (("a.txt", "a"), ("b.txt", "a."), ("c.xml", "<"), ("d.txt", "a@"))})
         start = time.monotonic()
@@ -342,6 +486,12 @@ class Push(Repository):
 
     def test_a_picture_is_named_for_a_person_to_look_at(self):
         self.commit({"a.png": b"\x89PNG\r\n\x1a\n\0\0\0"})
+        self.assertIn("look at it yourself", self.passes())
+
+
+class Binary(Repository):
+    def test_a_file_of_mostly_zeros_is_still_to_look_at(self):
+        self.commit({"a.bin": b"\x89AB\0" + b"\0" * 4000})
         self.assertIn("look at it yourself", self.passes())
 
 
@@ -361,6 +511,11 @@ class Terms(Repository):
                 self.back()
         self.commit({"a.txt": "acmeology ACMES tacme"})
         self.assertIn("3 private terms", self.passes())
+
+    def test_a_word_after_capitals(self):
+        (self.place / "private-terms.txt").write_text("Acme\n", "utf-8")
+        self.commit({"a.txt": "HTTPAcme"})
+        self.refused("private-term 1: a.txt:1")
 
     def test_names_of_files_branches_and_authors(self):
         terms = {"FAST_PRIVATE_TERMS": "someone"}

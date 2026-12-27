@@ -65,6 +65,19 @@ public sealed class PlainTextTests
             Assert.False(Document.Read(new MemoryStream(bad), new MemoryStream()));
     }
 
+    /// <summary>Millions of pieces are more than a block holds: that is seen while they are collected, not after.</summary>
+    [Fact]
+    public void Too_many_pieces_of_one_line()
+    {
+        var file = new byte[16 << 20];
+        for (var i = 0; i < file.Length; i++) file[i] = i % 2 == 0 ? (byte)0x80 : (byte)'a';
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var lines = Of(file, 1);
+        var used = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal("end 0 Answer", lines[^1]);
+        Assert.True(used < 1_500_000_000, $"{used}");
+    }
+
     [Fact]
     public void Long_texts_are_cut()
     {

@@ -23,6 +23,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
     private int _pageNumber;
     private byte[] _pixels = [];
     private long _asked;
+    // The other side no longer wants the page. It takes any question after that as a breach and ends this program.
+    private bool _unwanted;
     // The font that was found last. PDFium takes what it needs of a font before it looks for another one.
     private int _font, _fontLength, _fontStart;
 
@@ -104,7 +106,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
             Fail(PageFailure.Page);
             return;
         }
-        _asked = Stopwatch.GetTimestamp();
+        (_asked, _unwanted) = (Stopwatch.GetTimestamp(), false);
         var pause = new PauseStruct { Version = 1, NeedToPauseNow = &NeedToPauseNow };
         int state;
         fixed (byte* pixels = _pixels)
@@ -151,6 +153,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
     private byte[] Fetch(long start)
     {
         if (_blocks.TryGetValue(start, out var block)) return block;
+        if (_unwanted) throw new IOException();
         if (_blocks.Count == MostBlocks) _blocks.Clear();
         block = new byte[(int)Math.Min(Block, _length - start)];
         var ask = _numbers.AsSpan(0, 13);
@@ -179,6 +182,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
     /// <summary>Asks for a font of this name or one that can take its place. The number of the font, or 0 when there is none.</summary>
     private int FindFont(int weight, bool italic, int charset, int pitch, ReadOnlySpan<byte> name)
     {
+        if (_unwanted) return 0;
         if (name.Length > byte.MaxValue) name = name[..byte.MaxValue];
         var ask = _numbers.AsSpan(0, 15);
         ask[0] = (byte)Say.FontPlease;
@@ -198,6 +202,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
     private void ReadFont(int at, Span<byte> target)
     {
+        if (_unwanted) throw new IOException();
         while (target.Length > 0)
         {
             var part = target[..Math.Min(target.Length, PageTalk.MostBytes)];
@@ -216,11 +221,13 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
     private bool StillWanted()
     {
+        if (_unwanted) return false;
         if (Stopwatch.GetElapsedTime(_asked) < BetweenQuestions) return true;
         output.WriteByte((byte)Say.StillWanted);
         output.Flush();
         var wanted = input.ReadByte() == 1;
         _asked = Stopwatch.GetTimestamp();
+        _unwanted = !wanted;
         return wanted;
     }
 

@@ -4,3 +4,4 @@ obj/
 artifacts/
 *.user
 __pycache__/
+.work/

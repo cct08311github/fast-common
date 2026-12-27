@@ -369,7 +369,7 @@ fn a_long_name_keeps_its_end() {
     }
     assert!(elide_middle(&"a".repeat(100_000), &[], 100.0, width).0.len() < 40);
     // Marks stay with their letter, and an emoji of several stays one.
-    for one in ["e\u{301}", "👩\u{200D}💻", "葛\u{E0100}"] {
+    for one in ["e\u{301}", "👩\u{200D}💻", "葛\u{E0100}", "🇹🇼"] {
         let name = one.repeat(60);
         for w in 0..400 {
             let short = elide_middle(&name, &[], w as f32, width).0;

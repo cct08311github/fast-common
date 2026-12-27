@@ -18,7 +18,7 @@ git config core.hooksPath .githooks
 
 ## 檢查什麼
 
-這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字、連結、內嵌檔案與作者。「已經公開」只看這次推送的那個遠端有什麼，其他遠端不算。
+這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字、連結、內嵌檔案與作者。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
 
 | 規則 | 內容 |
 | --- | --- |
@@ -61,4 +61,4 @@ python3 public-check/check.py history     # 全部分支與標籤的歷史
 python3 public-check/test_check.py        # 測試
 ```
 
-需要 Python 3.10 以上，不用安裝套件。改了 `check.py` 之後，其他儲存庫的 `.githooks/pre-push` 要換成新的提交編號與 SHA-256 才會用到。`pre-push` 後面要接遠端名稱，也就是 Git 給 hook 的第一個參數：`set -- pre-push "$1"`。
+需要 Python 3.10 以上，不用安裝套件。改了 `check.py` 之後，其他儲存庫的 `.githooks/pre-push` 要換成新的提交編號與 SHA-256 才會用到。`pre-push` 後面要接遠端位址，也就是 Git 給 hook 的第二個參數：`set -- pre-push "$2"`。

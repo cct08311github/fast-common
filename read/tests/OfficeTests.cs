@@ -174,6 +174,12 @@ public sealed class OfficeTests
     public void Hidden_by_a_style(string body, string shown) => Assert.Equal(["Body 0 word/document.xml", "p0.0.0 " + shown], Styled(body,
         "<w:style w:styleId='C'><w:rPr><w:vanish/></w:rPr></w:style><w:style w:styleId='D'><w:basedOn w:val='C'/></w:style><w:style w:styleId='P'><w:rPr><w:vanish/></w:rPr></w:style>"));
 
+    [Theory]
+    [InlineData("<w:tblStylePr w:type='firstRow'><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:rPr><w:vanish/></w:rPr></w:tblStylePr>", "a")]
+    [InlineData("<w:rPr><w:vanish/></w:rPr><w:tblStylePr w:type='firstRow'><w:rPr><w:vanish w:val='0'/></w:rPr></w:tblStylePr>", "<Hidden:a>")]
+    public void A_part_of_a_table_style_is_not_the_whole_style(string style, string shown) => Assert.Equal(["Body 0 word/document.xml", "p0.0.0 " + shown],
+        Styled("<w:p><w:pPr><w:pStyle w:val='T'/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>", $"<w:style w:styleId='T'>{style}</w:style>"));
+
     private static IEnumerable<string> Styled(string body, string styles) => Content(Make.Word(body, ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))), "Word");
 
     [Fact]

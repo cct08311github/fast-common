@@ -3,7 +3,9 @@ namespace Fast.Read;
 /// <summary>Collects the pieces of a paragraph and joins neighbours with the same marks: how a document is cut into runs says nothing.</summary>
 internal sealed class Runs
 {
-    private readonly List<Run> _list = [];
+    private List<Run> _list = [];
+    /// <summary>The least that the runs of the list take when written.</summary>
+    private long _size;
     private readonly System.Text.StringBuilder _open = new();
     private RunMarks _marks;
 
@@ -22,14 +24,18 @@ internal sealed class Runs
     public List<Run> Take()
     {
         Close();
-        var all = _list.ToList();
-        _list.Clear();
+        var all = _list;
+        (_list, _size) = ([], 0);
         return all;
     }
 
     private void Close()
     {
-        if (_open.Length > 0) _list.Add(new(_marks, _open.ToString()));
+        if (_open.Length == 0) return;
+        // Marks and length, then the text, which is cut: a paragraph that could be written is not refused.
+        _size += 6 + Math.Min(_open.Length, Limits.TextLength);
+        if (_size > Answer.Longest) throw new ReachedException(Reached.Answer);
+        _list.Add(new(_marks, _open.ToString()));
         _open.Clear();
     }
 }

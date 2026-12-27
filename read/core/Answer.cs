@@ -10,7 +10,7 @@ internal readonly record struct RowCell(int Column, CellKind Kind, CellMarks Mar
 /// <summary>Writes the blocks of section 2 and keeps to the limits of section 5.</summary>
 internal sealed class Answer(Stream output, Limits limits)
 {
-    private const int Longest = 32 << 20;
+    internal const int Longest = 32 << 20;
 
     private readonly ArrayBufferWriter<byte> _block = new(64 * 1024);
     private long _written;

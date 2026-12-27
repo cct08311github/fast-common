@@ -29,10 +29,14 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         string? id = null, basedOn = null;
         byte? level = null;
         bool? hidden = null;
+        // What a table style says for a part of the table, such as its first row, is not said for the whole style.
+        var inPart = false;
         Xml.Read(package, part, limits, reader =>
         {
             if (reader.NamespaceURI != W) return;
-            if (reader.NodeType == XmlNodeType.Element)
+            if (reader.LocalName == "tblStylePr") inPart = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
+            else if (inPart) return;
+            else if (reader.NodeType == XmlNodeType.Element)
             {
                 if (reader.LocalName == "style") (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
                 else if (reader.LocalName == "basedOn") basedOn = reader.GetAttribute("val", W);

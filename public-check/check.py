@@ -76,18 +76,19 @@ FORBIDDEN_NAME = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|private-terms\.txt|[^/]+\.(?:pfx|p12|ppk|kdbx?|rdp|rdg|pst|ost|msg|eml|dmp))$",
     re.I,
 )
-OFFICE = re.compile(r"\.(?:do[ct][xm]|xl[st][xm]|xlsb|pp[st][xm]|pot[xm]|od[tsp])$", re.I)
+OFFICE = re.compile(r"\.(?:do[ct][xm]|xl[st][xm]|xlsb|pp[st][xm]|pot[xm]|od[tspg]|ot[tsp]|vsd[xm])$", re.I)
 OFFICE_PERSON = re.compile(
-    r"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)>\s*([^<\s][^<]*)<"
+    r"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)(?:\s[^<>]*)?>\s*([^<\s][^<]*)<"
     r"|<(?:\w+:)?author(?:\s[^<>]*)?>\s*([^<\s][^<]*)<"
     r"|\b(?:author|userName)=[\"']([^\"'<>]+)[\"']"
     # The people of comments, in Excel and PowerPoint.
     r"|<(?:\w+:)?(?:person|cmAuthor|author)\s(?:[^<>]*\s)?(?:displayName|name)=[\"']([^\"'<>]+)[\"']", re.I
 )
 ATTRIBUTE = re.compile(r"\s(?!xmlns)[\w:.-]+=(?:\"([^\"<>]*)\"|'([^'<>]*)')")
+# Every repeat has a bound, so that no file takes long. The end is not asked for: a longer author is one as well.
 PDF_PERSON = re.compile(
-    rb"/Author\s*(?:\(((?:\\.|[^\\)])+)\)|<([0-9A-Fa-f\s]+)>)"
-    rb"|<dc:creator>\s*(?:<rdf:\w+[^<>]*>\s*)*([^<\s][^<]*)<", re.S
+    rb"/Author\s{0,100}(?:\(((?:\\.|[^\\)]){1,1000})|<([0-9A-Fa-f\s]{1,4000}))"
+    rb"|<dc:creator(?:\s[^<>]{0,500})?>\s*(?:<rdf:\w{1,20}(?:\s[^<>]{0,500})?>\s*){0,5}([^<\s][^<]{0,999})", re.S
 )
 TOOL_AUTHOR = re.compile(r"^\(?(?:anonymous|python-docx|openpyxl|unknown)\)?$", re.I)
 
@@ -173,7 +174,7 @@ def term_pattern(term):
     before, after = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
     if len(term) > 3:
         # Names in programs join words: someAcmeClient, ACMEClient. Three letters would be found in any long key.
-        before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+        before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])))"
         after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])))"
     before = before if term[0].isascii() and term[0].isalnum() else ""
     after = after if term[-1].isascii() and term[-1].isalnum() else ""
@@ -185,18 +186,24 @@ class Check:
         self.git = git
         self.allowed = Allowed()
         self.terms = [term_pattern(term) for term in read_terms(git.folder)]
-        self.found, self.unseen = [], []
+        # The findings are the keys, in the order they were found.
+        self.found, self.unseen = {}, []
 
     def allow(self, commit):
         """Goes by the exceptions that the commit itself holds, not by what lies in the folder just now."""
         self.allowed = Allowed(self.git.text("cat-file", "blob", f"{commit}:{ALLOW_FILE}", check=False) or "")
 
     def report(self, rule, place):
-        if (rule, place) not in self.found:
-            self.found.append((rule, place))
+        self.found[rule, place] = None
 
     def text(self, text, path, place, binary=False):
-        starts = None
+        """Whether anything was found."""
+        starts, hit = None, False
+
+        def found(rule, at):
+            nonlocal hit
+            hit = True
+            self.report(rule, f"{place}:{line_of(at)}")
 
         def line_of(at):
             nonlocal starts
@@ -207,16 +214,17 @@ class Check:
         for rule, pattern in RULES.items():
             for match in pattern.finditer(text):
                 if not self.allowed(rule, path, match[0]):
-                    self.report(rule, f"{place}:{line_of(match.start())}")
+                    found(rule, match.start())
         # Compressed bytes look like short words and addresses now and then.
         for match in () if binary else EMAIL.finditer(text):
             fine = RESERVED_HOST.search(match[1]) or NOT_A_PERSON.search(match[0]) or COMMIT_EMAIL.fullmatch(match[0])
             if not fine and not self.allowed("email", path, match[0]):
-                self.report("email", f"{place}:{line_of(match.start())}")
+                found("email", match.start())
         for number, pattern in enumerate(self.terms, 1):
             for match in pattern.finditer(text):
                 if not binary or len(match[0].encode()) > 4:
-                    self.report(f"private-term {number}", f"{place}:{line_of(match.start())}")
+                    found(f"private-term {number}", match.start())
+        return hit
 
     def name(self, path, place):
         # The name itself may be the secret, so a hit names the object, not the file.
@@ -233,20 +241,28 @@ class Check:
         if OFFICE.search(path):
             return self.office(content, path)
         texts, binary = decoded(content)
-        if content.startswith(b"%PDF"):
-            binary = True
+        # Readers accept some bytes before the mark of a PDF.
+        pdf = content.find(b"%PDF", 0, 1024) >= 0
+        marked = content.startswith(tuple(mark for mark, _ in MARKS))
+        if pdf:
             for match in PDF_PERSON.finditer(content):
                 raw = match[1] or match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
                 self.author(raw.decode("utf-16" if raw[:2] in (b"\xfe\xff", b"\xff\xfe") else "latin-1", "replace"), path, path)
-        if binary:
+        if binary or pdf:
             self.unseen.append(path)
-        for text in texts:
-            self.text(text, path, path, binary)
+        # A text may only name the format, so only a file that begins as a PDF does is not searched for addresses.
+        binary = binary or content.startswith(b"%PDF")
+        for number, text in enumerate(texts):
+            # What a mark says is text, even when not all of it fits.
+            self.text(text, path, path, binary and not (marked and number == 0))
 
     def office(self, content, path):
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as package:
-                for part in package.infolist():
+                for number, part in enumerate(package.infolist(), 1):
+                    # A name that holds something is not printed again as a place.
+                    hit = self.text(part.filename, path, f"a name inside {path}")
+                    inside = f"{path}!part {number}" if hit else f"{path}!{part.filename}"
                     if part.is_dir():
                         continue
                     if part.file_size > LARGEST_PART:
@@ -254,18 +270,23 @@ class Check:
                         continue
                     if not part.filename.lower().endswith((".xml", ".rels", ".vml")):
                         # Pictures, and whole files inside this one.
-                        self.file(package.read(part), f"{path}!{part.filename}")
+                        self.file(package.read(part), inside)
                         continue
-                    text = decoded(package.read(part))[0][0]
-                    for match in OFFICE_PERSON.finditer(text):
-                        self.author(html.unescape(next(filter(None, match.groups()))), path, path)
-                    # Word splits a sentence over many elements.
-                    self.text(html.unescape(re.sub(r"<[^<>]*>", "", text)), path, f"{path}!{part.filename}")
-                    # Links, names of pictures and the like.
-                    values = "\n".join(double or single for double, single in ATTRIBUTE.findall(text))
-                    self.text(html.unescape(values), path, f"{path}!{part.filename} attribute")
+                    for text in decoded(package.read(part))[0]:
+                        # As it stands, and with what CDATA holds written the usual way.
+                        for form in dict.fromkeys((text, without_cdata(text))):
+                            self.xml(form, path, inside)
         except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError, RuntimeError, EOFError, OSError, ValueError):
             self.report("unreadable", path)
+
+    def xml(self, text, path, inside):
+        for match in OFFICE_PERSON.finditer(text):
+            self.author(html.unescape(next(filter(None, match.groups()))), path, path)
+        # Word splits a sentence over many elements.
+        self.text(html.unescape(re.sub(r"<[^<>]*>", "", text)), path, inside)
+        # Links, names of pictures and the like.
+        values = "\n".join(double or single for double, single in ATTRIBUTE.findall(text))
+        self.text(html.unescape(values), path, f"{inside} attribute")
 
     def header(self, content, kind, name):
         """A commit or an annotated tag."""
@@ -274,16 +295,19 @@ class Check:
         # A line that begins with a space continues the one before it.
         for line in re.split(rb"\n(?! )", head):
             what, _, value = line.partition(b" ")
+            if what in (b"tree", b"parent", b"object", b"type"):
+                continue
+            if what == b"mergetag":
+                self.header(value.replace(b"\n ", b"\n"), "tag in commit", name)
+                continue
             if what in (b"author", b"committer", b"tagger"):
-                person = re.fullmatch(rb"(.*?) ?<([^<>]*)> -?\d+ [+-]\d+", value)
+                person = re.fullmatch(rb"([^<>]*?) ?<([^<>]*)> -?\d+ [+-]\d+", value)
                 if not person or not COMMIT_EMAIL.fullmatch(person[2].decode("utf-8", "replace")):
                     self.report("commit-email", place)
-                for text in decoded(value)[0]:
-                    for number, pattern in enumerate(self.terms, 1):
-                        if pattern.search(text):
-                            self.report(f"private-term {number}", place)
-            elif what == b"mergetag":
-                self.header(value.replace(b"\n ", b"\n"), "tag in commit", name)
+                # The name and the address.
+                line = value
+            for text in decoded(line.replace(b"\n ", b"\n"))[0]:
+                self.text(text, "", place)
         for text in decoded(message)[0]:
             self.text(text, "", place)
 
@@ -294,8 +318,10 @@ class Check:
         # Git cuts a path here at a line end and gives only one of several, so the commits say the rest.
         paths = {name: {path} for name, _, path in (line.partition(" ") for line in listed.split("\n") if line)}
         commits = self.git.text("rev-list", new, "--not", *known).split()
+        brought = set()
         for commit in commits:
             for name, path in self.git.changed(commit):
+                brought.add(path)
                 # An unchanged file under a new name is no new object.
                 self.name(path, f"commit {commit[:12]}")
                 if name in paths:
@@ -305,6 +331,9 @@ class Check:
                 self.header(content, kind, name)
             elif kind == "blob":
                 for path in sorted(paths[name]):
+                    # A tag may point to a tree or a file that no commit here brings.
+                    if path and path not in brought:
+                        self.name(path, f"object {name[:12]}")
                     self.file(content, path)
         return len(commits)
 
@@ -346,30 +375,58 @@ def strictly(content, encoding):
         return None
 
 
+def without_cdata(text):
+    """Looks for each end once, so that sections without one take no longer."""
+    pieces, at = [], 0
+    while (start := text.find("<![CDATA[", at)) >= 0 and (end := text.find("]]>", start + 9)) >= 0:
+        pieces += [text[at:start], html.escape(text[start + 9 : end])]
+        at = end + 3
+    return "".join([*pieces, text[at:]])
+
+
 def decoded(content):
     """What the bytes say in every encoding they may be in, and whether they are no text at all."""
     for mark, encoding in MARKS:
         if content.startswith(mark):
-            return [content.decode(encoding, "replace")], False
+            text = strictly(content, encoding)
+            if text is not None:
+                return [text], False
+            # The mark does not fit, so it may mean nothing. What it says stays first.
+            return [content.decode(encoding, "replace"), *unmarked(content)[0]], True
+    return unmarked(content)
+
+
+def unmarked(content):
     text = strictly(content, "utf-8")
     if b"\0" not in content:
         if text is not None:
             return [text], False
         return [content.decode(name, "replace") for name in ("utf-8", "cp950", "gb18030", "utf-16-le", "utf-16-be")], False
-    # Text without a mark. Wrong byte order gives text as well, of other characters, so all that fit are searched.
-    texts = [text for text in (strictly(content, name) for name in UTF16_UTF32) if text and not CONTROL.search(text)]
-    if texts:
-        return texts if text is None else [text, *texts], False
-    # Inside programs and pictures, Windows stores text as UTF-16 at either offset.
-    pieces = [content[at:].decode(name, "replace") for name in ("utf-16-le", "utf-16-be") for at in (0, 1)]
-    return [content.decode("utf-8", "replace"), *pieces], text is None
+    # Text without a mark, or inside programs and pictures, where Windows stores UTF-16 at either offset.
+    # Wrong byte order gives text as well, of other characters, so all are searched.
+    texts = [content.decode("utf-8", "replace")]
+    texts += [content[at:].decode(name, "replace") for name in ("utf-16-le", "utf-16-be") for at in (0, 1)]
+    binary = text is None
+    for name in UTF16_UTF32:
+        strict = strictly(content, name)
+        if not strict:
+            continue
+        if name.startswith("utf-32"):
+            texts.append(strict)
+        controls = len(CONTROL.findall(strict))
+        # UTF-16 with a few colour codes or the like is still text. Zeros count: real text has none.
+        if not controls or name.startswith("utf-16") and controls * 10 <= len(strict):
+            binary = False
+    return texts, binary
 
 
-def pre_push(check, remote, lines):
+def pre_push(check, address, lines):
     """Git's own list on standard input: local name, local id, remote name, remote id."""
     git, looked = check.git, 0
-    # Only what this remote has is public there. Another one may be private.
-    known = git.text("for-each-ref", "--format=%(objectname)", f"refs/remotes/{remote}/").split()
+    # Only what the place that is pushed to has right now is public there. What was fetched once may be stale,
+    # or from another place. When it cannot be asked, only the ids that Git names count.
+    listed = git.run("ls-remote", "--", address, check=False) or b""
+    known = [line.split()[0].decode() for line in listed.splitlines()]
     for _, new, name, old in map(str.split, lines):
         if new == NO_COMMIT:
             continue
@@ -405,7 +462,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repository", default=".")
     ways = parser.add_subparsers(dest="way", required=True)
-    ways.add_parser("pre-push", help="as a Git hook").add_argument("remote", help="its name, or its address if it has none")
+    ways.add_parser("pre-push", help="as a Git hook").add_argument("address", help="of the remote that is pushed to")
     ways.add_parser("github", help="inside GitHub Actions")
     ways.add_parser("tree", help="every file of one commit").add_argument("commit", nargs="?", default="HEAD")
     ways.add_parser("history", help="every branch and tag, without the reviewed marks")
@@ -415,7 +472,7 @@ def main():
     git.folder = git.text("rev-parse", "--show-toplevel")
     check = Check(git)
     if asked.way == "pre-push":
-        looked = f"{pre_push(check, asked.remote, sys.stdin.read().splitlines())} new commits"
+        looked = f"{pre_push(check, asked.address, sys.stdin.read().splitlines())} new commits"
     elif asked.way == "github":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf-8"))
         looked = f"{github(check, os.environ['GITHUB_EVENT_NAME'], event)} new commits"

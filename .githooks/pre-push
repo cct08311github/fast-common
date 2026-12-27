@@ -2,6 +2,6 @@
 # Stops private things before they reach GitHub, see public-check/README.md.
 # Git calls this with the name and the address of the remote; GitHub Actions calls it with "github".
 set -eu
-[ $# = 1 ] || set -- pre-push "$1"
+[ $# = 1 ] || set -- pre-push "$2"
 python=$(command -v python3 || command -v python) || { echo "public-check: needs Python 3" >&2; exit 1; }
 exec "$python" "$(git rev-parse --show-toplevel)/public-check/check.py" "$@"

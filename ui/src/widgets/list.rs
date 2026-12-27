@@ -665,7 +665,13 @@ const HEAD: usize = 512;
 /// its marks, or an emoji of several.
 fn splits(text: &str, at: usize) -> bool {
     let joined = text[..at].ends_with('\u{200D}');
+    // Flags are pairs of letters, counted from where the letters begin. No more than 64 are counted back,
+    // and past that nothing is cut, because where a pair begins is not known there.
+    let letter = |c: char| matches!(c, '\u{1F1E6}'..='\u{1F1FF}');
+    let letters = || text[..at].chars().rev().take(64).take_while(|&c| letter(c)).count();
+    let in_a_flag = text[at..].starts_with(letter) && (letters() % 2 == 1 || letters() == 64);
     joined
+        || in_a_flag
         || at > 0
             && text[at..].starts_with(|c| {
                 matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{20D0}'..='\u{20FF}'
