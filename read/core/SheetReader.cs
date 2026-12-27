@@ -9,7 +9,7 @@ namespace Fast.Read;
 internal sealed class SheetReader(Package package, Limits limits, Answer answer)
 {
     private const string S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
-    private const int Columns = 16_384, Rows = 1_048_576;
+    private const int Columns = AnswerLimits.Columns, Rows = 1_048_576;
 
     private readonly List<string> _formats = [];
     private readonly List<int> _styles = [];
@@ -28,15 +28,34 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         answer.Document(DocumentKind.Workbook, marks: _from1904 ? DocumentMarks.From1904 : 0);
         foreach (var (_, part) in links.Inside(package, "styles").Take(1)) ReadStyles(part);
         foreach (var (_, part) in links.Inside(package, "sharedStrings").Take(1)) ReadShared(part);
+        // Without styles every cell has the general format.
+        if (_formats.Count == 0) _formats.Add(NumberFormats.BuiltIn(0));
         answer.Formats(_formats);
         foreach (var name in names) answer.Note(NoteKind.Name, name);
+        var parts = links.Inside(package, "worksheet").ToDictionary(l => l.Id, l => l.Part);
         foreach (var (name, id, marks) in sheets)
         {
             answer.Section(SectionKind.Sheet, name, marks);
             // A sheet with a chart or an old macro has no cells. The part is listed as not read.
-            if (links.Inside(package, "worksheet").FirstOrDefault(l => l.Id == id).Part is not { } part) continue;
+            if (!parts.TryGetValue(id, out var part)) continue;
             ReadSheet(part);
             foreach (var (_, comments) in Links.Of(package, part, limits).Inside(package, "comments")) ReadComments(comments, name);
+        }
+    }
+
+    /// <summary>Where the workbook gets data from. The texts are given as they stand there.</summary>
+    public void ReadConnections(string main)
+    {
+        foreach (var (_, part) in Links.Of(package, main, limits).Inside(package, "connections").Take(1))
+        {
+            var name = "";
+            Xml.Read(package, part, limits, reader =>
+            {
+                if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
+                if (reader.LocalName == "connection") name = reader.GetAttribute("name") ?? "";
+                foreach (var attribute in (ReadOnlySpan<string>)["connection", "command", "serverCommand", "url", "sourceFile", "odcFile"])
+                    if (reader.GetAttribute(attribute) is { Length: > 0 } value) answer.Note(NoteKind.Outside, $"{name}, {attribute}: {value}");
+            });
         }
     }
 
@@ -44,7 +63,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var sheets = new List<(string, string, SectionMarks)>();
         var names = new List<string>();
-        string? defined = null;
+        StringBuilder? defined = null;
         var root = true;
         Xml.Read(package, part, limits, reader =>
         {
@@ -58,12 +77,12 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
                 else if (reader.LocalName == "sheet")
                     sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => SectionMarks.Hidden, "veryHidden" => SectionMarks.VeryHidden, _ => SectionMarks.None }));
-                else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = (reader.GetAttribute("name") ?? "") + " = ";
+                else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = new StringBuilder(reader.GetAttribute("name")).Append(" = ");
             }
-            else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined += reader.Value;
+            else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined.Append(reader.Value);
             else if (reader.NodeType == XmlNodeType.EndElement && reader.Is("definedName", S) && defined is not null)
             {
-                names.Add(defined);
+                names.Add(defined.ToString());
                 defined = null;
             }
         });
@@ -105,13 +124,14 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         Xml.Read(package, part, limits, reader =>
         {
             if (full || !text.Take(reader, "si")) return;
-            var value = text.Take();
-            if (_shared.WrittenCount + (long)Encoding.UTF8.GetByteCount(value) > limits.SharedTexts)
+            var value = answer.Cut(text.Take());
+            if (_shared.WrittenCount + (long)value.Length > limits.SharedTexts)
             {
                 (full, Reached) = (true, Reached | Reached.SharedTexts);
                 return;
             }
-            _texts.Add((_shared.WrittenCount, (int)Encoding.UTF8.GetBytes(value, _shared)));
+            _texts.Add((_shared.WrittenCount, value.Length));
+            _shared.Write(value);
         });
     }
 
@@ -130,7 +150,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     private void ReadSheet(string part)
     {
         var row = new List<RowCell>();
-        var hidden = new List<(int First, int Last)>();
+        var (hidden, ranges) = (new bool[Columns + 1], 0);
         var shared = new Dictionary<string, string>();
         var (number, rowHidden, column, style) = (0, false, 0, 0);
         var (kind, value, formula, inner) = ("", new StringBuilder(), new StringBuilder(), new TextOfItem());
@@ -142,14 +162,14 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         {
             inCell = false;
             var text = formula.ToString();
-            var marks = hidden.Exists(h => column >= h.First && column <= h.Last) ? CellMarks.HiddenColumn : 0;
+            var marks = hidden[column] ? CellMarks.HiddenColumn : 0;
             if (sharedId is not null)
             {
                 if (text.Length > 0) shared.TryAdd(sharedId, text);
-                else if (shared.TryGetValue(sharedId, out var first)) (text, marks) = (first, marks | CellMarks.SharedFormula);
+                else if (shared.TryGetValue(sharedId, out var original)) (text, marks) = (original, marks | CellMarks.SharedFormula);
             }
             if (!hasValue && text.Length == 0) return;
-            if (++_cells > limits.Cells) throw new ReachedException(Reached.Cells);
+            if (++_cells > limits.Answer.Cells) throw new ReachedException(Reached.Cells);
             row.Add(MakeCell(column, kind, value.ToString(), text, marks, style));
         }
 
@@ -166,7 +186,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             switch (reader.LocalName)
             {
                 case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):
-                    if (hidden.Count < Columns) hidden.Add((Xml.Number(reader.GetAttribute("min")), Xml.Number(reader.GetAttribute("max"))));
+                    var (first, last) = (Math.Max(Xml.Number(reader.GetAttribute("min")), 1), Math.Min(Xml.Number(reader.GetAttribute("max")), Columns));
+                    if (first <= last && ranges++ < Columns) hidden.AsSpan(first, last - first + 1).Fill(true);
                     break;
                 case "row":
                     if (start)
@@ -214,7 +235,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var format = style >= 0 && style < _styles.Count ? _styles[style] : 0;
         RowCell Of(CellKind what, ReadOnlyMemory<byte> bytes, string shown = "") => new(column, what, marks, format, bytes, formula, shown);
-        ReadOnlyMemory<byte> own = Encoding.UTF8.GetBytes(value);
+        ReadOnlyMemory<byte> own = answer.Cut(value);
         switch (kind)
         {
             case "s":

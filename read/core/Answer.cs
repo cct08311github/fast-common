@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Fast.Read;
 
-/// <summary>A cell before it is written. Shared texts are already UTF-8.</summary>
+/// <summary>A cell before it is written. The value has been through <see cref="Answer.Cut"/>.</summary>
 internal readonly record struct RowCell(int Column, CellKind Kind, CellMarks Marks, int Format, ReadOnlyMemory<byte> Value, string Formula, string Shown);
 
 /// <summary>Writes the blocks of section 2 and keeps to the limits of section 5.</summary>
@@ -37,6 +37,7 @@ internal sealed class Answer(Stream output, Limits limits)
 
     public void TableRow(List<List<Run>> cells, bool first) => Block(5, () =>
     {
+        if (cells.Count > AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
         Byte(first ? (byte)1 : (byte)0);
         Number((uint)cells.Count);
         cells.ForEach(Runs);
@@ -90,10 +91,10 @@ internal sealed class Answer(Stream output, Limits limits)
     /// <summary>The last blocks are written even when a limit has been reached.</summary>
     private void Block(byte type, Action content, bool isLast = false)
     {
-        if (!isLast && ++_blocks > limits.Blocks) throw new ReachedException(Reached.Blocks);
+        if (!isLast && ++_blocks > limits.Answer.Blocks) throw new ReachedException(Reached.Blocks);
         _block.ResetWrittenCount();
         content();
-        if (!isLast && (_block.WrittenCount > Longest || _written + _block.WrittenCount > limits.Answer)) throw new ReachedException(Reached.Answer);
+        if (!isLast && (_block.WrittenCount > Longest || _written + _block.WrittenCount > limits.Answer.Bytes)) throw new ReachedException(Reached.Answer);
         Span<byte> head = stackalloc byte[5];
         head[0] = type;
         BinaryPrimitives.WriteInt32LittleEndian(head[1..], _block.WrittenCount);
@@ -128,7 +129,8 @@ internal sealed class Answer(Stream output, Limits limits)
         }
     }
 
-    private void Text(string text)
+    /// <summary>As UTF-8, cut when it is too long.</summary>
+    public byte[] Cut(string text)
     {
         if (text.Length > Limits.TextLength)
         {
@@ -136,8 +138,10 @@ internal sealed class Answer(Stream output, Limits limits)
             text = text[..(char.IsHighSurrogate(text[Limits.TextLength - 1]) ? Limits.TextLength - 1 : Limits.TextLength)];
             Reached |= Reached.Text;
         }
-        Text(Encoding.UTF8.GetBytes(text));
+        return Encoding.UTF8.GetBytes(text);
     }
+
+    private void Text(string text) => Text(Cut(text));
 
     private void Text(ReadOnlySpan<byte> text)
     {

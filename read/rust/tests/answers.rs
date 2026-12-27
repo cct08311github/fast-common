@@ -98,7 +98,7 @@ fn streamed(answer: &[u8], code: Option<u32>) -> Result<Vec<String>, Wrong> {
         }
     }
     let mut asked = 0;
-    let mut reader = read(Pieces(answer), || {
+    let mut reader = read(Pieces(answer), Purpose::Show, || {
         asked += 1;
         code
     });
@@ -122,15 +122,15 @@ fn streamed(answer: &[u8], code: Option<u32>) -> Result<Vec<String>, Wrong> {
 fn good_answers() {
     for case in cases().good {
         let answer = bytes(&case.answer);
-        let lines: Vec<_> = blocks(&answer, Some(0)).map(|b| line(&b.unwrap())).collect();
+        let lines: Vec<_> = blocks(&answer, Purpose::Show, Some(0)).map(|b| line(&b.unwrap())).collect();
         assert_eq!(lines, case.lines);
         assert_eq!(streamed(&answer, Some(0)).as_ref(), Ok(&case.lines));
         for code in [None, Some(1)] {
-            assert_eq!(blocks(&answer, code).collect::<Vec<_>>(), [Err(Wrong)]);
+            assert_eq!(blocks(&answer, Purpose::Show, code).collect::<Vec<_>>(), [Err(Wrong)]);
             assert_eq!(streamed(&answer, code), Err(Wrong));
         }
         for length in 0..answer.len() {
-            assert_eq!(blocks(&answer[..length], Some(0)).last(), Some(Err(Wrong)));
+            assert_eq!(blocks(&answer[..length], Purpose::Show, Some(0)).last(), Some(Err(Wrong)));
             assert_eq!(streamed(&answer[..length], Some(0)), Err(Wrong));
         }
     }
@@ -140,7 +140,7 @@ fn good_answers() {
 fn bad_answers() {
     for case in cases().bad {
         let answer = bytes(&case.answer);
-        assert_eq!(blocks(&answer, Some(0)).last(), Some(Err(Wrong)), "{}", case.why);
+        assert_eq!(blocks(&answer, Purpose::Show, Some(0)).last(), Some(Err(Wrong)), "{}", case.why);
         assert_eq!(streamed(&answer, Some(0)), Err(Wrong), "{}", case.why);
     }
 }
@@ -148,4 +148,65 @@ fn bad_answers() {
 #[test]
 fn a_question() {
     assert_eq!(question(b"ab", Purpose::OnlyCells, Encoding::Big5).unwrap(), b"\x01\x02\x04\x00\x02\x00\x00\x00ab");
+}
+
+/// An answer of blocks: the kind of each and what is in it.
+fn answer(blocks: impl IntoIterator<Item = (u8, Vec<u8>)>) -> Vec<u8> {
+    let mut answer = vec![1, 1, 0, 0, 0, 1];
+    for (kind, content) in blocks {
+        answer.push(kind);
+        answer.extend((content.len() as u32).to_le_bytes());
+        answer.extend(content);
+    }
+    answer
+}
+
+fn is_right(answer: &[u8], purpose: Purpose) -> bool {
+    let whole = blocks(answer, purpose, Some(0)).all(|b| b.is_ok());
+    let mut reader = read(answer, purpose, || Some(0));
+    let streamed = loop {
+        match reader.next() {
+            Ok(Some(_)) => {}
+            Ok(None) => break true,
+            Err(Wrong) => break false,
+        }
+    };
+    assert_eq!(whole, streamed);
+    whole
+}
+
+/// The reader stops at the limits, but it may have been taken over.
+#[test]
+fn more_than_the_limits() {
+    const END: [u8; 5] = [0, 4, 0, 0, 0];
+    let text = || (2, vec![1, 1, 0]);
+    let blocks = |count| {
+        answer([text()].into_iter().chain((1..count).map(|_| (9, vec![1, 0, 0, 0, 0]))).chain([(10, END.into())]))
+    };
+    assert!(is_right(&blocks(3_000_000), Purpose::Show));
+    assert!(!is_right(&blocks(3_000_002), Purpose::Show));
+    assert!(is_right(&blocks(3_000_002), Purpose::OnlyCells));
+
+    let note = |length: usize| (9, [vec![1], (length as u32).to_le_bytes().into(), vec![b'a'; length]].concat());
+    let long =
+        |count| answer([text()].into_iter().chain((0..count).map(|_| note(10_000_000))).chain([(10, END.into())]));
+    assert!(is_right(&long(9), Purpose::Show));
+    assert!(!is_right(&long(10), Purpose::Show));
+    assert!(is_right(&long(10), Purpose::OnlyCells));
+
+    let table = |cells: u32| (5, [vec![0], cells.to_le_bytes().into(), vec![0; 4 * cells as usize]].concat());
+    assert!(is_right(&answer([text(), table(16_384), (10, END.into())]), Purpose::Show));
+    assert!(!is_right(&answer([text(), table(16_385), (10, END.into())]), Purpose::Show));
+
+    let row = |number: u32| {
+        let cells = (1..=16_384u32).flat_map(|c| [c.to_le_bytes().as_slice(), &[0; 18]].concat());
+        (6, [number.to_le_bytes().as_slice(), &[0, 0, 64, 0, 0]].concat().into_iter().chain(cells).collect())
+    };
+    let sheet = |rows| {
+        let start = [text(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0])];
+        answer(start.into_iter().chain((1..=rows).map(row)).chain([(10, END.into())]))
+    };
+    assert!(is_right(&sheet(122), Purpose::Show));
+    assert!(!is_right(&sheet(123), Purpose::Show));
+    assert!(is_right(&sheet(123), Purpose::OnlyCells));
 }

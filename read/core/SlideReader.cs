@@ -34,18 +34,22 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     private void ReadComments(string part, string name)
     {
         answer.Section(SectionKind.Comments, name);
-        var inText = false;
+        var (inText, runs) = (false, new Runs());
         Xml.Read(package, part, limits, reader =>
         {
-            if (reader.Is("text", P)) inText = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
-            else if (inText && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA) answer.Paragraph([new(RunMarks.None, reader.Value)]);
+            // Comments are a plain text, or since 2021 paragraphs as on a slide.
+            var start = reader.NodeType == XmlNodeType.Element;
+            if (reader.Is("text", P) || reader.Is("t", A)) inText = start && !reader.IsEmptyElement;
+            else if (start && reader.Is("br", A)) runs.Add("\n");
+            else if (inText && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace) runs.Add(reader.Value);
+            if (!start && (reader.Is("text", P) || reader.Is("p", A)) && !runs.IsEmpty) answer.Paragraph(runs.Take());
         });
     }
 
     private void ReadPart(SectionKind kind, string part, string name)
     {
         var links = Links.Of(package, part, limits);
-        var known = new Alternatives();
+        var known = new Alternatives("http://schemas.microsoft.com/office/drawing/2010/main");
         var runs = new Runs();
         List<List<Run>>? cells = null;
         List<Run>? cell = null;
@@ -72,7 +76,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 else if (start && reader.LocalName == "ph") title = reader.GetAttribute("type") is "title" or "ctrTitle";
                 return;
             }
-            if (reader.NamespaceURI != A) return;
+            // Of an equation only the characters are read, not how they stand.
+            if (reader.NamespaceURI != A && !reader.Is("t", Xml.Math)) return;
             var ends = !start || reader.IsEmptyElement;
             switch (reader.LocalName)
             {

@@ -20,9 +20,9 @@ Eight bytes, then the document up to the end of the input. Numbers are little-en
 
 ## 2. The answer
 
-Blocks: one byte for the type, four for the length of what follows, and that many bytes. Inside, a **text** is four bytes for its length in bytes and then UTF-8; a **list** is four bytes for the number and then the entries. A block is at most 32 MiB.
+Blocks: one byte for the type, four for the length of what follows, and that many bytes. Inside, a **text** is four bytes for its length in bytes and then UTF-8; a **list** is four bytes for the number and then the entries. A block is at most 32 MiB, and a row has at most 16,384 cells.
 
-The caller ends the view and says nothing about equality when a type is unknown, a length does not fit, a text is not valid UTF-8, something follows the last block, the last block is not **end**, or the exit code is not 0. Control and direction characters are replaced for showing only.
+The caller ends the view and says nothing about equality when a type is unknown, a length does not fit, the answer has more than section 5 allows, a text is not valid UTF-8, something follows the last block, the last block is not **end**, or the exit code is not 0. Control and direction characters are replaced for showing only.
 
 | Type | Name | Content |
 |---|---|---|
@@ -32,11 +32,11 @@ The caller ends the view and says nothing about equality when a type is unknown,
 | 4 | paragraph | `u8` level: 0 = body text, 1 to 9 = heading; `u8` depth in a list, 0 = none; `u8` how the line ends in a plain text: 0 = not a plain text, or no end, 1 = LF, 2 = CR LF, 3 = CR; list of runs |
 | 5 | row of a table | `u8` marks: 1 = first row of a table; list of cells, each a list of runs. Paragraphs in a cell are parted by a line feed |
 | 6 | row of a sheet | `u32` number from 1; `u8` marks: 1 = hidden; list of cells |
-| 7 | formats | list of texts: the number formats that cells refer to. Comes before the first sheet |
+| 7 | formats | list of texts: the number formats that cells refer to, at least one in a workbook. Comes before the first sheet |
 | 8 | part | `u8` 1 = read, 0 = not read; `u64` size; 32 bytes SHA-256 of the unpacked content; text: name |
 | 9 | note | `u8` kind, see below; text |
 | 10 | end | `u8` 1 = complete; `u32` limits that were reached, see section 5 |
-| 11 | refused | `u8` reason: 1 damaged, 2 perhaps with a password or an old format, 3 not a kind that is read, 4 too large. Followed only by **end** with 0 |
+| 11 | refused | `u8` reason: 1 damaged, 2 perhaps with a password or an old format, 3 not a kind that is read, 4 too large. May come after content, which is then not to be used. Followed only by **end** with 0 |
 
 A **run** is a `u16` with marks and a text. Marks: 1 inserted, 2 deleted, 4 hidden, 8 field code, 16 target of the link before it, 32 bytes that are no text in this encoding, written as hexadecimal digits, 64 reference to a note or comment.
 
@@ -50,7 +50,7 @@ A block is complete as soon as it has arrived, and the parsers here can hand on 
 
 ## 3. What is read
 
-Read and marked: body text, tables, headers, footers, foot- and endnotes, comments, text boxes, inserted and deleted text of tracked changes, codes and results of fields, hidden text, hidden and very hidden sheets, rows and columns, formulas **and** stored values, targets of links, connections to the outside, the order of slides and their notes.
+Read and marked: body text, tables, headers, footers, foot- and endnotes, comments, text boxes, inserted and deleted text of tracked changes, codes and results of fields, the characters of equations (not how they stand), hidden text, also when a style hides it, hidden and very hidden sheets, rows and columns, formulas **and** stored values, targets of links, connections of a workbook to databases, files and pages, the order of slides and their notes.
 
 Named with size and SHA-256, but not read: macros, embedded objects, stores of pivot tables, custom XML, properties such as the author, pictures, charts, SmartArt, masters.
 
@@ -58,7 +58,7 @@ Not recognised: white or tiny text. The caller does not suggest that all hidden 
 
 ## 4. How it is read
 
-**ZIP.** Refused as damaged: encrypted entries; methods other than stored and deflate; a name, size or method that differs between the entry and the directory; more than one possible end record; entries that overlap; equal names, ignoring case; a real size or CRC-32 other than claimed. Unpacking goes on to the natural end of the data, whatever the entry claims.
+**ZIP.** Refused as damaged: encrypted entries; methods other than stored and deflate; a name, size or method that differs between the entry and the directory; more than one possible end record; entries that overlap; equal names, ignoring case; a real size or CRC-32 other than claimed. The kind of an Office document is taken from the folder of its main part (`word`, `xl`, `ppt`), as every common program writes it; others are refused as unknown. Unpacking goes on to the natural end of the data, whatever the entry claims.
 
 **XML.** No document type definitions, no resolver, a limit on characters and depth. Names in the file are only looked up in the list of entries. The strict form of OOXML and unknown main parts are refused, never shown as empty. In `mc:AlternateContent` the first choice that is known is read, otherwise the fallback, never both.
 
@@ -76,6 +76,8 @@ Not recognised: white or tiny text. The caller does not suggest that all hidden 
 | 2 | answer | 100 MB | 2 GB |
 | 4 | blocks | 3 million | 20 million |
 | 8 | one text | 1 million characters, the rest is left out | the same |
-| 16 | cells | 2 million | 100 million |
+| 16 | cells | 2 million, 16,384 in a row | 100 million, 16,384 in a row |
+
+The parsers know what was asked and take no more than this, plus the two last blocks: the reader is not trusted to stop.
 
 A limit that was reached makes the answer incomplete; what came before it may be shown as such.

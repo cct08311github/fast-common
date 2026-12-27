@@ -34,7 +34,7 @@ public sealed class AnswerTests
         static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
         static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
         static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
-        byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1);
+        byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1), formats = Block(7, 1, 0, 0, 0, 0, 0, 0, 0);
         (string Why, byte[][] Blocks)[] wrong =
         [
             ("nothing before the document", [text, end]), ("another version", [Block(1, 2), text, end]), ("ready twice", [ready, ready, text, end]),
@@ -48,8 +48,8 @@ public sealed class AnswerTests
             ("a surrogate in UTF-8", [ready, text, Block(9, 1, 3, 0, 0, 0, 0xED, 0xA0, 0x80), end]), ("a huge list", [ready, text, Block(7, 255, 255, 255, 255), end]),
             ("a huge text", [ready, text, Block(9, 1, 255, 255, 255, 255), end]), ("a huge block", [ready, text, [9, 255, 255, 255, 255], end]),
             ("a negative size", [ready, text, Block(8, [0, 0, 0, 0, 0, 0, 0, 0, 128, .. new byte[36]]), end]),
-            ("columns out of order", [ready, text, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, Row([1, 0, 0, 0, .. Cell(0)]), end]),
-            ("a format that is not there", [ready, text, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
+            ("a cell without formats", [ready, text, Row([1, 0, 0, 0, .. Cell(1)]), end]), ("columns out of order", [ready, text, formats, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(0)]), end]),
+            ("a format that is not there", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
             ("row 0", [ready, text, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
         ];
         return new(good, [.. wrong.Select(w => new Bad(w.Why, Convert.ToHexStringLower(w.Blocks.SelectMany(b => b).ToArray())))]);
@@ -79,7 +79,7 @@ public sealed class AnswerTests
 
         static bool Refused(byte[] answer, uint? code)
         {
-            try { _ = DocumentAnswer.Read(answer, code).Count(); }
+            try { _ = DocumentAnswer.Read(answer, Purpose.Show, code).Count(); }
             catch (WrongAnswerException) { return true; }
             return false;
         }
@@ -87,4 +87,69 @@ public sealed class AnswerTests
 
     [Fact]
     public void A_question() => Assert.Equal([1, 2, 4, 0, 2, 0, 0, 0, (byte)'a', (byte)'b'], DocumentAnswer.Question("ab"u8, Purpose.OnlyCells, TextEncoding.Big5));
+
+    /// <summary>The reader stops at the limits, but it may have been taken over. All limits: `more_than_the_limits` in Rust.</summary>
+    [Fact]
+    public void More_than_the_limits()
+    {
+        Assert.True(IsRight(Notes(3_000_000), Purpose.Show));
+        Assert.False(IsRight(Notes(3_000_002), Purpose.Show));
+        Assert.True(IsRight(Notes(3_000_002), Purpose.OnlyCells));
+        Assert.True(IsRight(Notes(9, 10_000_000), Purpose.Show));
+        Assert.False(IsRight(Notes(10, 10_000_000), Purpose.Show));
+        Assert.True(IsRight(Notes(10, 10_000_000), Purpose.OnlyCells));
+        Assert.True(IsRight(Table(16_384), Purpose.Show));
+        Assert.False(IsRight(Table(16_385), Purpose.Show));
+        Assert.True(IsRight(Sheet(122), Purpose.Show));
+        Assert.False(IsRight(Sheet(123), Purpose.Show));
+        Assert.True(IsRight(Sheet(123), Purpose.OnlyCells));
+
+        static bool IsRight(MemoryStream answer, Purpose purpose)
+        {
+            Add(answer, 10, [0, 4, 0, 0, 0]);
+            answer.Position = 0;
+            try { return DocumentAnswer.Read(answer, purpose, () => 0).Last() is EndBlock; }
+            catch (WrongAnswerException) { return false; }
+        }
+
+        static MemoryStream Start()
+        {
+            var answer = new MemoryStream();
+            Add(answer, 1, [1]);
+            Add(answer, 2, [1, 1, 0]);
+            return answer;
+        }
+
+        static void Add(MemoryStream answer, byte type, byte[] content)
+        {
+            answer.WriteByte(type);
+            answer.Write(BitConverter.GetBytes(content.Length));
+            answer.Write(content);
+        }
+
+        // The document is the first block, and for the long ones it does not matter.
+        static MemoryStream Notes(int blocks, int length = 0)
+        {
+            var answer = Start();
+            byte[] note = [1, .. BitConverter.GetBytes(length), .. new byte[length]];
+            for (var i = length == 0 ? 1 : 0; i < blocks; i++) Add(answer, 9, note);
+            return answer;
+        }
+
+        static MemoryStream Table(int cells)
+        {
+            var answer = Start();
+            Add(answer, 5, [0, .. BitConverter.GetBytes(cells), .. new byte[4 * cells]]);
+            return answer;
+        }
+
+        static MemoryStream Sheet(int rows)
+        {
+            var answer = Start();
+            Add(answer, 7, [1, 0, 0, 0, 0, 0, 0, 0]);
+            byte[] cells = [.. Enumerable.Range(1, 16_384).SelectMany(c => (byte[])[.. BitConverter.GetBytes(c), .. new byte[18]])];
+            for (var row = 1; row <= rows; row++) Add(answer, 6, [.. BitConverter.GetBytes(row), 0, .. BitConverter.GetBytes(16_384), .. cells]);
+            return answer;
+        }
+    }
 }

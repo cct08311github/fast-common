@@ -13,27 +13,17 @@ internal static class PlainText
         var (encoding, marks, skip) = Choose(file, asked);
         answer.Document(DocumentKind.Text, encoding, marks);
         answer.Section(SectionKind.Body, "");
-        var decoder = Make(encoding);
+        var decoding = new Decoding(encoding);
         var rest = file[skip..];
         while (!rest.IsEmpty)
         {
             var (length, ending) = Line(rest, encoding);
             var width = encoding is TextEncoding.Utf16 or TextEncoding.Utf16BigEndian ? 2 : 1;
             var end = ending == 0 ? LineEnd.None : ending == 2 * width ? LineEnd.CrLf : IsFeed(rest[length..], encoding) ? LineEnd.Lf : LineEnd.Cr;
-            answer.Paragraph(Decode(rest[..length], decoder), end: end);
+            answer.Paragraph(Decode(rest[..length], decoding), end: end);
             rest = rest[(length + ending)..];
         }
     }
-
-    private static Encoding Make(TextEncoding encoding) => encoding switch
-    {
-        TextEncoding.Utf8 => new UTF8Encoding(false, true),
-        TextEncoding.Utf16 => new UnicodeEncoding(false, false, true),
-        TextEncoding.Utf16BigEndian => new UnicodeEncoding(true, false, true),
-        TextEncoding.Big5 => Encoding.GetEncoding(950, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
-        TextEncoding.Gb18030 => Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback),
-        _ => throw new RefusedException(Refusal.Unknown),
-    };
 
     private static (TextEncoding Encoding, DocumentMarks Marks, int Skip) Choose(ReadOnlySpan<byte> file, TextEncoding asked)
     {
@@ -116,43 +106,95 @@ internal static class PlainText
 
     private static int Unit(ReadOnlySpan<byte> text, TextEncoding encoding) => encoding == TextEncoding.Utf16 ? text[0] | text[1] << 8 : text[0] << 8 | text[1];
 
-    private static List<Run> Decode(ReadOnlySpan<byte> line, Encoding encoding)
+    /// <summary>The text of one line. Bytes that do not fit are given as digits.</summary>
+    private static List<Run> Decode(ReadOnlySpan<byte> line, Decoding decoding)
     {
-        try { return line.IsEmpty ? [] : [new(RunMarks.None, encoding.GetString(line))]; }
-        catch (DecoderFallbackException) { }
-        // Only now, because it is slow: piece by piece, with what does not fit as digits.
+        if (line.IsEmpty) return [];
+        if (decoding.Text(line) is { } all) return [new(RunMarks.None, all)];
+        // Character by character: how many bytes of a wrong one are left out is different in every decoder.
         var runs = new Runs();
-        while (!line.IsEmpty)
+        var (start, bad) = (0, false);
+        for (var at = 0; at < line.Length;)
         {
-            var length = Whole(line, encoding);
-            if (length > 0) runs.Add(encoding.GetString(line[..length]));
-            line = line[length..];
-            if (line.IsEmpty) break;
+            var length = decoding.Character(line[at..]);
+            if (at > start && length == 0 != bad)
+            {
+                Add(line[start..at]);
+                start = at;
+            }
+            bad = length == 0;
             // UTF-16 goes on at the next pair of bytes, everything else at the next byte.
-            var step = encoding is UnicodeEncoding ? 2 : 1;
-            var bad = step;
-            while (bad < line.Length && Whole(line[bad..Math.Min(bad + 4, line.Length)], encoding) == 0) bad += step;
-            bad = Math.Min(bad, line.Length);
-            runs.Add(Convert.ToHexString(line[..bad]), RunMarks.Unreadable);
-            line = line[bad..];
+            at += bad ? Math.Min(decoding.Unit, line.Length - at) : length;
         }
+        Add(line[start..]);
         return runs.Take();
+
+        void Add(ReadOnlySpan<byte> piece) => runs.Add(bad ? Convert.ToHexString(piece) : decoding.Text(piece)!, bad ? RunMarks.Unreadable : RunMarks.None);
     }
 
-    /// <summary>How many bytes from the start are text.</summary>
-    private static int Whole(ReadOnlySpan<byte> bytes, Encoding encoding)
+    /// <summary>An encoding that says when bytes are no text. No exceptions: a file can have a hundred million such places.</summary>
+    private sealed class Decoding
     {
-        Span<char> place = stackalloc char[4];
-        var length = 0;
-        var decoder = encoding.GetDecoder();
-        for (var i = 0; i < bytes.Length; i++)
+        private readonly Encoding _encoding;
+        private readonly Watch _watch = new();
+
+        public Decoding(TextEncoding encoding)
         {
-            try
+            var page = encoding switch
             {
-                if (decoder.GetChars(bytes.Slice(i, 1), place, flush: false) > 0) length = i + 1;
-            }
-            catch (DecoderFallbackException) { break; }
+                TextEncoding.Utf8 => 65001,
+                TextEncoding.Utf16 => 1200,
+                TextEncoding.Utf16BigEndian => 1201,
+                TextEncoding.Big5 => 950,
+                TextEncoding.Gb18030 => 54936,
+                _ => throw new RefusedException(Refusal.Unknown),
+            };
+            _encoding = Encoding.GetEncoding(page, EncoderFallback.ExceptionFallback, _watch);
+            Unit = page is 1200 or 1201 ? 2 : 1;
         }
-        return length;
+
+        /// <summary>The bytes that belong together in any case.</summary>
+        public int Unit { get; }
+
+        /// <summary>Null when not all of it is text.</summary>
+        public string? Text(ReadOnlySpan<byte> bytes)
+        {
+            _watch.Wrong = false;
+            var text = _encoding.GetString(bytes);
+            return _watch.Wrong ? null : text;
+        }
+
+        /// <summary>The length of the first character, or 0.</summary>
+        public int Character(ReadOnlySpan<byte> bytes)
+        {
+            if (_encoding is UTF8Encoding) return Rune.DecodeFromUtf8(bytes, out _, out var used) == OperationStatus.Done ? used : 0;
+            Span<char> place = stackalloc char[4];
+            for (var length = Unit; length <= 4 && length <= bytes.Length; length += Unit)
+            {
+                _watch.Wrong = false;
+                if (_encoding.GetChars(bytes[..length], place) > 0 && !_watch.Wrong) return length;
+            }
+            return 0;
+        }
+
+        private sealed class Watch : DecoderFallback
+        {
+            public bool Wrong;
+
+            public override int MaxCharCount => 0;
+            public override DecoderFallbackBuffer CreateFallbackBuffer() => new Nothing(this);
+
+            private sealed class Nothing(Watch watch) : DecoderFallbackBuffer
+            {
+                public override int Remaining => 0;
+                public override char GetNextChar() => '\0';
+                public override bool MovePrevious() => false;
+                public override bool Fallback(byte[] bytesUnknown, int index)
+                {
+                    watch.Wrong = true;
+                    return false;
+                }
+            }
+        }
     }
 }

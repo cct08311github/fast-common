@@ -68,7 +68,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
             var end = await reader.Exchange(input, (output, code) =>
             {
                 Block? last = null;
-                foreach (var block in DocumentAnswer.Read(output, code))
+                foreach (var block in DocumentAnswer.Read(output, Purpose.OnlyCells, code))
                 {
                     if (last is null) first = clock.Elapsed;
                     if (block is SheetRowBlock row) cells += row.Cells.Count;
@@ -81,7 +81,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
         }
         // Too little time: it ends, and there is nothing that could be taken for an answer.
         using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
-            await Assert.ThrowsAsync<WrongAnswerException>(() => reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, code).Last(), TimeSpan.FromMilliseconds(100)));
+            await Assert.ThrowsAsync<WrongAnswerException>(() => reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, Purpose.OnlyCells, code).Last(), TimeSpan.FromMilliseconds(100)));
         Isolated.Forget(name);
     }
 
@@ -94,7 +94,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
         var clock = Stopwatch.StartNew();
         var outcome = await Ask("Fast.Test.Read.Much", ContainerKind.Strict, Blocks.Input(text));
         log.WriteLine($"40 MB of lines: {clock.ElapsedMilliseconds} ms, {outcome.Output.Length} bytes");
-        Assert.Equal(new EndBlock(true, Reached.None), DocumentAnswer.Read(outcome.Output, outcome.Code).Last());
+        Assert.Equal(new EndBlock(true, Reached.None), DocumentAnswer.Read(outcome.Output, Purpose.Show, outcome.Code).Last());
         Isolated.Forget("Fast.Test.Read.Much");
     }
 }

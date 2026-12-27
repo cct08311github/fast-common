@@ -10,8 +10,8 @@ public sealed class WrongAnswerException() : Exception("The answer of the reader
 public static class DocumentAnswer
 {
     public const int MostInput = 200_000_000;
-    /// <summary>The widest limit for an answer, and room for its last blocks.</summary>
-    private const long MostAnswer = 2_000_001_000;
+    /// <summary>What may come although a limit was reached: how it ended.</summary>
+    private const int LastBytes = 100, LastBlocks = 2;
     private const int HeadLength = 8, BlockHead = 5, LongestBlock = 32 << 20, HashLength = 32;
 
     /// <summary>The input for one document.</summary>
@@ -26,25 +26,30 @@ public static class DocumentAnswer
     }
 
     /// <summary>An answer that is there as a whole.</summary>
+    /// <param name="purpose">That of the question, which sets the limits.</param>
     /// <param name="exitCode">That of the reader, or null when it was ended.</param>
     /// <exception cref="WrongAnswerException">At once or while going through the blocks.</exception>
-    public static IEnumerable<Block> Read(byte[] answer, uint? exitCode) => Read(new MemoryStream(answer, false), () => exitCode);
+    public static IEnumerable<Block> Read(byte[] answer, Purpose purpose, uint? exitCode) => Read(new MemoryStream(answer, false), purpose, () => exitCode);
 
     /// <summary>
     /// The blocks after "ready", each as soon as it has arrived. Read them to the end: only then is it known that the whole
     /// answer is right. No more than one block is kept here, so an answer may be larger than the memory.
     /// </summary>
+    /// <param name="purpose">That of the question, which sets the limits.</param>
     /// <param name="exitCode">That of the reader, or null when it was ended. Asked for once, after the last block.</param>
     /// <exception cref="WrongAnswerException">While going through the blocks.</exception>
     /// <exception cref="IOException">The output cannot be read.</exception>
-    public static IEnumerable<Block> Read(Stream answer, Func<uint?> exitCode)
+    public static IEnumerable<Block> Read(Stream answer, Purpose purpose, Func<uint?> exitCode)
     {
-        var (buffer, formats, left) = (new byte[64 * 1024], 0, MostAnswer);
+        var limits = AnswerLimits.Of(purpose);
+        var (buffer, formats, left) = (new byte[64 * 1024], 0, limits.Bytes + LastBytes);
+        var (blocks, cells) = (0, 0);
         if (Next(answer, ref buffer, ref left, formats) is not null) throw new WrongAnswerException();
         Block? before = null;
         while (true)
         {
             var block = Next(answer, ref buffer, ref left, formats) ?? throw new WrongAnswerException();
+            if (++blocks > limits.Blocks + LastBlocks || (block is SheetRowBlock row && (cells += row.Cells.Count) > limits.Cells)) throw new WrongAnswerException();
             var right = block switch
             {
                 RefusedBlock => true,
@@ -92,18 +97,17 @@ public static class DocumentAnswer
             case 4: return new ParagraphBlock(c.Byte(9), c.Byte(9), (LineEnd)c.Byte(3), c.Runs());
             case 5:
                 var first = c.Byte(1) == 1;
-                var cells = new IReadOnlyList<Run>[c.Count(4)];
+                var cells = new IReadOnlyList<Run>[c.Count(4, AnswerLimits.Columns)];
                 for (var i = 0; i < cells.Length; i++) cells[i] = c.Runs();
                 return new TableRowBlock(first, cells);
             case 6:
                 var (number, hidden) = (c.Number(1_048_576, 1), c.Byte(1) == 1);
-                var row = new Cell[c.Count(22)];
+                var row = new Cell[c.Count(22, AnswerLimits.Columns)];
                 var before = 0;
                 for (var i = 0; i < row.Length; i++)
                 {
-                    row[i] = new(c.Number(16_384, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3), c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
-                    // Without any formats, every cell has the general one.
-                    if (row[i].Format >= Math.Max(formats, 1)) throw new WrongAnswerException();
+                    row[i] = new(c.Number(AnswerLimits.Columns, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3), c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
+                    if (row[i].Format >= formats) throw new WrongAnswerException();
                     before = row[i].Column;
                 }
                 return new SheetRowBlock(number, hidden, row);
@@ -143,7 +147,7 @@ public static class DocumentAnswer
         public long Long() => BinaryPrimitives.ReadInt64LittleEndian(Take(8)) is >= 0 and var value ? value : throw new WrongAnswerException();
 
         /// <summary>The number of entries that follow, each of which needs some bytes. So no more room is made than was sent.</summary>
-        public int Count(int bytesEach) => Number(_rest.Length < 4 ? 0 : (_rest.Length - 4) / bytesEach);
+        public int Count(int bytesEach, int most = int.MaxValue) => Number(_rest.Length < 4 ? 0 : Math.Min((_rest.Length - 4) / bytesEach, most));
 
         public string Text()
         {
@@ -154,7 +158,8 @@ public static class DocumentAnswer
 
         public Run[] Runs()
         {
-            var runs = new Run[Count(6)];
+            var count = Count(6);
+            var runs = count == 0 ? [] : new Run[count];
             for (var i = 0; i < runs.Length; i++)
             {
                 var marks = BinaryPrimitives.ReadUInt16LittleEndian(Take(2));

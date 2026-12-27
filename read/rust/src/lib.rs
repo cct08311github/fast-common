@@ -7,8 +7,11 @@ use std::io::Read;
 pub const MOST_INPUT: usize = 200_000_000;
 const BLOCK_HEAD: usize = 5;
 const LONGEST_BLOCK: usize = 32 << 20;
-/// The widest limit for an answer, and room for its last blocks.
-const MOST_ANSWER: u64 = 2_000_001_000;
+/// The most cells of one row, in a table as in a sheet.
+const COLUMNS: u32 = 16_384;
+/// What may come although a limit was reached: how it ended.
+const LAST_BYTES: u64 = 100;
+const LAST_BLOCKS: u32 = 2;
 
 /// What a document is read for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +20,23 @@ pub enum Purpose {
     Show = 1,
     /// Only the cells of a workbook, with wide limits.
     OnlyCells = 2,
+}
+
+/// How much an answer may still have (section 5). The reader stops there, and no more is taken from it.
+struct Left {
+    bytes: u64,
+    blocks: u32,
+    cells: u32,
+}
+
+impl Left {
+    const fn of(purpose: Purpose) -> Self {
+        let (bytes, blocks, cells) = match purpose {
+            Purpose::Show => (100_000_000, 3_000_000, 2_000_000),
+            Purpose::OnlyCells => (2_000_000_000, 20_000_000, 100_000_000),
+        };
+        Self { bytes: bytes + LAST_BYTES, blocks: blocks + LAST_BLOCKS, cells }
+    }
 }
 
 /// Defines a number of the format: only the listed values are possible.
@@ -94,7 +114,7 @@ pub struct Cell<'a> {
     pub hidden_column: bool,
     /// The formula is taken from another cell.
     pub shared_formula: bool,
-    /// An index into the last `Formats`, which is checked. Without any formats it is 0.
+    /// An index into the last `Formats`, which is checked.
     pub format: usize,
     pub value: &'a str,
     pub formula: &'a str,
@@ -144,6 +164,7 @@ pub enum Block<'a> {
         kind: NoteKind,
         text: &'a str,
     },
+    /// May come after content, when only then something turned out to be wrong. That content is then not to be used.
     Refused(Refusal),
     /// Always the last one. Only a complete answer says anything about two documents being equal.
     End {
@@ -163,9 +184,9 @@ pub fn question(document: &[u8], purpose: Purpose, encoding: Encoding) -> Option
 }
 
 /// The blocks after "ready". Go through all of them: only then is it known that the whole answer is right.
-/// `exit_code` is that of the reader, or None when it was ended.
-pub fn blocks(answer: &[u8], exit_code: Option<u32>) -> Blocks<'_> {
-    let mut blocks = Blocks { rest: answer, order: Order::new() };
+/// `purpose` is that of the question and sets the limits, `exit_code` that of the reader, or None when it was ended.
+pub fn blocks(answer: &[u8], purpose: Purpose, exit_code: Option<u32>) -> Blocks<'_> {
+    let mut blocks = Blocks { rest: answer, order: Order::new(purpose) };
     let ready = blocks.next_block();
     if exit_code != Some(0) || ready != Ok(None) {
         blocks.order.place = Place::Wrong;
@@ -187,6 +208,7 @@ enum Place {
 struct Order {
     formats: usize,
     place: Place,
+    left: Left,
 }
 
 pub struct Blocks<'a> {
@@ -218,11 +240,27 @@ impl<'a> Iterator for Blocks<'a> {
 }
 
 impl Order {
-    const fn new() -> Self {
-        Self { formats: 0, place: Place::Start }
+    const fn new(purpose: Purpose) -> Self {
+        Self { formats: 0, place: Place::Start, left: Left::of(purpose) }
+    }
+
+    /// The length of the block that begins so.
+    fn length_of(&mut self, head: [u8; BLOCK_HEAD]) -> Result<usize, Wrong> {
+        let length = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
+        self.left.bytes = self.left.bytes.checked_sub((BLOCK_HEAD + length) as u64).ok_or(Wrong)?;
+        if length <= LONGEST_BLOCK {
+            Ok(length)
+        } else {
+            Err(Wrong)
+        }
     }
 
     fn check(&mut self, block: &Block) -> Result<(), Wrong> {
+        self.left.blocks = self.left.blocks.checked_sub(1).ok_or(Wrong)?;
+        if let Block::SheetRow { cells, .. } = block {
+            // At most COLUMNS of them.
+            self.left.cells = self.left.cells.checked_sub(cells.len() as u32).ok_or(Wrong)?;
+        }
         self.place = match (block, self.place) {
             (Block::Refused(_), Place::Start | Place::Inside) => Place::Refused,
             (Block::Document { .. }, Place::Start) => Place::Inside,
@@ -244,16 +282,6 @@ impl Order {
     }
 }
 
-/// The length of the block that begins so.
-fn length_of(head: [u8; BLOCK_HEAD]) -> Result<usize, Wrong> {
-    let length = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
-    if length <= LONGEST_BLOCK {
-        Ok(length)
-    } else {
-        Err(Wrong)
-    }
-}
-
 /// None for "ready".
 fn block_of(kind: u8, content: &[u8], formats: usize) -> Result<Option<Block<'_>>, Wrong> {
     let mut content = Content(content);
@@ -270,15 +298,14 @@ fn block_of(kind: u8, content: &[u8], formats: usize) -> Result<Option<Block<'_>
 pub struct Reader<R, F> {
     output: R,
     exit_code: F,
-    left: u64,
     buffer: Vec<u8>,
     order: Order,
 }
 
-/// Reads the output of the reader while it writes. `exit_code` gives its exit code, or None when it was ended, and is asked
+/// Reads the output of the reader while it writes. `purpose` is that of the question and sets the limits. `exit_code` gives its exit code, or None when it was ended, and is asked
 /// for once, after the end of the output.
-pub fn read<R: Read, F: FnMut() -> Option<u32>>(output: R, exit_code: F) -> Reader<R, F> {
-    Reader { output, exit_code, left: MOST_ANSWER, buffer: Vec::new(), order: Order::new() }
+pub fn read<R: Read, F: FnMut() -> Option<u32>>(output: R, purpose: Purpose, exit_code: F) -> Reader<R, F> {
+    Reader { output, exit_code, buffer: Vec::new(), order: Order::new(purpose) }
 }
 
 impl<R: Read, F: FnMut() -> Option<u32>> Reader<R, F> {
@@ -302,16 +329,19 @@ impl<R: Read, F: FnMut() -> Option<u32>> Reader<R, F> {
         }
         let kind = self.fetch()?;
         let block = block_of(kind, &self.buffer, self.order.formats)?.ok_or(Wrong)?;
-        // Until here every way out leaves it wrong for good.
-        let mut order = Order { formats: self.order.formats, place };
-        order.check(&block)?;
+        // Until here every way out leaves it wrong for good, and so does an error of the check.
+        self.order.place = place;
+        if let Err(wrong) = self.order.check(&block) {
+            self.order.place = Place::Wrong;
+            return Err(wrong);
+        }
         if matches!(block, Block::End { .. }) {
             let more = self.output.by_ref().take(1).read_to_end(&mut Vec::new());
             if !matches!(more, Ok(0)) || (self.exit_code)() != Some(0) {
+                self.order.place = Place::Wrong;
                 return Err(Wrong);
             }
         }
-        self.order = order;
         Ok(Some(block))
     }
 
@@ -319,8 +349,7 @@ impl<R: Read, F: FnMut() -> Option<u32>> Reader<R, F> {
     fn fetch(&mut self) -> Result<u8, Wrong> {
         let mut head = [0; BLOCK_HEAD];
         self.output.read_exact(&mut head).map_err(|_| Wrong)?;
-        let length = length_of(head)?;
-        self.left = self.left.checked_sub((BLOCK_HEAD + length) as u64).ok_or(Wrong)?;
+        let length = self.order.length_of(head)?;
         self.buffer.clear();
         // Room is made for what arrives, not for what is claimed.
         let read = self.output.by_ref().take(length as u64).read_to_end(&mut self.buffer);
@@ -335,7 +364,7 @@ impl<R: Read, F: FnMut() -> Option<u32>> Reader<R, F> {
 impl<'a> Blocks<'a> {
     fn next_block(&mut self) -> Result<Option<Block<'a>>, Wrong> {
         let (head, content) = self.rest.split_first_chunk::<BLOCK_HEAD>().ok_or(Wrong)?;
-        let (content, rest) = content.split_at_checked(length_of(*head)?).ok_or(Wrong)?;
+        let (content, rest) = content.split_at_checked(self.order.length_of(*head)?).ok_or(Wrong)?;
         let block = block_of(head[0], content, self.order.formats)?;
         self.rest = rest;
         Ok(block)
@@ -370,18 +399,18 @@ impl<'a> Content<'a> {
                 end: LineEnd::from(self.byte(3)?)?,
                 runs: self.runs()?,
             },
-            5 => Block::TableRow { first: self.byte(1)? == 1, cells: self.list(4, Self::runs)? },
+            5 => Block::TableRow { first: self.byte(1)? == 1, cells: self.list(4, COLUMNS, Self::runs)? },
             6 => {
                 let (number, hidden) = (self.number(1, 1_048_576)?, self.byte(1)? == 1);
                 let mut before = 0;
-                let cells = self.list(22, |content| {
+                let cells = self.list(22, COLUMNS, |content| {
                     let cell = content.cell(before, formats)?;
                     before = cell.column;
                     Ok(cell)
                 })?;
                 Block::SheetRow { number, hidden, cells }
             }
-            7 => Block::Formats(self.list(4, Self::text)?),
+            7 => Block::Formats(self.list(4, u32::MAX, Self::text)?),
             8 => {
                 Block::Part { read: self.byte(1)? == 1, size: self.size()?, sha256: self.take(32)?, name: self.text()? }
             }
@@ -393,9 +422,9 @@ impl<'a> Content<'a> {
     }
 
     fn cell(&mut self, before: u32, formats: usize) -> Result<Cell<'a>, Wrong> {
-        let (column, kind) = (self.number(before + 1, 16_384)?, CellKind::from(self.byte(5)?)?);
+        let (column, kind) = (self.number(before + 1, COLUMNS)?, CellKind::from(self.byte(5)?)?);
         let (marks, format) = (self.byte(3)?, self.number(0, u32::MAX)? as usize);
-        if format >= formats.max(1) {
+        if format >= formats {
             return Err(Wrong);
         }
         Ok(Cell {
@@ -453,7 +482,7 @@ impl<'a> Content<'a> {
     }
 
     fn runs(&mut self) -> Result<Vec<Run<'a>>, Wrong> {
-        self.list(6, |content| {
+        self.list(6, u32::MAX, |content| {
             let marks = u16::from_le_bytes(content.array()?);
             if marks > 127 {
                 return Err(Wrong);
@@ -463,8 +492,13 @@ impl<'a> Content<'a> {
     }
 
     /// Each entry needs some bytes, so no more room is made than was sent.
-    fn list<T>(&mut self, least: usize, mut one: impl FnMut(&mut Self) -> Result<T, Wrong>) -> Result<Vec<T>, Wrong> {
-        let count = self.number(0, u32::MAX)? as usize;
+    fn list<T>(
+        &mut self,
+        least: usize,
+        most: u32,
+        mut one: impl FnMut(&mut Self) -> Result<T, Wrong>,
+    ) -> Result<Vec<T>, Wrong> {
+        let count = self.number(0, most)? as usize;
         if count > self.0.len() / least {
             return Err(Wrong);
         }

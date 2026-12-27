@@ -67,6 +67,7 @@ internal static class Document
                 var sheets = new SheetReader(package, limits, answer);
                 sheets.Read(main);
                 reached = sheets.Reached;
+                if (!onlyCells) sheets.ReadConnections(main);
                 break;
             case "word" when !onlyCells:
                 answer.Document(DocumentKind.Word);

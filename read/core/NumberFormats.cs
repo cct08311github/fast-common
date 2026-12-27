@@ -24,8 +24,10 @@ internal static class NumberFormats
         if (percent) return Math.Abs(number) < 1e12 ? (number * 100).ToString("F" + Math.Min(decimals, 15), CultureInfo.InvariantCulture) + "%" : "";
         if (!date && !time) return "";
         // Excel counts a 29 February 1900 that never was, so days before March 1900 are one off.
+        if (date && !from1904 && number < 1) return "";
         if (from1904) number += 1462;
         else if (number < 60) number += 1;
+        else if (number < 61) return "";
         if (number is < 1 or >= 2_958_466) return "";
         var moment = new DateTime(1899, 12, 30).AddSeconds(Math.Round(number * 86_400));
         return moment.ToString(date ? time ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd" : "HH:mm:ss", CultureInfo.InvariantCulture);
@@ -46,6 +48,8 @@ internal static class NumberFormats
                     if (i + 1 < format.Length && format[i + 1] is ('h' or 'H' or 'm' or 'M' or 's' or 'S')) return default;
                     i = Next(']', i);
                     break;
+                // An exponent, not the year that a lone e stands for.
+                case 'e' or 'E' when i + 1 < format.Length && format[i + 1] is '+' or '-': return default;
                 case 'y' or 'Y' or 'd' or 'D' or 'e' when !afterPoint: date = true; break;
                 case 'h' or 'H' or 's' or 'S': time = true; break;
                 case 'E': return default;

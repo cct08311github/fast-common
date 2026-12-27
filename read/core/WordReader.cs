@@ -8,8 +8,8 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     private const string Shapes = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
-    /// <summary>The level of headings by the id of the style.</summary>
-    private readonly Dictionary<string, byte> _levels = [];
+    /// <summary>By the id of the style, for those that are headings or hide their text.</summary>
+    private readonly Dictionary<string, Style> _styles = [];
 
     public void Read(string main)
     {
@@ -25,34 +25,29 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
 
     private void ReadStyles(string part)
     {
-        var levels = new Dictionary<string, (byte? Level, string? Base)>();
+        var styles = new Dictionary<string, (byte? Level, bool? Hidden, string? Base)>();
         string? id = null, basedOn = null;
         byte? level = null;
+        bool? hidden = null;
         Xml.Read(package, part, limits, reader =>
         {
             if (reader.NamespaceURI != W) return;
             if (reader.NodeType == XmlNodeType.Element)
             {
-                if (reader.LocalName == "style") (id, basedOn, level) = (reader.GetAttribute("styleId", W), null, null);
+                if (reader.LocalName == "style") (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
                 else if (reader.LocalName == "basedOn") basedOn = reader.GetAttribute("val", W);
                 else if (reader.LocalName == "outlineLvl") level = Level(reader);
+                else if (reader.LocalName == "vanish") hidden = reader.IsOn(W);
             }
-            else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" } && id is not null) levels[id] = (level, basedOn);
+            else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" } && id is not null) styles[id] = (level, hidden, basedOn);
         });
-        foreach (var name in levels.Keys)
+        foreach (var (name, own) in styles)
         {
-            // The style it is based on may be based on another; a circle ends after some steps.
-            var at = name;
-            for (var steps = 0; steps < 10 && levels.TryGetValue(at, out var style); steps++)
-            {
-                if (style.Level is { } found)
-                {
-                    if (found > 0) _levels[name] = found;
-                    break;
-                }
-                if (style.Base is null) break;
-                at = style.Base;
-            }
+            // What a style leaves open comes from the one it is based on, and so on; a circle ends after some steps.
+            var all = own;
+            for (var steps = 0; steps < 10 && (all.Level is null || all.Hidden is null) && all.Base is { } from && styles.TryGetValue(from, out var more); steps++)
+                all = (all.Level ?? more.Level, all.Hidden ?? more.Hidden, more.Base);
+            if (all.Level > 0 || all.Hidden == true) _styles[name] = new(all.Level ?? 0, all.Hidden ?? false);
         }
     }
 
@@ -65,7 +60,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         answer.Section(kind, part);
         var links = Links.Of(package, part, limits);
         var known = new Alternatives(Shapes, "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
-        var story = new Story(answer, _levels, links, kind, part);
+        var story = new Story(answer, _styles, links, kind, part);
         var (root, understood) = (true, false);
         Xml.Read(package, part, limits, reader =>
         {
@@ -82,8 +77,11 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     internal static byte LevelOf(XmlReader reader) => Level(reader);
 }
 
+/// <param name="Level">Of a heading, or 0.</param>
+internal readonly record struct Style(byte Level, bool Hidden);
+
 /// <summary>The paragraphs of one part. Text boxes stand inside a paragraph and come after it.</summary>
-internal sealed class Story(Answer answer, Dictionary<string, byte> levels, Links links, SectionKind kind, string part)
+internal sealed class Story(Answer answer, Dictionary<string, Style> styles, Links links, SectionKind kind, string part)
 {
     private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -93,7 +91,7 @@ internal sealed class Story(Answer answer, Dictionary<string, byte> levels, Link
         public readonly List<(List<Run> Runs, byte Level, byte Depth)> Done = [];
         public readonly Stack<Table> Tables = new();
         public byte Level, ListDepth;
-        public RunMarks Hidden;
+        public bool HiddenByStyle, Hidden;
         public string? LinkTarget;
         public bool PropertiesOfMark;
     }
@@ -109,18 +107,26 @@ internal sealed class Story(Answer answer, Dictionary<string, byte> levels, Link
     private readonly Stack<RunMarks> _changes = new();
     private Box _box = new();
     private string? _textKind;
+    private int _oldBelow = -1;
 
     public void Take(XmlReader reader)
     {
+        // What the properties were before a tracked change.
+        if (_oldBelow >= 0)
+        {
+            if (reader.Depth > _oldBelow) return;
+            _oldBelow = -1;
+        }
         switch (reader.NodeType)
         {
-            case XmlNodeType.Element when reader.NamespaceURI == W:
+            case XmlNodeType.Element when IsKnown(reader):
                 var empty = reader.IsEmptyElement;
                 var name = reader.LocalName;
+                if (!empty && name.EndsWith("PrChange", StringComparison.Ordinal)) _oldBelow = reader.Depth;
                 Start(reader, name);
                 if (empty) End(name);
                 break;
-            case XmlNodeType.EndElement when reader.NamespaceURI == W:
+            case XmlNodeType.EndElement when IsKnown(reader):
                 End(reader.LocalName);
                 break;
             case XmlNodeType.Text or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace or XmlNodeType.CDATA when _textKind is not null:
@@ -129,25 +135,31 @@ internal sealed class Story(Answer answer, Dictionary<string, byte> levels, Link
         }
     }
 
+    /// <summary>Of an equation only the characters are read, not how they stand.</summary>
+    private static bool IsKnown(XmlReader reader) => reader.NamespaceURI == W || (reader.NamespaceURI == Xml.Math && reader.LocalName is "r" or "t");
+
     private RunMarks Changed => _changes.Count > 0 ? _changes.Peek() : RunMarks.None;
 
-    private void Add(string text, RunMarks marks = RunMarks.None) => _box.Paragraph.Add(text, marks | Changed | _box.Hidden);
+    private void Add(string text, RunMarks marks = RunMarks.None) => _box.Paragraph.Add(text, marks | Changed | (_box.Hidden ? RunMarks.Hidden : 0));
 
     private void Start(XmlReader reader, string name)
     {
         switch (name)
         {
             case "p":
-                (_box.Level, _box.ListDepth) = (0, 0);
+                (_box.Level, _box.ListDepth, _box.HiddenByStyle) = (0, 0, false);
                 break;
-            case "pStyle": _box.Level = levels.GetValueOrDefault(reader.GetAttribute("val", W) ?? ""); break;
+            case "pStyle": (_box.Level, _box.HiddenByStyle) = styles.GetValueOrDefault(reader.GetAttribute("val", W) ?? ""); break;
             case "outlineLvl": _box.Level = WordReader.LevelOf(reader); break;
             case "ilvl": _box.ListDepth = (byte)(Math.Clamp(Xml.Number(reader.GetAttribute("val", W)), 0, 8) + 1); break;
             case "numId": if (reader.GetAttribute("val", W) == "0") _box.ListDepth = 0; else if (_box.ListDepth == 0) _box.ListDepth = 1; break;
             case "pPr": _box.PropertiesOfMark = true; break;
-            case "r": _box.Hidden = RunMarks.None; break;
-            // Inside the properties of a paragraph this is about its mark, not about its text.
-            case "vanish" or "webHidden": if (!_box.PropertiesOfMark && reader.IsOn(W)) _box.Hidden = RunMarks.Hidden; break;
+            case "r": _box.Hidden = _box.HiddenByStyle; break;
+            // Inside the properties of a paragraph these are about its mark, not about its text. A style of characters turns
+            // around what the style of the paragraph says; what stands at the text itself comes after it and decides.
+            case "rStyle" when !_box.PropertiesOfMark: _box.Hidden = _box.HiddenByStyle != styles.GetValueOrDefault(reader.GetAttribute("val", W) ?? "").Hidden; break;
+            case "vanish" when !_box.PropertiesOfMark: _box.Hidden = reader.IsOn(W); break;
+            case "webHidden" when !_box.PropertiesOfMark: _box.Hidden |= reader.IsOn(W); break;
             case "t" or "delText" or "instrText" or "delInstrText": _textKind = name; break;
             case "tab" or "ptab": if (!_box.PropertiesOfMark) Add("\t"); break;
             case "br" or "cr": Add("\n"); break;
@@ -176,7 +188,7 @@ internal sealed class Story(Answer answer, Dictionary<string, byte> levels, Link
         {
             case "p": Close(_box.Paragraph.Take(), _box.Level, _box.ListDepth); break;
             case "pPr": _box.PropertiesOfMark = false; break;
-            case "r": _box.Hidden = RunMarks.None; break;
+            case "r": _box.Hidden = false; break;
             case "t" or "delText" or "instrText" or "delInstrText": _textKind = null; break;
             case "hyperlink":
                 if (!string.IsNullOrEmpty(_box.LinkTarget)) Add(_box.LinkTarget, RunMarks.LinkTarget);

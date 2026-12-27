@@ -63,7 +63,8 @@ internal sealed class Package
 
     private Stream Unpack(Entry entry)
     {
-        if (entry.Hash is null) _unpacked += entry.Size;
+        // Counted each time: many links can lead to one part.
+        _unpacked += entry.Size;
         if (_unpacked > _limits.AllParts) throw new RefusedException(Refusal.TooLarge);
         var bytes = new MemoryStream(_file, (int)entry.Place, (int)entry.PackedSize, writable: false);
         return new Checked(entry.Packed ? new DeflateStream(bytes, CompressionMode.Decompress) : bytes, entry);
@@ -138,8 +139,8 @@ internal sealed class Package
         long hereSize = Int(local, 22), herePacked = Int(local, 18), unused = 0;
         ReadFar(At(start + LocalLength + localName, localExtra), ref hereSize, ref herePacked, ref unused);
         var place = start + LocalLength + localName + localExtra;
+        if (packed > directory - place || (method == 0 && packed != size)) throw RefusedException.Damaged;
         var end = place + packed;
-        if (end > directory || (method == 0 && packed != size)) throw RefusedException.Damaged;
         if ((flags & sizesAfter) == 0)
         {
             if (Int(local, 14) != crc || hereSize != size || herePacked != packed) throw RefusedException.Damaged;

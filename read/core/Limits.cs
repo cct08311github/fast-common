@@ -14,10 +14,10 @@ internal sealed class ReachedException(Reached limit) : Exception
 }
 
 /// <summary>Section 5. All sizes in bytes.</summary>
-internal sealed record Limits(long Part, long AllParts, long SharedTexts, long Answer, int Blocks, int Cells)
+internal sealed record Limits(long Part, long AllParts, long SharedTexts, AnswerLimits Answer)
 {
     public const int Document = 200_000_000, Entries = 10_000, Depth = 256, TextLength = 1_000_000;
 
-    public static readonly Limits ToShow = new(200_000_000, 500_000_000, 100_000_000, 100_000_000, 3_000_000, 2_000_000);
-    public static readonly Limits OnlyCells = new(2_000_000_000, 2_000_000_000, 200_000_000, 2_000_000_000, 20_000_000, 100_000_000);
+    public static readonly Limits ToShow = new(200_000_000, 500_000_000, 100_000_000, AnswerLimits.ToShow);
+    public static readonly Limits OnlyCells = new(2_000_000_000, 2_000_000_000, 200_000_000, AnswerLimits.OnlyCells);
 }

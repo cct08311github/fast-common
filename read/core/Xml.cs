@@ -7,6 +7,8 @@ internal static class Xml
 {
     public const string Office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
+    public const string Math = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+
     private static readonly XmlReaderSettings Settings = new()
     {
         DtdProcessing = DtdProcessing.Prohibit,

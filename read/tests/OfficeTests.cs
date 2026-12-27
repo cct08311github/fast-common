@@ -69,7 +69,12 @@ public sealed class OfficeTests
     [InlineData("1", "yyyy-mm-dd", false, "1900-01-01")]
     [InlineData("59", "yyyy-mm-dd", false, "1900-02-28")]
     [InlineData("61", "yyyy-mm-dd", false, "1900-03-01")]
+    [InlineData("60", "yyyy-mm-dd", false, "")]
     [InlineData("0", "yyyy-mm-dd", true, "1904-01-01")]
+    [InlineData("0.5", "h:mm", false, "12:00:00")]
+    [InlineData("0.5", "yyyy/m/d h:mm", false, "")]
+    [InlineData("45000", "0e+0", false, "")]
+    [InlineData("45000", "e/m/d", false, "2023-03-15")]
     [InlineData("45000.5", "yyyy/m/d h:mm", false, "2023-03-15 12:00:00")]
     [InlineData("1.5", "[h]:mm", false, "")]
     [InlineData("0.5", "0.0%", false, "50.0%")]
@@ -109,7 +114,7 @@ public sealed class OfficeTests
     public void Only_cells()
     {
         var lines = Blocks.Of(Make.Workbook("<sheetData><row><c><v>1</v></c></row></sheetData>"), mode: 2);
-        Assert.Equal(["ready 1", "document Workbook 0 0", "formats", "Sheet 0 一", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二", "end 1 None"], lines.Select(l => l.TrimEnd()));
+        Assert.Equal(["ready 1", "document Workbook 0 0", "formats General", "Sheet 0 一", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二", "end 1 None"], lines.Select(l => l.TrimEnd()));
         Assert.Contains("refused Unknown", Blocks.Of(Make.Word(""), mode: 2));
     }
 
@@ -132,4 +137,77 @@ public sealed class OfficeTests
     [InlineData("<row r='2'><c r='ZZZ2'/></row>")]
     [InlineData("<row r='9999999'/>")]
     public void Refused_sheets(string rows) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData>{rows}</sheetData>")));
+
+    private const string Comments = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+
+    [Fact]
+    public void Comments_and_equations_on_slides()
+    {
+        var old = Make.Slide("cmLst", "<p:cm><p:text>an <![CDATA[old]]> one</p:text></p:cm>");
+        const string text = "<n:txBody><a:bodyPr/><a:p><a:r><a:t>{0}</a:t></a:r><a:br/><a:r><a:t>more</a:t></a:r></a:p><a:p/></n:txBody>";
+        var recent = $"<n:cmLst xmlns:n='http://schemas.microsoft.com/office/powerpoint/2018/8/main' xmlns:a='http://schemas.openxmlformats.org/drawingml/2006/main'><n:cm id='1'><n:replyLst><n:reply>{string.Format(text, "reply")}</n:reply></n:replyLst>{string.Format(text, "new")}</n:cm></n:cmLst>";
+        const string equation = "<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Choice xmlns:a14='http://schemas.microsoft.com/office/drawing/2010/main' Requires='a14'><p:sp><p:txBody><a:p><a:r><a:t>so </a:t></a:r><a14:m><m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:r><m:t>a=b</m:t></m:r></m:oMath></a14:m></a:p></p:txBody></p:sp></mc:Choice><mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>picture</a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>";
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")),
+            ("ppt/slides/slide1.xml", Make.Slide("sld", equation)),
+            ("ppt/slides/_rels/slide1.xml.rels", Make.Links("r1 comments ../comments/c1.xml", "r2 comments ../comments/c2.xml").Replace("Id='r2' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'", $"Id='r2' Type='{Comments}'")),
+            ("ppt/comments/c1.xml", old), ("ppt/comments/c2.xml", recent));
+        Assert.Equal(["Slide 0 1", "p0.0.0 so a=b", "Comments 0 1", "p0.0.0 an old one", "Comments 0 1", "p0.0.0 reply\nmore", "p0.0.0 new\nmore"], Content(file, "Slides"));
+    }
+
+    [Fact]
+    public void Equations_and_what_was_before_a_change()
+    {
+        var body = """
+            <w:p><w:r><w:t>so </w:t></w:r><m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:sSup><m:e><m:r><m:rPr><m:sty m:val='p'/></m:rPr><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath></w:p>
+            <w:p><w:pPr><w:pStyle w:val='H'/><w:pPrChange w:id='1'><w:pPr><w:pStyle w:val='N'/><w:numPr><w:ilvl w:val='2'/><w:numId w:val='1'/></w:numPr></w:pPr></w:pPrChange></w:pPr><w:r><w:rPr><w:b/><w:rPrChange w:id='2'><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr><w:t>title</w:t></w:r></w:p>
+            """;
+        Assert.Equal(["Body 0 word/document.xml", "p0.0.0 so x2", "p1.0.0 title"], Styled(body, "<w:style w:styleId='H'><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:style>"));
+    }
+
+    [Theory]
+    [InlineData("<w:p><w:r><w:rPr><w:rStyle w:val='C'/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r></w:p>", "<Hidden:a>b")]
+    [InlineData("<w:p><w:r><w:rPr><w:rStyle w:val='D'/></w:rPr><w:t>a</w:t></w:r></w:p>", "<Hidden:a>")]
+    [InlineData("<w:p><w:r><w:rPr><w:rStyle w:val='C'/><w:vanish w:val='0'/></w:rPr><w:t>a</w:t></w:r></w:p>", "a")]
+    [InlineData("<w:p><w:pPr><w:pStyle w:val='P'/><w:rPr><w:rStyle w:val='C'/></w:rPr></w:pPr><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:rStyle w:val='C'/></w:rPr><w:t>b</w:t></w:r></w:p>", "<Hidden:a>b")]
+    public void Hidden_by_a_style(string body, string shown) => Assert.Equal(["Body 0 word/document.xml", "p0.0.0 " + shown], Styled(body,
+        "<w:style w:styleId='C'><w:rPr><w:vanish/></w:rPr></w:style><w:style w:styleId='D'><w:basedOn w:val='C'/></w:style><w:style w:styleId='P'><w:rPr><w:vanish/></w:rPr></w:style>"));
+
+    private static IEnumerable<string> Styled(string body, string styles) => Content(Make.Word(body, ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))), "Word");
+
+    [Fact]
+    public void Long_texts_in_cells_are_cut()
+    {
+        var text = new string('a', Limits.TextLength + 1);
+        var shared = Blocks.Of(Make.Workbook("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>", $"<si><t>{text}</t></si>"), mode: 2);
+        var own = Blocks.Of(Make.Workbook($"<sheetData><row><c t='inlineStr'><is><t>{text}</t></is></c></row></sheetData>"), mode: 2);
+        foreach (var lines in new[] { shared, own })
+        {
+            Assert.Contains($"row 1 0 1:Text0 f0 '{text[1..]}' = ~", lines);
+            Assert.Equal("end 0 Text", lines[^1]);
+        }
+    }
+
+    [Fact]
+    public void Connections_of_a_workbook()
+    {
+        const string connections = "<connection id='1' name='sales'><dbPr connection='DSN=x' command='select 1'/></connection><connection id='2' name='web'><webPr url='https://example.org/'/></connection>";
+        var file = Make.Workbook("<sheetData/>", more: ("xl/connections.xml", Make.Sheet("connections", connections)), links: "r9 connections connections.xml");
+        Assert.Equal(["Outside sales, connection: DSN=x", "Outside sales, command: select 1", "Outside web, url: https://example.org/"], Blocks.Of(file).Where(l => l.StartsWith("Outside")));
+        Assert.DoesNotContain(Blocks.Of(file, mode: 2), l => l.StartsWith("Outside"));
+    }
+
+    /// <summary>Small files that would take long if every cell, piece or byte cost more than the one before.</summary>
+    [Fact]
+    public void Small_files_are_quick()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var ranges = string.Concat(Enumerable.Range(1, 16_384).Select(i => $"<col min='{i}' max='{i}' hidden='1'/>"));
+        var row = "<row>" + string.Concat(Enumerable.Repeat("<c><v>1</v></c>", 16_000)) + "</row>";
+        Blocks.Of(Make.Workbook($"<cols>{ranges}</cols><sheetData>{string.Concat(Enumerable.Repeat(row, 50))}</sheetData>"), mode: 2);
+        Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>{string.Concat(Enumerable.Repeat("a<![CDATA[b]]>", 200_000))}</definedName>"));
+        Blocks.Of([.. Enumerable.Repeat((byte)0xFF, 4_000_000)]);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"{clock.Elapsed}");
+    }
 }
