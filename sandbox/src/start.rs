@@ -45,8 +45,9 @@ pub enum Kind {
 pub struct Launch<'a> {
     /// The full path of the program. It gets no arguments; what to do comes through its input.
     pub program: &'a Path,
-    /// The name of the container, up to 64 letters, digits, dots, spaces, `-` and `_`. One program at a time runs in it;
-    /// starting a second one fails with ERROR_BUSY.
+    /// The name of the container, up to 64 letters, digits, dots, spaces, `-` and `_`, with a letter or digit at both
+    /// ends. Names that differ only in case are the same one. One program at a time runs in it for each user; starting a
+    /// second one fails with ERROR_BUSY.
     pub container: &'a str,
     pub kind: Kind,
     /// The most memory it may use, in bytes.
@@ -132,10 +133,13 @@ impl Child {
 
 const WRONG: Failure = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
 
-/// The name becomes part of the name of the job as well, where a `\` has a meaning.
+/// The name becomes part of the name of the job as well, where a `\` has a meaning, and of a folder, where dots and spaces
+/// at the ends have one.
 fn container_name(name: &str) -> Option<Vec<u16>> {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b". -_".contains(&b);
-    let fits = (1..=64).contains(&name.len()) && name.bytes().all(allowed);
+    let ends = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric());
+    let fits =
+        name.len() <= 64 && ends(name.bytes().next()) && ends(name.bytes().next_back()) && name.bytes().all(allowed);
     fits.then(|| wide(OsStr::new(name))).flatten()
 }
 

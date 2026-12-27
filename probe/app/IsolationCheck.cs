@@ -43,21 +43,36 @@ internal static class IsolationCheck
         {
             var targets = new Attempts.Targets(file, (ushort)((IPEndPoint)listener.LocalEndpoint).Port, (uint)Environment.ProcessId);
             var notShown = await Task.Run(() => Attempts.All.Where(a => Attempts.Try(a.Works, targets) != '1').Select(a => a.Name).ToList());
-            while (listener.Pending()) (await listener.AcceptSocketAsync()).Dispose();
+            await CloseArrived(listener);
             var results = new List<IsolationResult>();
             foreach (var kind in (ContainerKind[])[ContainerKind.Strict, ContainerKind.Ordinary])
             {
+                // One that arrived after the count of the kind before is still that kind's.
+                if (await CloseArrived(listener) > 0 && results.Count > 0) results[^1] = results[^1] with { Failure = Escaped };
                 var result = await Try(kind, targets, notShown);
                 // A connection that arrived counts, whatever the reader says about it.
-                results.Add(listener.Pending() ? result with { Failure = "有網路連線從隔離區出來" } : result);
+                results.Add(await CloseArrived(listener) > 0 ? result with { Failure = Escaped } : result);
             }
             return (results, notShown);
         }
         finally
         {
-            File.Delete(file);
-            Isolated.Forget(Container);
+            // Each by itself: one that fails neither leaves out the other nor takes the place of the results.
+            try { File.Delete(file); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { Isolated.Forget(Container); }
+            catch (Exception) { }
         }
+    }
+
+    private const string Escaped = "有網路連線從隔離區出來";
+
+    /// <summary>Closes the connections that wait, and says how many there were.</summary>
+    private static async Task<int> CloseArrived(TcpListener listener)
+    {
+        var count = 0;
+        for (; listener.Pending(); count++) (await listener.AcceptSocketAsync()).Dispose();
+        return count;
     }
 
     private static async Task<IsolationResult> Try(ContainerKind kind, Attempts.Targets targets, IReadOnlyList<string> notShown)
@@ -68,6 +83,8 @@ internal static class IsolationCheck
         {
             // With its own folder, because readers that bring libraries along need theirs.
             using var reader = await Task.Run(() => Isolated.Start(Reader, Container, kind, Memory, Path.GetDirectoryName(Reader)));
+            // The time allowed is for the program; how long Windows took to start it is not part of it.
+            var started = clock.Elapsed;
             var (output, ready, code) = (new MemoryStream(), 0.0, (uint?)null);
             await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), (from, exit) =>
             {
@@ -80,7 +97,7 @@ internal static class IsolationCheck
                 code = exit();
                 return output;
             }, Patience);
-            if (clock.Elapsed > Patience) code = null;
+            if (clock.Elapsed - started > Patience) code = null;
             var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n');
             if (code != 0)
             {
