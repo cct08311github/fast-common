@@ -79,8 +79,8 @@ public sealed class OcrTests(ITestOutputHelper log)
     {
         var answer = OcrFormat.Write([Some, Some with { Characters = [] }])[4..];
         // The parser in Rust is tested with the same bytes.
-        if (Environment.GetEnvironmentVariable("FAST_WRITE_CASES") is { Length: > 0 } place) File.WriteAllBytes(place, answer);
-        else Assert.Equal(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "answer.bin")), answer);
+        if (Environment.GetEnvironmentVariable("FAST_WRITE_CASES") is { Length: > 0 } place) File.WriteAllLines(place, answer.Chunk(32).Select(Convert.ToHexString));
+        else Assert.Equal(Convert.FromHexString(string.Concat(File.ReadLines(Path.Combine(AppContext.BaseDirectory, "answer.hex")))), answer);
         var lines = OcrFormat.Read(answer, 400, 100);
         Assert.Equal(2, lines.Count);
         Assert.Equal(Some with { Characters = lines[0].Characters }, lines[0]);

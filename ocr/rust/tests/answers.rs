@@ -1,7 +1,10 @@
 //! The case is written by the tests in C#, for a picture of 400 × 100.
 use fast_ocr::{head, lines, Character, Line, Wrong};
 
-const ANSWER: &[u8] = include_bytes!("../../cases/answer.bin");
+fn answer() -> Vec<u8> {
+    let digits: String = include_str!("../../cases/answer.hex").split_whitespace().collect();
+    (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap()).collect()
+}
 
 #[test]
 fn the_same_as_in_c_sharp() {
@@ -20,20 +23,21 @@ fn the_same_as_in_c_sharp() {
     };
     assert_eq!(line.text(), "臺𠮷 ");
     let without = Line { characters: vec![], ..line.clone() };
-    assert_eq!(lines(ANSWER, 400, 100), Ok(vec![line, without]));
+    assert_eq!(lines(&answer(), 400, 100), Ok(vec![line, without]));
 }
 
 #[test]
 fn anything_else_is_wrong() {
-    for length in 0..ANSWER.len() {
-        assert_eq!(lines(&ANSWER[..length], 400, 100), Err(Wrong), "{length}");
+    let whole = answer();
+    for length in 0..whole.len() {
+        assert_eq!(lines(&whole[..length], 400, 100), Err(Wrong), "{length}");
     }
-    assert_eq!(lines(&[ANSWER, &[0]].concat(), 400, 100), Err(Wrong));
+    assert_eq!(lines(&[whole.as_slice(), &[0]].concat(), 400, 100), Err(Wrong));
     // The line is longer than this picture can have.
-    assert_eq!(lines(ANSWER, 40, 40), Err(Wrong));
+    assert_eq!(lines(&whole, 40, 40), Err(Wrong));
     assert_eq!(lines(&[1, 255, 255, 255, 255], 400, 100), Err(Wrong));
     let with = |place: usize, bytes: &[u8]| {
-        let mut answer = ANSWER.to_vec();
+        let mut answer = whole.clone();
         answer[place..place + bytes.len()].copy_from_slice(bytes);
         lines(&answer, 400, 100).map(|_| ())
     };

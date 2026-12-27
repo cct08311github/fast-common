@@ -4,6 +4,6 @@ data/** text eol=lf
 protocol/cases/** text eol=lf
 read/cases/** text eol=lf
 ocr/core/simplified.txt text eol=lf
-ocr/cases/** binary
+ocr/cases/** text eol=lf
 # Git for Windows runs the hook with sh, which needs these line ends.
 .githooks/* text eol=lf
