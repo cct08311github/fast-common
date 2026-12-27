@@ -26,7 +26,7 @@
 - `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`，後者帶有內容的雜湊。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。
 - Rust 的 `Action` 多了 `HideResults`、`QuickNote`；沒有萬用分支的 `match` 要補上。
-- C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64`。更新套件時要加 `-p:RestoreLockedMode=false`。
+- C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64` 與 `linux-x64`，`publish -r` 只能用這兩個；要單獨還原時用 `-p:RuntimeIdentifier=`，不要用 `restore -r`。更新套件時要加 `-p:RestoreLockedMode=false`。
 - `CommandAction` 多一個 `InputFocus`：把焦點交給輸入框。沒有萬用分支的 `match` 要補上。
 - `Answer.Read` 讀到的訊息可直接顯示。其他工具傳來的名稱先經過 `Answer.Shown`（Rust 為 `shown`）。
 - 用 `--request` 或 `--capabilities` 啟動的程式，目前資料夾是它自己的資料夾。
