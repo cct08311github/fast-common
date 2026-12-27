@@ -32,7 +32,7 @@
 - 用 `--request` 或 `--capabilities` 啟動的程式，目前資料夾是它自己的資料夾。
 - `read` 的兩個答案讀取函式多一個參數「用途」，超過上限的答案一律拒絕。
 - 讀取程式的 `licenses` 資料夾要一起散布。
-- 三支 `pack.ps1` 會先檢查環境：上層資料夾或 Cargo home 有另一份 Cargo 設定檔、或設了會改變建置的環境變數時停下。放在有 `.cargo/config.toml` 的儲存庫裡當子模組時，要另外取出一份再打包。
+- 三支 `pack.ps1` 開始時會刪掉 `$Output` 下自己的成品資料夾，失敗時也不留下它。它們會先檢查環境：Rust 版本與 `rust-toolchain.toml` 不同、上層資料夾或 Cargo home 有另一份 Cargo 設定檔、或設了會改變建置的環境變數時停下。放在有 `.cargo/config.toml` 的儲存庫裡當子模組時，要另外取出一份再打包。
 
 ## 已定案，不重議
 

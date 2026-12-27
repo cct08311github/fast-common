@@ -147,9 +147,10 @@ PROGRAMS = {
     "api-set-dotnet": (program(imports=("api-ms-win-crt-runtime-l1-1-0.dll",)), True, None),
     **{f"{library}{'-dotnet' if dotnet else ''}": (program(imports=(f"{library}.dll",)), dotnet,
                                                   RUNTIME.format(f"{library}.dll"))
-       for library in ("msvcr120", "concrt140", "vcomp140") for dotnet in (False, True)},
-    "of-windows": (program(imports=("msvcrt.dll",)), False, None),
-    "of-windows-dotnet": (program(imports=("msvcrt.dll",)), True, None),
+       for library in ("msvcr120", "concrt140", "vcomp140", "ucrtbased", "vccorlib140", "vcamp140", "mfc140", "atl100")
+       for dotnet in (False, True)},
+    "of-windows": (program(imports=("msvcrt.dll", "atl.dll")), False, None),
+    "of-windows-dotnet": (program(imports=("msvcrt.dll", "atl.dll")), True, None),
     "vcruntime": (program(imports=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-dotnet": (program(imports=("vcruntime140.dll",)), True, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-delayed": (program(delayed=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),

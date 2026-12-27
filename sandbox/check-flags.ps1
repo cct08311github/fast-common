@@ -4,7 +4,8 @@
 param([Parameter(Mandatory)][string[]]$File, [switch]$DotNet)
 $ErrorActionPreference = 'Stop'
 # msvcrt.dll is part of Windows; msvcr with a number is not.
-$notWanted = if ($DotNet) { '^(vcruntime|msvcp|msvcr\d|concrt|vcomp)' } else { '^(vcruntime|msvcp|msvcr\d|concrt|vcomp|ucrtbase|api-ms-win-crt-)' }
+$redistributed = 'vcruntime|msvcp|msvcr\d|concrt|vcomp|ucrtbased|vccorlib|vcamp|mfc\d|atl\d'
+$notWanted = if ($DotNet) { "^($redistributed)" } else { "^($redistributed|ucrtbase|api-ms-win-crt-)" }
 
 # Where an address of the loaded image is in the file.
 function Find-Offset($pe, [long]$address) {
