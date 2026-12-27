@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import zipfile
@@ -23,9 +24,20 @@ SAMPLE = "_".join(("ghp", MADE_UP * 9))
 PERSON = "wang.xiaoming" + "@" + "somecompany.com"
 
 
+def setUpModule():
+    # A folder for this run alone, so that two runs at the same time do not meet.
+    global RUN
+    WORK.mkdir(parents=True, exist_ok=True)
+    RUN = Path(tempfile.mkdtemp(dir=WORK))
+
+
+def tearDownModule():
+    shutil.rmtree(RUN, ignore_errors=True)
+
+
 class Repository(unittest.TestCase):
     def setUp(self):
-        self.place = WORK / self.id().rsplit(".", 1)[-1]
+        self.place = RUN / self.id().rsplit(".", 1)[-1]
         shutil.rmtree(self.place, ignore_errors=True)
         self.repo, self.remote = self.place / "repo", self.place / "remote.git"
         self.repo.mkdir(parents=True)

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,9 +16,20 @@ WORK = HERE.parent / "artifacts" / "data-check"
 CLASS = "0021 FE15 FE57 FF01"
 
 
+def setUpModule():
+    # A folder for this run alone, so that two runs at the same time do not meet.
+    global RUN
+    WORK.mkdir(parents=True, exist_ok=True)
+    RUN = Path(tempfile.mkdtemp(dir=WORK))
+
+
+def tearDownModule():
+    shutil.rmtree(RUN, ignore_errors=True)
+
+
 class Check(unittest.TestCase):
     def setUp(self):
-        self.place = WORK / self.id().rsplit(".", 1)[-1]
+        self.place = RUN / self.id().rsplit(".", 1)[-1]
         shutil.rmtree(self.place, ignore_errors=True)
         shutil.copytree(HERE, self.place, ignore=shutil.ignore_patterns("__pycache__"))
 

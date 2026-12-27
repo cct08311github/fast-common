@@ -389,6 +389,8 @@ Remove-Item Function:Test-Path -ErrorAction Ignore
 $global:WarningPreference = $WarningPreference = 'SilentlyContinue'
 $global:log = $Log
 $global:fail = $Fail
+# How often each file has been summed in this run.
+$global:summed = @{}
 function global:cargo {
     Add-Content -LiteralPath $global:log "cargo|$($args -join ' ')"
     $global:LASTEXITCODE = [int]($global:fail -eq 'cargo')
@@ -422,7 +424,9 @@ function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algo
     if ($leaf -eq 'pdfium.dll' -and (Split-Path (Split-Path "$Path$LiteralPath") -Leaf) -eq 'bin') { $leaf = 'licensed' }
     Add-Content -LiteralPath $global:log "sum|$leaf"
     if ($global:fail -eq "no sum of $leaf") { throw "No sum of $leaf." }
-    $sum = if ($global:fail -eq "sum of $leaf") { 'other' } else { switch ($leaf) {
+    $global:summed[$leaf]++
+    $other = $global:fail -eq "sum of $leaf" -or ($global:fail -eq "second sum of $leaf" -and $global:summed[$leaf] -eq 2)
+    $sum = if ($other) { 'other' } else { switch ($leaf) {
         'rapidocr-3.10.1.zip' { '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d' }
         'pdfium-8230.tgz' { '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa' }
         default { 'a' * 64 }
@@ -481,7 +485,8 @@ class Pack(unittest.TestCase):
         "ocr-given": ocr_calls("check-runtime artifacts/ort/onnxruntime.dll"),
     }
 
-    # What is made to fail, what is said then, and the last call before the run stops, named by its beginning.
+    # What is made to fail, what is said then, and the last call before the run stops, named by its beginning; with a
+    # number when it is not the first call that begins so.
     FAILURES = {
         "page": {"FastPage.part": ("The build of FastPage failed", "dotnet "),
                  "own-flags": ("own-flags refuses", "own-flags "),
@@ -491,7 +496,8 @@ class Pack(unittest.TestCase):
                  "check-flags FastPage.exe": ("check-flags refuses", "check-flags -DotNet "),
                  "sum of pdfium-8230.tgz": ("does not have the expected checksum", "sum pdfium-8230.tgz"),
                  "sum of licensed": ("The licences belong to another PDFium", "sum pdfium.dll")},
-        "probe": {"reader": ("The build of reader failed", "dotnet artifacts/FastProbe.part/FastProbe/reader"),
+        "probe": {"FastProbe": ("The build of app failed", "dotnet "),
+                  "reader": ("The build of reader failed", "dotnet artifacts/FastProbe.part/FastProbe/reader"),
                   "own-flags": ("own-flags refuses", "own-flags "),
                   "cargo": ("The build of the parts in Rust failed", "cargo "),
                   "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
@@ -505,8 +511,10 @@ class Pack(unittest.TestCase):
                 "check-reader": ("check-reader refuses", "check-reader "),
                 "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
                 "check-flags FastOcr.exe": ("check-flags refuses", "check-flags -DotNet "),
+                "second sum of onnxruntime.dll": ("Unexpected ONNX Runtime", "sum onnxruntime.dll", 2),
                 "sum of rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum rapidocr-3.10.1.zip")},
-        "ocr-given": {"check-runtime": ("check-runtime refuses", "check-runtime ")},
+        "ocr-given": {"check-runtime": ("check-runtime refuses", "check-runtime "),
+                      "second sum of onnxruntime.dll": ("Unexpected ONNX Runtime", "sum onnxruntime.dll", 2)},
     }
 
     # What fails after the finished names are there, what is said then, and what stays.
@@ -616,7 +624,7 @@ class Pack(unittest.TestCase):
         self.assertTrue((self.folder / f"{kind}-late" / "artifacts" / made[0] / f"{made[0]}.exe").is_file())
 
     def fails(self, kind):
-        for number, (fail, (said, last)) in enumerate(self.FAILURES[kind].items(), 1):
+        for number, (fail, (said, last, *which)) in enumerate(self.FAILURES[kind].items(), 1):
             with self.subTest(fail):
                 name = f"{kind}-{number}"
                 self.assertFalse(self.results[name]["passed"], self.results[name]["said"])
@@ -624,7 +632,8 @@ class Pack(unittest.TestCase):
                 self.assertEqual(self.made(name), [])
                 self.folders_of_the_person_stay(name)
                 # Nothing is done after what failed.
-                end = next(i for i, call in enumerate(self.CALLS[kind], 1) if call.startswith(last))
+                ends = [i for i, call in enumerate(self.CALLS[kind], 1) if call.startswith(last)]
+                end = ends[which[0] - 1 if which else 0]
                 self.assertEqual(self.calls(name), self.CALLS[kind][:end])
 
     def test_page(self):

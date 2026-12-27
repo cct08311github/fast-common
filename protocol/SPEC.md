@@ -76,7 +76,7 @@ An unknown code is a failure like any other. The numbers are given out here and 
 
 ## 5. Actions
 
-Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1, `total` from 0, all up to 2^53−1; whether there is such a place is for the receiver to see; **a column counts Unicode code points**, not UTF-16 units.
+Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1; they and `total` go up to 2^53−1; whether there is such a place is for the receiver to see; **a column counts Unicode code points**, not UTF-16 units.
 
 A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` has 16 and `file_id` 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. Both come from **one** call of `GetFileInformationByHandleEx` with `FileIdInfo` on a handle of the file, and from no other function, because older ones give shorter numbers that do not agree with these:
 
@@ -94,7 +94,7 @@ All zeros or all `f` mean "not known", the same as leaving them out. Two files a
 | `batch` | FastPdf | `files` for the batch window |
 | `show` | all | none. Brings the window to the front as it is; what is locked stays locked |
 | `find` | FastFiles, FastPdf, FastRemote | `text`?, `folder`? (not for FastRemote). Opens the search and fills it in, starts nothing |
-| `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were, never fewer than the entries of `hits`; `truncated`: whether some are left out |
+| `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were, never fewer than the entries of `hits`, so at least 1; `truncated`: whether some are left out |
 | `replace` | FastEdit | `files`, `search`, `replacement` (may be empty), `regex`?, `match_case`?, `whole_word`?, all false unless given. Only fills in; the user starts it |
 | `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less`. `value` is always text, may be empty and is given as a user would type it; whether it is compared as a number is for FastEdit to decide and to show |
 | `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. When it knows no such name and the request has nothing for it, it changes nothing and answers with code 8. Nothing unsaved is closed, no connection is ended or made |

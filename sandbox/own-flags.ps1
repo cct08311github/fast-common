@@ -31,9 +31,11 @@ if (-not (Test-Path -LiteralPath $own)) { throw "$own is not there, so the parts
 $comparison = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'OrdinalIgnoreCase' } else { 'Ordinal' }
 $here = (Get-Location).ProviderPath
 # With a separator behind both, so that a folder beside the repository whose name starts alike is not taken for one in it.
-$separator = [IO.Path]::DirectorySeparatorChar
-$inside = [IO.Path]::TrimEndingDirectorySeparator($root) + $separator
-if (-not ([IO.Path]::TrimEndingDirectorySeparator($here) + $separator).StartsWith($inside, [StringComparison]$comparison)) {
+# The root of a drive has its separator already.
+function Get-Below($path) {
+    if ([IO.Path]::EndsInDirectorySeparator($path)) { $path } else { $path + [IO.Path]::DirectorySeparatorChar }
+}
+if (-not (Get-Below $here).StartsWith((Get-Below $root), [StringComparison]$comparison)) {
     throw "Start the build in $root or below it, so that Cargo reads the settings of this repository."
 }
 $folders = @(for ($at = $here; $at; $at = [IO.Path]::GetDirectoryName($at)) { [IO.Path]::Combine($at, '.cargo') })
