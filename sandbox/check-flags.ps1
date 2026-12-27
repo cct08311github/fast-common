@@ -3,8 +3,8 @@
 # -DotNet is for programs that .NET compiled ahead of time: they use the C runtime that is part of Windows.
 param([Parameter(Mandatory)][string[]]$File, [switch]$DotNet)
 $ErrorActionPreference = 'Stop'
-# msvcrt.dll is part of Windows; msvcr with a number is not.
-$redistributed = 'vcruntime|msvcp|msvcr\d|concrt|vcomp|ucrtbased|vccorlib|vcamp|mfc\d|atl\d'
+# msvcrt.dll and msvcp_win.dll are part of Windows; msvcr and msvcp with a number are not.
+$redistributed = 'vcruntime|msvcp\d|msvcr\d|concrt|vcomp|ucrtbased|vccorlib|vcamp|mfcm?\d|atl\d'
 $notWanted = if ($DotNet) { "^($redistributed)" } else { "^($redistributed|ucrtbase|api-ms-win-crt-)" }
 
 # Where an address of the loaded image is in the file.

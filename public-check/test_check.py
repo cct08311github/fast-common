@@ -316,11 +316,13 @@ class Push(Repository):
         for file, address in ((notices, PERSON), (paths, PERSON), (paths, listed), ("ocr/licenses/other.txt", listed)):
             with self.subTest(file, address=address):
                 self.commit({file: address})
-                code, said = self.run_check("tree")
-                self.assertEqual(code, 1, said)
-                self.assertIn(f"public-check: email: {file}:1", said)
-                self.back()
-                self.commit({".public-check-allow": allow})
+                try:
+                    code, said = self.run_check("tree")
+                    self.assertEqual(code, 1, said)
+                    self.assertIn(f"public-check: email: {file}:1", said)
+                finally:
+                    self.back()
+                    self.commit({".public-check-allow": allow})
 
     def test_the_shipped_hook_can_run(self):
         listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True)

@@ -56,7 +56,7 @@ A **run** is a `u16` with marks and a text. Marks: 1 inserted, 2 deleted, 4 hidd
 
 A **cell** is `u32` column from 1; `u8` kind: 0 empty, 1 number, 2 text, 3 yes or no, 4 error, 5 date as text; `u8` marks: 1 = the column is hidden, 2 = the formula is taken from another cell; `u32` index into the formats; text: stored value; text: formula; text: how it is shown, empty when that is the stored value. Only with mark 2 there follow `u32` row and `u32` column of the cell that the formula is taken from.
 
-A formula with mark 2 is given **as it stands in that other cell**; its relative references are not moved. So `A1+1` taken from B1 means `A2+1` in B2. Row and column are 0 when the other cell cannot be told: it is not there, comes later, or two cells before this one claim to be it. The formula is empty then, and nobody knows what this cell calculates. A cell sent before a second claim keeps the place it was given; section 2 says what that means for comparing.
+A formula with mark 2 is given **as it stands in that other cell**; its relative references are not moved. So `A1+1` taken from B1 means `A2+1` in B2. Row and column are 0 when the other cell cannot be told: it is not there, comes later, two cells before this one claim to be it, or this cell is not in the range (`ref`) that the original names. That range is one cell or two with a colon between them, top left first, without `$`; one that cannot be read, or in which the original itself does not stand, holds no cell. The formula is empty then, and nobody knows what this cell calculates. A cell sent before a second claim keeps the place it was given; section 2 says what that means for comparing.
 
 A cell with neither value nor formula is left out, also when it has a format. So is a row without cells.
 

@@ -169,13 +169,13 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var row = new List<RowCell>();
         var (hidden, ranges) = (new bool[Columns + 1], 0);
-        // The originals of shared formulas by their id; null when two cells claim to be it.
-        var shared = new Dictionary<uint, (string Text, int Row, int Column)?>();
+        // The originals of shared formulas by their id; null when nobody can tell which it is or what it is for.
+        var shared = new Dictionary<uint, (string Text, int Row, int Column, Area Area)?>();
         var (number, rowHidden, column, style) = (0, false, 0, 0);
         var (kind, value, formula, inner) = ("", new StringBuilder(), new StringBuilder(), new TextOfItem());
         StringBuilder? into = null;
         uint? sharedId = null;
-        var (isShared, hasRange, attributes) = (false, false, "");
+        var (isShared, range, attributes) = (false, default(Area?), "");
         var (hasValue, inCell, inRow) = (false, false, false);
         // What the cell has had already, and the length of its own text.
         var (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
@@ -189,17 +189,21 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             var text = formula.ToString();
             var marks = hidden[column] ? CellMarks.HiddenColumn : 0;
             var from = (Row: 0, Column: 0);
-            // A range claims to be the original, also without a text: then nobody can tell for this id.
-            var first = isShared && hasRange && sharedId is { } unclaimed && !shared.ContainsKey(unclaimed);
-            if (isShared && hasRange && sharedId is { } claimed) shared[claimed] = first && text.Length > 0 ? (text, number, column) : null;
+            // A range claims to be the original, also without a text: then nobody can tell for this id. Nor can anybody
+            // when the range of the first cannot be read or does not hold that cell itself.
+            var first = isShared && range is not null && sharedId is { } unclaimed && !shared.ContainsKey(unclaimed);
+            if (isShared && range is { } area && sharedId is { } claimed)
+                shared[claimed] = first && text.Length > 0 && area.Holds(number, column) ? (text, number, column, area) : null;
+            // The original this cell is taken from: none outside of its range.
+            var original = isShared && sharedId is { } id && shared.GetValueOrDefault(id) is { } known && known.Area.Holds(number, column) ? known : default((string Text, int Row, int Column, Area Area)?);
             // Some programs take the text of the original instead of this one, so such a cell must not look like any other.
             if (isShared && text.Length > 0 && !first)
-                answer.Note(NoteKind.Formula, $"{attributes} from={(sharedId is { } id && shared.GetValueOrDefault(id) is { } known ? CellName(known.Column, known.Row) : "0")}");
+                answer.Note(NoteKind.Formula, $"{attributes} from={(original is { } named ? CellName(named.Column, named.Row) : "0")}");
             if (isShared && text.Length == 0)
             {
                 // Also without a known original the cell is said to have a formula: it must not look like a plain value.
                 marks |= CellMarks.SharedFormula;
-                if (sharedId is { } used && shared.GetValueOrDefault(used) is { } original) (text, from) = (original.Text, (original.Row, original.Column));
+                if (original is { } taking) (text, from) = (taking.Text, (taking.Row, taking.Column));
             }
             var taken = marks.HasFlag(CellMarks.SharedFormula);
             if (!hasValue && text.Length == 0 && !taken) return;
@@ -249,7 +253,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                         var at = reader.GetAttribute("r") is { } place ? ColumnOf(place, number) : column + 1;
                         if (at <= column || at > Columns) throw RefusedException.Damaged;
                         (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Xml.Number(reader.GetAttribute("s")), null, false, true);
-                        (isShared, hasRange) = (false, false);
+                        (isShared, range) = (false, null);
                         (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
                         value.Clear();
                         formula.Clear();
@@ -268,10 +272,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                     {
                         if (form == "shared")
                         {
-                            (isShared, sharedId, hasRange) = (true, SharedId(reader.GetAttribute("si")), reader.GetAttribute("ref") is not null);
+                            (isShared, sharedId, range) = (true, SharedId(reader.GetAttribute("si")), reader.GetAttribute("ref") is { } cells ? Area.Of(cells) : null);
                             // Only a text of its own in a cell that is not the first original is noted. A sheet can have
                             // millions of shared formulas, so the note is made for those alone.
-                            var mayNote = !empty && !(hasRange && sharedId is { } own && !shared.ContainsKey(own));
+                            var mayNote = !empty && !(range is not null && sharedId is { } own && !shared.ContainsKey(own));
                             attributes = SpecialFormula(reader, column, number, mayNote);
                         }
                         else if (form != "normal") answer.Note(NoteKind.Formula, SpecialFormula(reader, column, number));
@@ -360,6 +364,32 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var (column, at) = (0, 0);
         for (; at < place.Length && at < 3 && place[at] is >= 'A' and <= 'Z'; at++) column = column * 26 + place[at] - 'A' + 1;
         return at > 0 && int.TryParse(place.AsSpan(at), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number == row ? column : throw RefusedException.Damaged;
+    }
+
+    /// <summary>The cells a shared formula is for. The default holds none.</summary>
+    private readonly record struct Area(int Top, int Left, int Bottom, int Right)
+    {
+        public bool Holds(int row, int column) => row >= Top && row <= Bottom && column >= Left && column <= Right;
+
+        /// <summary>That of "A1" or "A1:B2", top left first; the default for anything else.</summary>
+        public static Area Of(ReadOnlySpan<char> text)
+        {
+            var colon = text.IndexOf(':');
+            if (!Cell(colon < 0 ? text : text[..colon], out var top, out var left)) return default;
+            var (bottom, right) = (top, left);
+            if (colon >= 0 && !Cell(text[(colon + 1)..], out bottom, out right)) return default;
+            return top <= bottom && left <= right ? new(top, left, bottom, right) : default;
+        }
+
+        private static bool Cell(ReadOnlySpan<char> text, out int row, out int column)
+        {
+            var at = 0;
+            (row, column) = (0, 0);
+            for (; at < text.Length && at < 3 && char.IsAsciiLetter(text[at]); at++) column = column * 26 + (text[at] | 0x20) - 'a' + 1;
+            // No zero in front: a row is written in one way.
+            return column is > 0 and <= Columns && at < text.Length && text[at] != '0'
+                && int.TryParse(text[at..], NumberStyles.None, CultureInfo.InvariantCulture, out row) && row is > 0 and <= Rows;
+        }
     }
 
     /// <summary>The text of a shared text, a cell with its own text or a comment, without the help for reading it aloud.</summary>

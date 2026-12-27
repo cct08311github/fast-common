@@ -66,7 +66,8 @@ public sealed class OfficeTests
 
     private static string[] Sheet(string rows) => [.. Content(Make.Workbook($"<sheetData>{rows}</sheetData>"), "Workbook").Where(l => l.StartsWith("row ") || l.StartsWith("Formula "))];
 
-    private static string Original(string place, string formula, string id = "0") => $"<c r='{place}'><f t='shared' ref='{place}' si='{id}'>{formula}</f><v>1</v></c>";
+    /// <summary>Without a range it is that of the cell alone.</summary>
+    private static string Original(string place, string formula, string id = "0", string? range = null) => $"<c r='{place}'><f t='shared' ref='{range ?? place}' si='{id}'>{formula}</f><v>1</v></c>";
 
     private static string User(string place, string id = "0") => $"<c r='{place}'><f t='shared' si='{id}'/><v>1</v></c>";
 
@@ -75,13 +76,13 @@ public sealed class OfficeTests
     {
         // Not moved, and also a user with its start and end apart.
         Assert.Equal(["row 1 0 28:Number0 f0 '1' =A1+1 ~", "row 2 0 1:Number2 f0 '1' =A1+1 ~ <AB1 | 2:Number2 f0 '1' =A1+1 ~ <AB1"],
-            Sheet($"<row>{Original("AB1", "A1+1")}</row><row>{User("A2")}<c><f t='shared' si='0'></f><v>1</v></c></row>"));
+            Sheet($"<row>{Original("AB1", "A1+1", range: "A1:AB2")}</row><row>{User("A2")}<c><f t='shared' si='0'></f><v>1</v></c></row>"));
         // A second original: nobody can tell for the cells after it.
         Assert.Equal(["Formula C1 t=shared ref=C1 from=0", "Formula E1 t=shared ref=E1 from=0",
             "row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number0 f0 '1' =Y ~ | 4:Number2 f0 '1' = ~ <? | 5:Number0 f0 '1' =Z ~ | 6:Number2 f0 '1' = ~ <?"],
-            Sheet($"<row>{Original("A1", "X")}{User("B1")}{Original("C1", "Y")}{User("D1")}{Original("E1", "Z")}{User("F1")}</row>"));
+            Sheet($"<row>{Original("A1", "X", range: "A1:F1")}{User("B1")}{Original("C1", "Y")}{User("D1")}{Original("E1", "Z")}{User("F1")}</row>"));
         // The original comes after its user.
-        Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~"], Sheet($"<row>{User("A1")}{Original("B1", "X")}</row>"));
+        Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~"], Sheet($"<row>{User("A1")}{Original("B1", "X", range: "A1:B1")}</row>"));
         // Without an id on either side.
         Assert.Equal(["Formula A1 t=shared ref=A1 from=0", "row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
             Sheet("<row><c><f t='shared' ref='A1'>X</f><v>1</v></c><c><f t='shared'/><v>1</v></c></row>"));
@@ -96,8 +97,66 @@ public sealed class OfficeTests
         Assert.Equal(["Formula B1 t=shared ref=B1 from=0", "row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~ | 3:Number2 f0 '1' = ~ <?"],
             Sheet($"<row>{Claim}{Original("B1", "X")}{User("C1")}</row>"));
         Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number2 f0 '1' = ~ <? | 4:Number2 f0 '1' = ~ <?"],
-            Sheet($"<row>{Original("A1", "X")}{User("B1")}{Claim}{User("D1")}</row>"));
+            Sheet($"<row>{Original("A1", "X", range: "A1:D1")}{User("B1")}{Claim}{User("D1")}</row>"));
     }
+
+    [Theory]
+    [InlineData("A1:B1")]
+    [InlineData("a1:b1")]
+    [InlineData("A1:XFD1048576")]
+    public void A_cell_in_the_range_takes_the_shared_formula(string range) =>
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1"], Sheet($"<row>{Original("A1", "X", range: range)}{User("B1")}</row>"));
+
+    /// <summary>Also a range that cannot be read, or without the original, leaves the formula of the others unknown.</summary>
+    [Theory]
+    [InlineData("A1")]
+    [InlineData("a1")]
+    [InlineData("A1:A2")]
+    [InlineData("B1:C1")]
+    [InlineData("A2:B2")]
+    [InlineData("")]
+    [InlineData("x")]
+    [InlineData("A0")]
+    [InlineData("A01:B1")]
+    [InlineData("B2:A1")]
+    [InlineData("B1:A1")]
+    [InlineData("$A$1")]
+    [InlineData("$A$1:$B$1")]
+    [InlineData("XFE1")]
+    [InlineData("A1:XFE1")]
+    [InlineData("A1:AAAA1")]
+    [InlineData("A1:B1048577")]
+    [InlineData("A1:B4294967297")]
+    [InlineData("A1:")]
+    [InlineData("A1:B1:C1")]
+    [InlineData("A:B")]
+    [InlineData("1:1")]
+    public void A_cell_outside_of_the_range_does_not_take_the_shared_formula(string range) =>
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"], Sheet($"<row>{Original("A1", "X", range: range)}{User("B1")}</row>"));
+
+    [Fact]
+    public void The_range_of_a_shared_formula_ends_at_its_last_row_and_column()
+    {
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~", "row 2 0 1:Number2 f0 '1' =X ~ <A1", "row 3 0 1:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row>{Original("A1", "X", range: "A1:A2")}</row><row>{User("A2")}</row><row>{User("A3")}</row>"));
+        // Left of it.
+        Assert.Equal(["row 1 0 2:Number0 f0 '1' =X ~", "row 2 0 1:Number2 f0 '1' = ~ <? | 2:Number2 f0 '1' =X ~ <B1"],
+            Sheet($"<row>{Original("B1", "X", range: "B1:B2")}</row><row>{User("A2")}{User("B2")}</row>"));
+    }
+
+    [Fact]
+    public void A_cell_in_the_ranges_of_two_originals_takes_neither() =>
+        Assert.Equal(["row 1 0 1:Empty2 f0 '' = ~ <? | 2:Number0 f0 '1' =X ~ | 3:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row><c><f t='shared' ref='A1:C1' si='0'/></c>{Original("B1", "X", range: "B1:C1")}{User("C1")}</row>").Where(l => l.StartsWith("row ")));
+
+    [Fact]
+    public void Workbooks_that_differ_in_a_range_alone_do_not_look_the_same() =>
+        Differ(Row(Original("A1", "X", range: "A1:B1") + User("B1")), Row(Original("A1", "X") + User("B1")));
+
+    [Fact]
+    public void A_shared_formula_with_its_own_text_outside_of_the_range_is_taken_from_nowhere() =>
+        Assert.Equal(["Formula B1 t=shared from=A1", "Formula C1 t=shared from=0"],
+            Sheet($"<row>{Original("A1", "X", range: "A1:B1")}<c><f t='shared' si='0'>Y</f></c><c><f t='shared' si='0'>Z</f></c></row>").Where(l => l.StartsWith("Formula ")));
 
     [Fact]
     public void Formulas_of_a_special_kind_are_noted()
@@ -110,8 +169,8 @@ public sealed class OfficeTests
     [InlineData("<c><v>1</v></c>", "<c t='str'><v>1</v></c>")]
     [InlineData("<c><f>A1</f><v>1</v></c>", "<c><f t='array' ref='A1'>A1</f><v>1</v></c>")]
     [InlineData("<c><f t='dataTable' ref='A1' r1='B1'/><v>1</v></c>", "<c><f t='dataTable' ref='A1' r1='B2'/><v>1</v></c>")]
-    [InlineData("<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' ref='B1' si='1'>X</f></c><c><f t='shared' si='0'/></c>",
-        "<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' ref='B1' si='1'>X</f></c><c><f t='shared' si='1'/></c>")]
+    [InlineData("<c><f t='shared' ref='A1:C1' si='0'>X</f></c><c><f t='shared' ref='B1:C1' si='1'>X</f></c><c><f t='shared' si='0'/></c>",
+        "<c><f t='shared' ref='A1:C1' si='0'>X</f></c><c><f t='shared' ref='B1:C1' si='1'>X</f></c><c><f t='shared' si='1'/></c>")]
     public void Different_cells_do_not_look_the_same(string one, string other) => Differ(Make.Workbook($"<sheetData><row>{one}</row></sheetData>"), Make.Workbook($"<sheetData><row>{other}</row></sheetData>"));
 
     [Fact]
@@ -384,10 +443,10 @@ public sealed class OfficeTests
     public void Notes_of_shared_formulas_with_their_own_text()
     {
         Assert.Equal(["Formula B1 t=shared from=A1", "Formula C1 t=shared ref=C1:C2 dt2D=1 aca=0 from=0", "Formula D1 t=shared from=0"],
-            Sheet($"<row>{Original("A1", "X")}<c><f t='shared' si='0'>Y</f></c><c><f aca='0' dt2D='1' ref='C1:C2' si='0' t='shared'>Z</f></c><c><f t='shared' si='0'>W</f></c></row>")
+            Sheet($"<row>{Original("A1", "X", range: "A1:D1")}<c><f t='shared' si='0'>Y</f></c><c><f aca='0' dt2D='1' ref='C1:C2' si='0' t='shared'>Z</f></c><c><f t='shared' si='0'>W</f></c></row>")
                 .Where(l => l.StartsWith("Formula ")));
         // Before its original nobody can tell.
-        Assert.Equal(["Formula A1 t=shared from=0"], Sheet($"<row><c><f t='shared' si='0'>Y</f></c>{Original("B1", "X")}</row>").Where(l => l.StartsWith("Formula ")));
+        Assert.Equal(["Formula A1 t=shared from=0"], Sheet($"<row><c><f t='shared' si='0'>Y</f></c>{Original("B1", "X", range: "A1:B1")}</row>").Where(l => l.StartsWith("Formula ")));
     }
 
     [Theory]
@@ -516,7 +575,7 @@ public sealed class OfficeTests
             Content(Make.Word($"<mc:AlternateContent><mc:Choice Requires='wps'>{inner}<w:p><w:r><w:t>b</w:t></w:r></w:p></mc:Choice></mc:AlternateContent><mc:AlternateContent/>"), "Word"));
     }
 
-    private const string Path = "xmlns:p='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'";
+    private const string PathNamespace = "xmlns:p='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'";
 
     private static byte[] Moved(string content, string fallback = "") => Make.Workbook("<sheetData/>",
         before: $"<mc:AlternateContent {Compatibility}><mc:Choice Requires='x'>{content}</mc:Choice>{fallback}</mc:AlternateContent>");
@@ -524,7 +583,7 @@ public sealed class OfficeTests
     [Fact]
     public void Only_the_folder_that_Excel_names_is_not_noted()
     {
-        static string Folder(string url) => $"\n  <p:absPath url='{url}' {Path}/>\n";
+        static string Folder(string url) => $"\n  <p:absPath url='{url}' {PathNamespace}/>\n";
         Assert.Equal(["formats General", "Sheet 0 一", "Sheet 2 二"], Content(Moved(Folder("C:\\a\\")), "Workbook"));
         Assert.Equal(Blocks.Of(Moved(Folder("C:\\a\\"))).Where(l => !l.StartsWith("part ")), Blocks.Of(Moved(Folder("D:\\b\\"))).Where(l => !l.StartsWith("part ")));
     }
@@ -539,28 +598,28 @@ public sealed class OfficeTests
     [InlineData("", "")]
     [InlineData("<p:absPath url='a' {0}/>", "<mc:Fallback/>")]
     public void Anything_beside_the_folder_is_noted(string content, string fallback) =>
-        Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, Path), fallback), "Workbook"));
+        Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, PathNamespace), fallback), "Workbook"));
 
     [Theory]
     [InlineData("x", "<mc:Choice Requires='new'/>")]
     [InlineData("x new", "")]
     public void Another_unknown_namespace_beside_the_folder_is_noted(string requires, string other)
     {
-        var lines = Content(Make.Workbook("<sheetData/>", before: $"<mc:AlternateContent {Compatibility} xmlns:new='urn:new'><mc:Choice Requires='{requires}'><p:absPath url='a' {Path}/></mc:Choice>{other}</mc:AlternateContent>"), "Workbook");
+        var lines = Content(Make.Workbook("<sheetData/>", before: $"<mc:AlternateContent {Compatibility} xmlns:new='urn:new'><mc:Choice Requires='{requires}'><p:absPath url='a' {PathNamespace}/></mc:Choice>{other}</mc:AlternateContent>"), "Workbook");
         Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:new"], lines.Where(l => l.StartsWith("UnknownForm ")));
     }
 
     [Fact]
     public void The_folder_that_is_left_out_does_not_count_as_told()
     {
-        var folder = Forms($"<p:absPath url='a' {Path}/>");
+        var folder = Forms($"<p:absPath url='a' {PathNamespace}/>");
         var lines = Content(Make.Workbook("<sheetData/>", before: folder + Forms("<definedNames/>") + folder), "Workbook");
         Assert.Single(lines, "UnknownForm urn:x");
     }
 
     [Fact]
     public void The_folder_is_noted_outside_of_the_main_part_of_a_workbook() =>
-        Assert.Contains("UnknownForm urn:x", Content(Make.Workbook($"<sheetData>{Forms($"<p:absPath url='a' {Path}/>")}</sheetData>"), "Workbook"));
+        Assert.Contains("UnknownForm urn:x", Content(Make.Workbook($"<sheetData>{Forms($"<p:absPath url='a' {PathNamespace}/>")}</sheetData>"), "Workbook"));
 
     [Fact]
     public void Forms_in_the_styles_of_a_document()
@@ -627,12 +686,12 @@ public sealed class OfficeTests
     [Fact]
     public void The_id_of_a_shared_formula_is_a_number()
     {
-        static string Claim(string place, string id) => $"<c r='{place}'><f t='shared' ref='{place}' si='{id}'>X</f></c>";
+        static string Claim(string place, string id, string? range = null) => $"<c r='{place}'><f t='shared' ref='{range ?? place}' si='{id}'>X</f></c>";
         // One id, however it is written: the second claim is noted and the user after it knows nothing.
         Assert.Equal(["Formula B1 t=shared ref=B1 from=0", "row 1 0 1:Empty0 f0 '' =X ~ | 2:Empty0 f0 '' =X ~ | 3:Empty2 f0 '' = ~ <?"],
-            Sheet($"<row>{Claim("A1", "0")}{Claim("B1", "00")}<c><f t='shared' si='0'/></c></row>"));
+            Sheet($"<row>{Claim("A1", "0", "A1:C1")}{Claim("B1", "00")}<c><f t='shared' si='0'/></c></row>"));
         Assert.Equal(["row 1 0 1:Empty0 f0 '' =X ~ | 2:Empty2 f0 '' =X ~ <A1"],
-            Sheet($"<row>{Claim("A1", " &#9;4294967295&#13;&#10;")}<c><f t='shared' si='4294967295'/></c></row>"));
+            Sheet($"<row>{Claim("A1", " &#9;4294967295&#13;&#10;", "A1:B1")}<c><f t='shared' si='4294967295'/></c></row>"));
         // Without one nothing is known, also with a range.
         Assert.Equal(["row 1 0 1:Empty2 f0 '' = ~ <? | 2:Empty2 f0 '' = ~ <?"], Sheet("<row><c><f t='shared' ref='A1'/></c><c><f t='shared'/></c></row>"));
     }
@@ -652,7 +711,7 @@ public sealed class OfficeTests
     [Fact]
     public void A_cell_before_a_second_claim_keeps_its_place() =>
         Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1", "Formula A2 t=shared ref=A2 from=0", "row 2 0 1:Number0 f0 '1' =Y ~"],
-            Sheet($"<row>{Original("A1", "X")}{User("B1")}</row><row>{Original("A2", "Y")}</row>"));
+            Sheet($"<row>{Original("A1", "X", range: "A1:B2")}{User("B1")}</row><row>{Original("A2", "Y")}</row>"));
 
     [Fact]
     public void Rich_texts_in_all_three_places()

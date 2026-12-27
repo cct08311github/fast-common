@@ -25,6 +25,7 @@
 - 用 C# `PipeServer` 的工具必須換到 `cc4c323` 或之後。
 - `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`，有 `UnknownForm` 時不可說兩份文件相同。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。
+- 收件端現在拿到整個要求，含編號：Rust 的 `Receiver::take(Request)` 與 `Incoming::Mine(Request, Reply)`，C# 的 `IReceiver.Take(Request)` 與 `StandardRequest.Request`（原本是 `Action`）。答案的編號仍由函式庫填。用 `--request` 啟動時，輸入 5 秒沒有結束就以結束碼 2 結束；轉送 `status`、`search` 最多等 1 秒。
 - Rust 的 `Action` 多了 `HideResults`、`QuickNote`；沒有萬用分支的 `match` 要補上。
 - C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64` 與 `linux-x64`，`publish -r` 只能用這兩個；要單獨還原時用 `-p:RuntimeIdentifier=`，不要用 `restore -r`。更新套件時要加 `-p:RestoreLockedMode=false`。使用這些 C# 專案的工具，`global.json` 也要固定在相同的 SDK（10.0.116），並和本儲存庫一起換版，否則鎖定還原會失敗；不要因此關掉鎖定。
 - `CommandAction` 多一個 `InputFocus`：把焦點交給輸入框。沒有萬用分支的 `match` 要補上。
