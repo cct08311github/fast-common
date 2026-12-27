@@ -1,4 +1,5 @@
-# RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS replace these flags, so the pack scripts stop when either is set.
+# The environment can replace these flags, so sandbox/own-flags.ps1 stops a build when it could. Cargo's settings files
+# can as well, so sandbox/check-flags.ps1 looks at what was built.
 # DEPENDENTLOADFLAG is only for libraries that are linked, not for those loaded while running.
 [target.x86_64-pc-windows-msvc]
 rustflags = [

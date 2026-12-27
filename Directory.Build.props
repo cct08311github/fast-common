@@ -9,8 +9,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <!-- A build for one system needs packages that no lock file names, so its script restores in locked mode before; renew lock files with -p:RestoreLockedMode=false. -->
-    <RestoreLockedMode Condition="'$(RuntimeIdentifier)' == '' and '$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
+    <!-- Every lock file also names what a build for Windows needs, so publishing checks it too. Renew with -p:RestoreLockedMode=false. -->
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">win-x64</RuntimeIdentifiers>
+    <RestoreLockedMode Condition="'$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>

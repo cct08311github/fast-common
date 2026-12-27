@@ -157,8 +157,9 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore Fast.slnx --locked-mode
+      - run: ./sandbox/own-flags.ps1
       - run: cargo build --locked --release -p fast-sandbox -p without-com
-      # In this order: publishing for one system changes what has been restored.
+      - run: ./sandbox/check-flags.ps1 -File target/release/fast_sandbox.dll
       - run: dotnet build read/tests -c Release --no-restore
       - run: dotnet build ocr/tests -c Release --no-restore
       - run: dotnet build page/tests -c Release --no-restore

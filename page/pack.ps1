@@ -1,15 +1,12 @@
 # Builds FastPage and puts everything that it needs next to it.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
-# Cargo would ignore the flags of .cargo/config.toml: static runtime, control flow guard, load only from the system folder.
-if ($null -ne $env:RUSTFLAGS -or $null -ne $env:CARGO_ENCODED_RUSTFLAGS) { throw 'Unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS first.' }
+& "$PSScriptRoot/../sandbox/own-flags.ps1"
 $folder = "$Output/FastPage"
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
-# Not while publishing: for one system it needs packages that a lock file does not have.
-dotnet restore "$PSScriptRoot/reader" --locked-mode
-if ($LASTEXITCODE -ne 0) { throw 'The packages are not the ones in the lock file.' }
-dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
+& "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$PSScriptRoot/../target/release/without_windows.dll"
+dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 
 # The package has PDFium, but not its licences and those of what is compiled into it.
