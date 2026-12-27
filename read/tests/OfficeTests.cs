@@ -935,7 +935,6 @@ public sealed class OfficeTests
     [InlineData($"<x:a {Other}><comment ref='A1'/></x:a>")]
     public void A_wrapped_comment_is_refused(string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments("", comments)));
 
-    /// <summary>A workbook with <paramref name="content"/> in one of the places of which a part has only so many.</summary>
     [Theory]
     [InlineData("shared")]
     [InlineData("inline")]
@@ -954,6 +953,7 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", Blocks.Of(In(place, $"<r><t>a</t>{help}</r>")));
     }
 
+    /// <summary>A workbook with <paramref name="content"/> in one of the places of which a part has only so many.</summary>
     private static byte[] In(string place, string content) => place switch
     {
         "workbook" => Make.Workbook("<sheetData/>", before: content),

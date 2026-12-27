@@ -243,8 +243,9 @@ public sealed class PipeTests
         {
             await process.StandardInput.BaseStream.WriteAsync(big.ToText().Text!, stop);
             process.StandardInput.Close();
-            // However long the start takes, the time for writing the answer has begun once the pipe answers. Asking
-            // through the pipe does not read what the program printed, so that pipe stays full.
+            // Writing the answer begins soon after the pipe answers, as the server is there just before; the sixth second
+            // below, one more than the writing may take, is left for that. Asking through the pipe does not read what the
+            // program printed, so that pipe stays full.
             var waited = Stopwatch.StartNew();
             while ((await PipeClient.Ask(program, file, Word with { Id = "poll" })).Delivery != Delivery.Answered)
             {
@@ -254,7 +255,9 @@ public sealed class PipeTests
             // Longer than it may wait for the answer to be read.
             await Task.Delay(6000, stop);
             Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word with { Id = "end" })).Delivery);
-            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+            // The program waits for "end" only once the answer is written or given up, and ends 2 s later: should writing
+            // be allowed much longer, it is still writing and this fails.
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(5), stop);
             Assert.Equal(0, process.ExitCode);
             // Only a part of the answer got out, so the program did meet a pipe that was full.
             Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)).Length, 1, 199_999);

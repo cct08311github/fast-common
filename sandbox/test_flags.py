@@ -20,13 +20,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent / "artifacts" / "flags-test"
 
-# Runs the cases one after the other. The made up repositories lie inside the real one, whose settings file and any
-# above it are in their way up; unless a case asks for them, settings files outside of the test are hidden.
+# Runs the cases one after the other and writes what came of them beside the file of the cases. The made up repositories
+# lie inside the real one, whose settings file and any above it are in their way up; unless a case asks for them,
+# settings files outside of the test are hidden.
 DRIVER = r"""
 param($Cases)
 $ErrorActionPreference = 'Stop'
-# The results are read as UTF-8, which Windows need not write by itself.
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 function global:Test-Path {
     # Stands in for no more than the scripts use: anything else is an error rather than left out unnoticed.
     [CmdletBinding(PositionalBinding = $false)]
@@ -63,13 +62,19 @@ foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHas
     $global:asked = $null
     # As a caller would have it that does not set it, so that the script has to stop by its own setting.
     $ErrorActionPreference = 'Continue'
-    try { $results[$case.name] = @{ passed = $true; said = "$(& $case.script @arguments)" } }
+    try {
+        # An error that does not stop the script fails the case as well, and is said behind the rest.
+        $out = @(& $case.script @arguments 2>&1)
+        $errors = @($out | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
+        $rest = @($out | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
+        $results[$case.name] = @{ passed = -not $errors; said = "$($rest + $errors)" }
+    }
     catch { $results[$case.name] = @{ passed = $false; said = "$_" } }
     finally { $ErrorActionPreference = 'Stop' }
     if ($global:asked) { $results["asked in $($case.name)"] = $global:asked }
     foreach ($name in $before.Keys) { Set-Or-Remove $name $before[$name] }
 }
-ConvertTo-Json $results
+ConvertTo-Json $results | Set-Content -LiteralPath (Join-Path (Split-Path $Cases) 'results.json') -Encoding utf8NoBOM
 """
 
 
@@ -99,12 +104,15 @@ def run(folder, cases, **environment):
         raise AssertionError("pwsh is needed and was not found")
     (folder / "driver.ps1").write_text(DRIVER, "utf-8")
     (folder / "cases.json").write_text(json.dumps(cases), "utf-8")
+    results = folder / "results.json"
+    results.unlink(missing_ok=True)
     done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", folder / "driver.ps1", folder / "cases.json"],
                           env={**clean_environment(), "FLAGS_TEST": str(folder), **environment},
-                          capture_output=True, encoding="utf-8", timeout=300)
-    if done.returncode != 0:
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+    # What the scripts print does not get into the results, and helps only to see why there are none.
+    if done.returncode != 0 or not results.is_file():
         raise AssertionError(f"pwsh failed: {done.stdout}{done.stderr}")
-    return json.loads(done.stdout)
+    return json.loads(results.read_text("utf-8"))
 
 
 def setUpModule():
@@ -267,6 +275,16 @@ PROGRAMS = {
     # The entries are all there, but Windows does not look at those beyond the number.
     "short-count": (patched(LISTED_AT, 10), False, "cannot be checked. Its header does not list all tables."),
 }
+
+
+class Driver(unittest.TestCase):
+    def test_errors_that_do_not_stop_and_what_goes_to_the_console(self):
+        folder = fresh("driver")
+        (folder / "error.ps1").write_text("Write-Error 'x'\n'done'", "utf-8")
+        (folder / "host.ps1").write_text("Write-Host 'shown'\n'done'", "utf-8")
+        results = run(folder, [{"name": name, "script": str(folder / f"{name}.ps1"), "arguments": {}, "cwd": str(folder),
+                                "env": {}, "real": True, "compiler": COMPILER} for name in ("error", "host")])
+        self.assertEqual(results, {"error": {"passed": False, "said": "done x"}, "host": {"passed": True, "said": "done"}})
 
 
 class CheckFlags(unittest.TestCase):
@@ -454,6 +472,7 @@ function global:Invoke-WebRequest($Uri, $OutFile) {
 }
 # The sums that the scripts expect of the downloads; any two other files are alike.
 function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algorithm) {
+    if ($Algorithm -and $Algorithm -ne 'SHA256') { throw "Get-FileHash was asked for $Algorithm." }
     $file = "$Path$LiteralPath" -replace '\\', '/'
     $leaf = Split-Path $file -Leaf
     Add-Content -LiteralPath $global:log "sum|$file"
@@ -464,7 +483,8 @@ function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algo
         'pdfium-8230.tgz' { '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa' }
         default { 'a' * 64 }
     } }
-    [pscustomobject]@{ Path = "$Path$LiteralPath"; Hash = $sum }
+    # In capitals, as the real one gives them.
+    [pscustomobject]@{ Path = "$Path$LiteralPath"; Hash = $sum.ToUpperInvariant() }
 }
 # What lists the finished folder at the end.
 if ($Fail -eq 'listing') { function global:Get-ChildItem { throw 'Nothing is listed.' } }
@@ -737,6 +757,11 @@ class Pack(unittest.TestCase):
                 self.assertIn(said, self.results[name]["said"])
                 self.assertEqual(self.made(name), [])
                 self.folders_of_the_person_stay(name)
+                # An archive that was there stays, unless it is not what was expected.
+                if kind.split("-")[0] in self.ARCHIVES and not kind.endswith("-download"):
+                    archive = self.ARCHIVES[kind.split("-")[0]]
+                    self.assertEqual((self.folder / name / "artifacts" / archive).exists(),
+                                     fail != f"sum of artifacts/{archive}")
                 # Nothing is done after what failed.
                 end = next(i for i, call in enumerate(self.CALLS[kind], 1) if call.startswith(last))
                 self.assertEqual(self.calls(name), self.CALLS[kind][:end])
