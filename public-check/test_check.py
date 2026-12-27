@@ -280,7 +280,31 @@ class Push(Repository):
         self.assertEqual(hook("tree")[0], 0)
         new = self.commit({"a.txt": SAMPLE})
         code, said = hook("origin", str(self.remote), given=f"refs/heads/main {new} refs/heads/main {'0' * 40}\n")
+        self.assertEqual(code, 1, said)
         self.assertIn("public-check: secret: a.txt:1", said)
+
+    def stand_ins(self, **scripts):
+        """Programs that are found before the real ones."""
+        place = self.place / "stand-ins"
+        place.mkdir()
+        for name, script in scripts.items():
+            (place / name).write_text(f"#!/bin/sh\n{script}\n", newline="\n")
+            (place / name).chmod(0o755)
+        return {"PATH": f"{place}{os.pathsep}{os.environ['PATH']}"}
+
+    def test_the_hook_passes_over_a_python3_that_fails(self):
+        path = self.stand_ins(python3="exit 9", python=f'echo "the other one" >&2\nexec \'{Path(sys.executable).as_posix()}\' "$@"')
+        self.commit({"a.txt": "clean"})
+        self.assertIn("the other one", self.passes(**path))
+        self.commit({"a.txt": SAMPLE})
+        self.refused("secret: a.txt:1", **path)
+
+    def test_the_hook_refuses_without_python_3(self):
+        # Python 2 answers the question about its version with 1.
+        path = self.stand_ins(python3="exit 1", python="exit 1")
+        done = subprocess.run(["sh", str(self.hook), "tree"], cwd=self.repo, capture_output=True, text=True, env=self.environment(**path))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("public-check: needs Python 3", done.stderr)
 
     def test_the_shipped_exceptions_for_addresses_are_narrow(self):
         allow = (HERE.parent / ".public-check-allow").read_bytes()
