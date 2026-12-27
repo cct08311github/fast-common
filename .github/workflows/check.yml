@@ -159,7 +159,7 @@ jobs:
       - run: dotnet build read/tests -c Release --no-restore
       - run: dotnet build ocr/tests -c Release --no-restore
       - run: dotnet build page/tests -c Release --no-restore
-      - run: dotnet publish read/reader -c Release -r win-x64 -o artifacts/FastRead
+      - run: dotnet publish read/reader --no-restore -c Release -r win-x64 -o artifacts/FastRead
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.ocr-runtime.outputs.artifact != ''
         with:

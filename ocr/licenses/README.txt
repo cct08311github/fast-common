@@ -11,5 +11,8 @@ PP-OCRv6 small, the detection and the recognition network. Copyright PaddlePaddl
 The list of simplified characters with their traditional forms was made from the dictionary data of OpenCC, Apache
 License 2.0 (Apache-2.0.txt), https://github.com/BYVoid/OpenCC. Only entries for single characters were kept.
 
+.NET runtime, compiled into the program, Copyright (c) .NET Foundation and Contributors, MIT license: dotnet-LICENSE.txt and
+dotnet-NOTICES.txt.
+
 Microsoft Visual C++ Runtime, Copyright (c) Microsoft Corporation, distributed under the terms for distributable code of
 Microsoft Visual Studio.

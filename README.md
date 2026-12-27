@@ -22,4 +22,4 @@ FastRead and FastOcr run in the container only. Until a computer has shown that 
 
 Changes from outside are not accepted. The tools are made for one user, and every line is reviewed before it is used.
 
-MIT License. 本專案採用 MIT 授權。Parts from others keep their own licences, see `data/licenses/`, `ocr/licenses/` and `probe/licenses.txt`.
+MIT License. 本專案採用 MIT 授權。Parts from others keep their own licences, see `data/licenses/`, `ocr/licenses/`, `sandbox/csharp/dotnet-LICENSE.txt` and `probe/licenses.txt`.

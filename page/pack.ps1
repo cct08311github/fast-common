@@ -4,7 +4,9 @@ $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastPage"
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
-dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
+dotnet restore "$PSScriptRoot/reader" --locked-mode
+if ($LASTEXITCODE -ne 0) { throw 'The packages are not the ones in the lock file.' }
+dotnet publish "$PSScriptRoot/reader" --no-restore -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 
 # The package has PDFium, but not its licences and those of what is compiled into it.
@@ -15,7 +17,8 @@ New-Item "$Output/pdfium" -ItemType Directory -Force | Out-Null
 tar -xf $pdfium -C "$Output/pdfium"
 if ($LASTEXITCODE -ne 0) { throw 'The licences cannot be unpacked.' }
 if ((Get-FileHash "$Output/pdfium/bin/pdfium.dll").Hash -ne (Get-FileHash "$folder/pdfium.dll").Hash) { throw 'The licences belong to another PDFium.' }
-Copy-Item "$Output/pdfium/licenses" "$folder/licenses/pdfium" -Recurse -Force
+New-Item "$folder/licenses/pdfium" -ItemType Directory -Force | Out-Null
+Copy-Item "$Output/pdfium/licenses/*" "$folder/licenses/pdfium" -Force
 
 foreach ($name in 'gdi32', 'user32') { Copy-Item "$PSScriptRoot/../target/release/without_windows.dll" "$folder/$name.dll" }
 Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

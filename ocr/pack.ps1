@@ -16,7 +16,9 @@ if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
 & "$PSScriptRoot/../sandbox/check-reader.ps1" $native
 cargo build --locked --release -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
-dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
+dotnet restore "$PSScriptRoot/reader" --locked-mode
+if ($LASTEXITCODE -ne 0) { throw 'The packages are not the ones in the lock file.' }
+dotnet publish "$PSScriptRoot/reader" --no-restore -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
 Copy-Item -LiteralPath $native -Destination "$folder/onnxruntime.dll" -Force
