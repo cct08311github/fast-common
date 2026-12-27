@@ -13,4 +13,8 @@
     <!-- Libraries come from the folder of Windows only. -->
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
   </ItemGroup>
+  <!-- The runtime of .NET is compiled into the program. -->
+  <Target Name="AddLicenses" AfterTargets="Publish">
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)dotnet-LICENSE.txt;$(RuntimePackagePath)/THIRD-PARTY-NOTICES.TXT" DestinationFiles="$(PublishDir)licenses/dotnet-LICENSE.txt;$(PublishDir)licenses/dotnet-NOTICES.txt" />
+  </Target>
 </Project>

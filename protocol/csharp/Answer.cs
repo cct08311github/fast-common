@@ -18,7 +18,7 @@ public enum Code : uint
     CheckFailed = 8,
 }
 
-/// <param name="Message">Shown as plain text only.</param>
+/// <param name="Message">Shown as plain text only. One that was read is safe to show, see <see cref="Shown"/>.</param>
 public sealed record Answer(Code Code, string Message = "", JsonObject? Result = null)
 {
     public byte[] ToText(string requestId)
@@ -41,7 +41,23 @@ public sealed record Answer(Code Code, string Message = "", JsonObject? Result =
         if (message is null || (fields.ContainsKey("result") && fields["result"] is not JsonObject)) return null;
         var result = fields["result"] as JsonObject;
         fields.Remove("result");
-        return new((Code)code, message, result);
+        return new((Code)code, Shown(message), result);
+    }
+
+    /// <summary>
+    /// A text of another program as it may be shown, such as the name of something found: at most 1,000 characters, and a
+    /// sign in place of each one that would steer the text instead of standing in it.
+    /// </summary>
+    public static string Shown(string text)
+    {
+        const int most = 1000;
+        var shown = new System.Text.StringBuilder();
+        foreach (var rune in text.EnumerateRunes().Take(most))
+        {
+            var steers = System.Text.Rune.IsControl(rune) || rune.Value is 0x61C or 0x200E or 0x200F or >= 0x2028 and <= 0x202E or >= 0x2066 and <= 0x206F;
+            shown.Append((steers ? System.Text.Rune.ReplacementChar : rune).ToString());
+        }
+        return shown.ToString();
     }
 
     private static long? Number(JsonNode? node) => node?.GetValueKind() == JsonValueKind.Number ? node.GetValue<long>() : null;

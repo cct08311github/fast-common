@@ -137,13 +137,14 @@ public static partial class PipeClient
 
     /// <summary>
     /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
-    /// --request it goes on as the window. No output when it takes too long or prints too much.
+    /// --request it goes on as the window, and so it starts in its own folder and does not hold on to the one of this program.
+    /// No output when it takes too long or prints too much; two threads and the pipes stay until it closes them.
     /// </summary>
     private static async Task<(bool Started, byte[]? Output)> Run(string file, string argument, byte[] input)
     {
         if (!Path.IsPathFullyQualified(file)) return (false, null);
         using var process = new Process();
-        process.StartInfo = new(file, [argument]) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false };
+        process.StartInfo = new(file, [argument]) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file) };
         try { process.Start(); }
         catch (Win32Exception) { return (false, null); }
         using var clock = new CancellationTokenSource(Starting);

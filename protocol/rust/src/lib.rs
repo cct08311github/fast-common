@@ -6,7 +6,7 @@ mod text;
 #[cfg(windows)]
 mod windows;
 
-pub use answer::{Answer, Code};
+pub use answer::{shown, Answer, Code};
 pub use path::is_accepted as is_path_accepted;
 pub use request::*;
 #[cfg(windows)]

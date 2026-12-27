@@ -57,7 +57,7 @@ The receiver checks in this order and answers with the first thing that is wrong
 {"version":1,"request_id":"7f3a","code":0,"message":"","result":{}}
 ```
 
-`message` and `result` may be missing. `request_id` is that of the request, or empty when it could not be read. The caller reads the answer as strictly as the receiver reads the request, refuses another `request_id`, and shows `message` only as plain text of at most 1,000 characters.
+`message` and `result` may be missing. `request_id` is that of the request, or empty when it could not be read. The caller reads the answer as strictly as the receiver reads the request, refuses another `request_id`, and shows `message` only as plain text of at most 1,000 characters, with a sign in place of control and direction characters.
 
 | Code | Meaning |
 |---|---|
@@ -149,7 +149,7 @@ It does not check which program the caller is.
 
 **A program raised by User Account Control** (token of type `TokenElevationTypeFull`, or a type that cannot be read) makes no pipe, sends nothing and takes no request. Where User Account Control is switched off the type is `Default` and everything works as usual.
 
-The other program is found by the full path the user has set, or in the same installation folder. Never through PATH or the current folder.
+The other program is found by the full path the user has set, or in the same installation folder. Never through PATH or the current folder. It is started with its own folder as the current one.
 
 **What this does not protect against:** another program of the same user. It can start these programs with a path anyway and can, with effort, pretend to be one of them. Safety comes from actions that do no harm and from distrusting everything that is received, not from knowing who sent it.
 

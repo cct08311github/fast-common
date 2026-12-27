@@ -163,13 +163,19 @@ fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf)> {
 }
 
 /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
-/// `--request` it goes on as the window. None when it takes too long or prints too much.
+/// `--request` it goes on as the window, and so it starts in its own folder and does not hold on to the one of this
+/// program. None when it takes too long or prints too much; two threads and the pipes stay until it closes them.
 fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) -> io::Result<Option<Vec<u8>>> {
     if !file.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut child =
-        Command::new(file).arg(argument).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut child = Command::new(file)
+        .arg(argument)
+        .current_dir(file.parent().ok_or(io::ErrorKind::InvalidInput)?)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
     let (sending, mut printing) = (child.stdin.take(), child.stdout.take());
     std::thread::spawn(move || {
         if let (Some(mut pipe), Some(input)) = (sending, input) {

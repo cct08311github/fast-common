@@ -23,7 +23,7 @@ impl Code {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub code: Code,
-    /// Shown as plain text only.
+    /// Shown as plain text only. One that was read is safe to show, see [`shown`].
     pub message: String,
     pub result: Map<String, Value>,
 }
@@ -66,7 +66,7 @@ impl Answer {
         }
         let message = match fields.remove("message") {
             None => String::new(),
-            Some(Value::String(message)) => message,
+            Some(Value::String(message)) => shown(&message),
             Some(_) => return None,
         };
         let result = match fields.remove("result") {
@@ -76,4 +76,15 @@ impl Answer {
         };
         Some(Self { code, message, result })
     }
+}
+
+/// A text of another program as it may be shown, such as the name of something found: at most 1,000 characters, and a
+/// sign in place of each one that would steer the text instead of standing in it.
+pub fn shown(text: &str) -> String {
+    const MOST: usize = 1000;
+    let steers = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{206F}')
+    };
+    text.chars().take(MOST).map(|c| if steers(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }

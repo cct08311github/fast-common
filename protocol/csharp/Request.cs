@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -61,10 +62,11 @@ public sealed record Request(string Id, RequestAction Action)
     /// <summary>The text to send, or null and the code the receiver would answer with. So nothing is sent that would be refused.</summary>
     public (byte[]? Text, Code Code) ToText()
     {
-        // Before anything is written, because half a surrogate pair is replaced by another sign then.
         if (Check(Action) is not Code.Taken and var wrong) return (null, wrong);
         var (name, type) = Actions.First(a => a.Value.Type == Action.GetType());
-        var fields = JsonSerializer.SerializeToNode(Action, type)!.AsObject();
+        JsonObject fields;
+        try { fields = JsonSerializer.SerializeToNode(Action, type)!.AsObject(); }
+        catch (EncoderFallbackException) { return (null, Code.Malformed); }
         fields["version"] = 1;
         fields["request_id"] = Id;
         fields["action"] = name;
@@ -79,7 +81,19 @@ public sealed record Request(string Id, RequestAction Action)
         fields.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 }
 
+/// <summary>Half a surrogate pair is an error. .NET would send another sign instead.</summary>
+internal sealed class WholeText : JsonConverter<string>
+{
+    private static readonly UTF8Encoding Strict = new(false, true);
+
+    public override string? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+        reader.TokenType == JsonTokenType.String ? reader.GetString() : throw new JsonException();
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(Strict.GetBytes(value));
+}
+
 [JsonSourceGenerationOptions(
+    Converters = [typeof(WholeText)],
     PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     RespectRequiredConstructorParameters = true,

@@ -16,7 +16,7 @@ if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
 & "$PSScriptRoot/../sandbox/check-reader.ps1" $native
 cargo build --locked --release -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
-dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
+dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
 Copy-Item -LiteralPath $native -Destination "$folder/onnxruntime.dll" -Force
@@ -37,5 +37,5 @@ $runtime = $studio | Sort-Object { [version](Get-Item $_).VersionInfo.FileVersio
 if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distribute.' }
 foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item "$(Split-Path $runtime)/$name.dll" $folder }
 
-Copy-Item "$PSScriptRoot/licenses" "$folder/licenses" -Recurse -Force
+Copy-Item "$PSScriptRoot/licenses/*" "$folder/licenses" -Force
 Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

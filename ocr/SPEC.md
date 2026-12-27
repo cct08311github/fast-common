@@ -14,7 +14,7 @@ A **picture**: `u32` width, `u32` height, then width × height pixels of four by
 
 An **answer**: `u32` length of what follows, at most 32 MiB; `u8` version = 1; `u32` number of lines, at most 3,000; the lines in the order in which a person reads them.
 
-A **line**, all places in pixels of the picture as `f64`: X and Y of the corner where the line starts, on the side of the tops of its characters; width along the line; height; angle clockwise in radians; how sure the reader is, 0 to 1; then `u32` number of characters, at most 10,000. A **character**: `u8` length and that many bytes of UTF-8, `f64` start and `f64` end, measured along the line.
+A **line**, all places in pixels of the picture as `f64`: X and Y of the corner where the line starts, on the side of the tops of its characters; width along the line; height; angle clockwise in radians; how sure the reader is, 0 to 1; then `u32` number of characters, at most 10,000. A **character**: `u8` length and that many bytes of UTF-8, `f64` start and `f64` end, measured along the line. It can be any character, also one that steers the text around it, so it is shown like other text from outside.
 
 The caller refuses the whole answer when a number is not finite or outside its range, a text is empty or not UTF-8, or the length does not fit exactly.
 

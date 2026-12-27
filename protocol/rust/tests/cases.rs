@@ -47,9 +47,18 @@ fn answers() {
         let answer = Answer::read(&text(&case), "q1");
         assert_eq!(answer.is_some(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
         if let Some(answer) = answer {
+            if let Some(shown) = case["shown"].as_str() {
+                assert_eq!(answer.message, shown);
+            }
             assert_eq!(Answer::read(&answer.to_text("q1"), "q1"), Some(answer));
         }
     }
+}
+
+#[test]
+fn long_messages_are_cut() {
+    let answer = Answer { message: "😀".repeat(1001), ..Code::BUSY.into() };
+    assert_eq!(Answer::read(&answer.to_text("q1"), "q1").unwrap().message, "😀".repeat(1000));
 }
 
 #[test]

@@ -26,7 +26,7 @@ public sealed class PictureReader : IDisposable
         {
             if (await reader.Ask([], 1, 1, ToStart, stop).ConfigureAwait(false) is { Count: 0 }) return reader;
         }
-        catch (OperationCanceledException)
+        catch
         {
             reader.Dispose();
             throw;

@@ -63,10 +63,10 @@ internal sealed unsafe partial record Identity(string Sid, uint Session, uint In
             if (descriptor.SystemAcl is { Count: > 0 } labels)
             {
                 // .NET does not know this kind of entry: the mask, and then the SID, whose last number is the level.
-                var label = ((CustomAce)labels[0]).GetOpaque()!;
+                if (labels[0] is not CustomAce entry || entry.GetOpaque() is not { Length: > 4 } label) throw new UnauthorizedAccessException();
                 integrity = BitConverter.ToUInt32(label.AsSpan()[^4..]);
             }
-            return (descriptor.Owner!.Value, integrity);
+            return (descriptor.Owner?.Value ?? throw new UnauthorizedAccessException(), integrity);
         }
         finally { _ = LocalFree(place); }
     }

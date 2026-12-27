@@ -52,10 +52,18 @@ public sealed class Cases
             var answer = Answer.Read(Text(one), "q1");
             Assert.True(one.GetProperty("valid").GetBoolean() == answer is not null, Name(one));
             if (answer is null) continue;
+            if (one.TryGetProperty("shown", out var shown)) Assert.Equal(shown.GetString(), answer.Message);
             var again = Answer.Read(answer.ToText("q1"), "q1")!;
             Assert.Equal((answer.Code, answer.Message), (again.Code, again.Message));
             if (answer.Result is { Count: > 0 }) Assert.Equal(answer.Result.ToJsonString(), again.Result!.ToJsonString());
         }
+    }
+
+    [Fact]
+    public void LongMessagesAreCut()
+    {
+        var text = string.Concat(Enumerable.Repeat("😀", 1001));
+        Assert.Equal(text[..2000], Answer.Read(new Answer(Code.Busy, text).ToText("q1"), "q1")!.Message);
     }
 
     [Fact]
@@ -88,6 +96,8 @@ public sealed class Cases
         Assert.Equal(Code.Path, Send(new RevealAction(@"C:\a.")));
         // Half a surrogate pair must not turn into another name.
         Assert.Equal(Code.Path, Send(new RevealAction("C:\\a\ud800b")));
+        Assert.Equal(Code.Malformed, Send(new FindAction("a\ud800b")));
+        Assert.Equal(Code.Malformed, Send(new WorkspaceAction("\udc00")));
         Assert.Equal(Code.Malformed, new Request("a b", new LockAction()).ToText().Code);
         var text = System.Text.Encoding.UTF8.GetString(new Request("q1", new OpenAction([new Place(@"C:\報告")])).ToText().Text!);
         Assert.Equal("""{"files":[{"path":"C:\\報告"}],"temporary":false,"version":1,"request_id":"q1","action":"open"}""", text);
