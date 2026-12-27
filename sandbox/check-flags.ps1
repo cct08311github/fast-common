@@ -3,7 +3,8 @@
 # -DotNet is for programs that .NET compiled ahead of time: they use the C runtime that is part of Windows.
 param([Parameter(Mandatory)][string[]]$File, [switch]$DotNet)
 $ErrorActionPreference = 'Stop'
-$notWanted = if ($DotNet) { '^(vcruntime|msvcp)' } else { '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-)' }
+# msvcrt.dll is part of Windows; msvcr with a number is not.
+$notWanted = if ($DotNet) { '^(vcruntime|msvcp|msvcr\d|concrt|vcomp)' } else { '^(vcruntime|msvcp|msvcr\d|concrt|vcomp|ucrtbase|api-ms-win-crt-)' }
 
 # Where an address of the loaded image is in the file.
 function Find-Offset($pe, [long]$address) {

@@ -1,8 +1,11 @@
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
 param([string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $folder = "$Output/FastOcr"
+# A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
+trap { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Ignore; break }
+if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $native = "$Output/ort/onnxruntime.dll"
 if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
     if ($RuntimeSha256 -notmatch '^[a-fA-F0-9]{64}$' -or (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash -ne $RuntimeSha256) {

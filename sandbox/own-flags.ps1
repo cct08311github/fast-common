@@ -13,7 +13,8 @@ $set = Get-ChildItem Env: | Where-Object {
 } | ForEach-Object Name | Sort-Object
 if ($set) { throw "Unset $($set -join ', ') first." }
 
-# Cargo reads settings upwards from where it is started, and from its home. Both ways up are looked at.
+# Cargo reads settings upwards from where it is started, and from its home. Both ways up are looked at. Links are not
+# followed: these scripts are used on Windows, where Cargo too goes up by the way the starting place is written.
 function Get-Full($path) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path) }
 $root = Get-Full "$PSScriptRoot/.."
 $folders = @(foreach ($from in (Get-Location).ProviderPath, $root) {
@@ -33,6 +34,17 @@ $other = @(foreach ($folder in $folders) {
     }
 }) | Select-Object -Unique
 if ($other) { throw "Cargo would also read $($other -join ', '). Move these files away, then build again." }
+
+# `rustup override set` goes before rust-toolchain.toml and is no variable of the environment.
+$pin = "$root/rust-toolchain.toml"
+if (-not ((Test-Path -LiteralPath $pin) -and (Get-Content -LiteralPath $pin -Raw) -match '(?m)^channel = "(\d+\.\d+\.\d+)"')) {
+    throw "$pin does not name a version."
+}
+$channel = $Matches[1]
+$said = "$(rustc --version)"
+if ($LASTEXITCODE -ne 0 -or -not $said.StartsWith("rustc $channel (", [StringComparison]::Ordinal)) {
+    throw "Rust $channel is needed, but rustc --version ended with $LASTEXITCODE and said: $said"
+}
 
 foreach ($name in $Builds) {
     foreach ($kind in 'dll', 'lib') {

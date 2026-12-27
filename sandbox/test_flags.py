@@ -31,6 +31,11 @@ function Set-Or-Remove($name, $value) {
     if ($null -eq $value) { Remove-Item -LiteralPath "Env:$name" -ErrorAction Ignore }
     else { Set-Item -LiteralPath "Env:$name" -Value $value }
 }
+# Stands in for the compiler, with what the case wants it to say.
+function global:rustc {
+    $global:LASTEXITCODE = $global:compiler.code
+    $global:compiler.said
+}
 $results = @{}
 foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable) {
     $before = @{}
@@ -39,6 +44,7 @@ foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHas
         Set-Or-Remove $name $case.env[$name]
     }
     Set-Location -LiteralPath $case.cwd
+    $global:compiler = $case.compiler
     $global:real = $case.real
     $arguments = $case.arguments
     try { $results[$case.name] = @{ passed = $true; said = "$(& $case.script @arguments)" } }
@@ -47,6 +53,10 @@ foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHas
 }
 ConvertTo-Json $results
 """
+
+
+PINNED = "1.97.0"
+COMPILER = {"said": f"rustc {PINNED} (made-up 2026-01-01)", "code": 0}
 
 
 def clean_environment():
@@ -130,6 +140,16 @@ PROGRAMS = {
     "config-before-load-flags": (program(config=0x40), False, "lacks: DependentLoadFlags 0x800, GuardFlags."),
     "no-config": (program(config=0), False, f"lacks: {NO_CONFIG}."),
     "no-config-no-imports": (program(config=0, imports=()), False, f"lacks: {NO_CONFIG}."),
+    "msvcp": (program(imports=("msvcp140.dll",)), False, RUNTIME.format("msvcp140.dll")),
+    "msvcp-dotnet": (program(imports=("msvcp140.dll",)), True, RUNTIME.format("msvcp140.dll")),
+    "api-set": (program(imports=("api-ms-win-crt-runtime-l1-1-0.dll",)), False,
+                RUNTIME.format("api-ms-win-crt-runtime-l1-1-0.dll")),
+    "api-set-dotnet": (program(imports=("api-ms-win-crt-runtime-l1-1-0.dll",)), True, None),
+    **{f"{library}{'-dotnet' if dotnet else ''}": (program(imports=(f"{library}.dll",)), dotnet,
+                                                  RUNTIME.format(f"{library}.dll"))
+       for library in ("msvcr120", "concrt140", "vcomp140") for dotnet in (False, True)},
+    "of-windows": (program(imports=("msvcrt.dll",)), False, None),
+    "of-windows-dotnet": (program(imports=("msvcrt.dll",)), True, None),
     "vcruntime": (program(imports=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-dotnet": (program(imports=("vcruntime140.dll",)), True, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-delayed": (program(delayed=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
@@ -150,7 +170,7 @@ class CheckFlags(unittest.TestCase):
 
         def case(name, file, dotnet):
             return {"name": name, "script": script, "arguments": {"File": [file], "DotNet": dotnet}, "cwd": str(folder),
-                    "env": {}, "real": True}
+                    "env": {}, "real": True, "compiler": COMPILER}
 
         cases = []
         for name, (content, dotnet, _) in PROGRAMS.items():
@@ -191,6 +211,15 @@ SETTINGS = {
 }
 
 
+# Name: what rustc --version says and how it ends.
+OTHER_COMPILERS = {
+    "other-version": ("rustc 1.96.0 (made-up 2026-01-01)", 0),
+    "compiler-fails": (COMPILER["said"], 1),
+    "longer-number": (f"rustc {PINNED}1 (made-up 2026-01-01)", 0),
+    "beta": (f"rustc {PINNED}-beta (made-up 2026-01-01)", 0),
+}
+
+
 class OwnFlags(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -198,7 +227,8 @@ class OwnFlags(unittest.TestCase):
         cls.folder = folder
         cases = []
 
-        def case(name, settings=(), start="up/repo", env=None, builds=BUILDS, real=False):
+        def case(name, settings=(), start="up/repo", env=None, builds=BUILDS, real=False, compiler=COMPILER,
+                 pin=f'channel = "{PINNED}"'):
             place = folder / name
             repository = place / "up" / "repo"
             for file in BUILT:
@@ -207,13 +237,16 @@ class OwnFlags(unittest.TestCase):
                 path.write_text("old", "utf-8")
             (repository / "sandbox").mkdir()
             shutil.copy(HERE / "own-flags.ps1", repository / "sandbox")
+            if pin is not None:
+                (repository / "rust-toolchain.toml").write_text(f"[toolchain]\n{pin}\n", "utf-8")
             for file in settings:
                 (place / file).parent.mkdir(parents=True, exist_ok=True)
                 (place / file).write_text("", "utf-8")
             (place / start).mkdir(parents=True, exist_ok=True)
             cases.append({"name": name, "script": str(repository / "sandbox" / "own-flags.ps1"),
                           "arguments": {"Builds": builds} if builds else {}, "cwd": str(place / start),
-                          "env": {"CARGO_HOME": str(place / "home"), **(env or {})}, "real": real})
+                          "env": {"CARGO_HOME": str(place / "home"), **(env or {})}, "real": real,
+                          "compiler": compiler})
 
         case("clean")
         case("no-builds", builds=None)
@@ -224,6 +257,10 @@ class OwnFlags(unittest.TestCase):
         case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)
+        for name, (said, code) in OTHER_COMPILERS.items():
+            case(name, compiler={"said": said, "code": code})
+        case("no-pin-file", pin=None)
+        case("no-version-pinned", pin='channel = "stable"')
         # One home of the user for each pwsh, with a settings file in "user" and "profile" but not in "clean-user".
         for home in ("user", "profile"):
             (folder / home / ".cargo").mkdir(parents=True)
@@ -273,10 +310,24 @@ class OwnFlags(unittest.TestCase):
         self.in_the_way("relative-home", self.folder / "relative-home" / "elsewhere" / "kept" / "config.toml")
 
     def test_the_home_of_the_user_without_one_of_cargo(self):
-        self.in_the_way("default-home", self.folder / "user" / ".cargo" / "config.toml")
+        # PowerShell on Windows does not take $HOME from the variable HOME, and the real home is hidden.
+        if os.name == "nt":
+            self.assertEqual(self.results["default-home"], {"passed": True, "said": ""})
+        else:
+            self.in_the_way("default-home", self.folder / "user" / ".cargo" / "config.toml")
 
     def test_the_profile_of_windows_without_a_home_of_cargo(self):
         self.in_the_way("user-profile", self.folder / "profile" / ".cargo" / "config.toml")
+
+    def test_another_compiler_than_the_pinned_one(self):
+        for name, (said, code) in OTHER_COMPILERS.items():
+            with self.subTest(name):
+                self.refused(name, f"Rust {PINNED} is needed, but rustc --version ended with {code} and said: {said}")
+
+    def test_no_version_to_compare_with(self):
+        for name in ("no-pin-file", "no-version-pinned"):
+            with self.subTest(name):
+                self.refused(name, "rust-toolchain.toml does not name a version.")
 
     def test_the_way_up_goes_past_the_repository(self):
         # The made up repository lies in this one, whose own file is another's from there.

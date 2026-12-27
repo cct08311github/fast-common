@@ -1,8 +1,11 @@
 # Builds FastPage and puts everything that it needs next to it.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds without_com, without_windows
 $folder = "$Output/FastPage"
+# A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
+trap { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Ignore; break }
+if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds without_com, without_windows
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$PSScriptRoot/../target/release/without_windows.dll"

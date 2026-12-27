@@ -1,9 +1,13 @@
 # Builds the program folder and the zip file of the probe.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
+$folder = "$Output/FastProbe"
+$zip = "$Output/FastProbe.zip"
+# A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
+trap { Remove-Item -LiteralPath $folder, $zip -Recurse -Force -ErrorAction Ignore; break }
+foreach ($old in $folder, $zip) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $root = (Resolve-Path "$PSScriptRoot/..").Path
-$folder = "$Output/FastProbe"
 cargo build --locked --release -p fast-sandbox -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$root/target/release/fast_sandbox.dll"
@@ -20,6 +24,6 @@ foreach ($file in 'skiasharp.nativeassets.win32/3.119.4/LICENSE.txt', 'skiasharp
 }
 Set-Content "$folder/licenses.txt" $licenses -Encoding utf8
 Remove-Item "$folder/*.pdb", "$folder/reader/*.pdb" -ErrorAction Ignore
-Compress-Archive $folder "$Output/FastProbe.zip" -Force
+Compress-Archive $folder $zip -Force
 Get-ChildItem $folder -File -Recurse | Format-Table Name, Length
-Get-FileHash "$Output/FastProbe.zip" | Format-List Path, Hash
+Get-FileHash $zip | Format-List Path, Hash
