@@ -1,0 +1,372 @@
+//! Notes what went wrong, so that it can be found later. `../SPEC.md` describes the file.
+//!
+//! Only numbers and words that are part of the program can reach the file: a stage, an error code, a place in the
+//! source. There is no way to hand over a message, a path or anything a person has typed, and none may be added.
+//!
+//! Nothing here fails: a program works the same when its log cannot be written.
+#![deny(missing_docs)]
+
+mod line;
+#[cfg(windows)]
+mod windows;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, Write};
+use std::panic::Location;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+use line::{Line, Stamp};
+
+/// A larger file is put aside when the program starts.
+const PUT_ASIDE: u64 = 128 * 1024;
+/// How many errors one run may note. Crashes always are.
+const MOST_ERRORS: u32 = 200;
+/// How many different errors are counted, instead of noted each time.
+const MOST_COUNTED: usize = 64;
+
+/// What is known about an error besides where it happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    /// Nothing.
+    Unknown,
+    /// The number Windows gave.
+    Code(i32),
+    /// A name that is part of the program, never one that was read or typed.
+    Name(&'static str),
+}
+
+impl From<()> for Cause {
+    fn from((): ()) -> Self {
+        Cause::Unknown
+    }
+}
+
+impl From<i32> for Cause {
+    fn from(code: i32) -> Self {
+        Cause::Code(code)
+    }
+}
+
+impl From<&'static str> for Cause {
+    fn from(name: &'static str) -> Self {
+        Cause::Name(name)
+    }
+}
+
+/// Its number, or else its kind. Never its message, which may hold a path.
+impl From<&io::Error> for Cause {
+    fn from(error: &io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(code) => Cause::Code(code),
+            None => error.kind().into(),
+        }
+    }
+}
+
+impl From<io::ErrorKind> for Cause {
+    fn from(kind: io::ErrorKind) -> Self {
+        use io::ErrorKind::*;
+        Cause::Name(match kind {
+            NotFound => "NotFound",
+            PermissionDenied => "PermissionDenied",
+            AlreadyExists => "AlreadyExists",
+            WouldBlock => "WouldBlock",
+            InvalidInput => "InvalidInput",
+            InvalidData => "InvalidData",
+            TimedOut => "TimedOut",
+            WriteZero => "WriteZero",
+            StorageFull => "StorageFull",
+            FileTooLarge => "FileTooLarge",
+            Interrupted => "Interrupted",
+            Unsupported => "Unsupported",
+            UnexpectedEof => "UnexpectedEof",
+            OutOfMemory => "OutOfMemory",
+            _ => "Other",
+        })
+    }
+}
+
+type Seen = (&'static str, &'static str, u32, Cause, u32);
+
+struct Log {
+    /// Open for as long as the program runs, so that a crash has nothing to look for. Each line is one append.
+    file: File,
+    /// Holds the time of the start until the program ends as it should.
+    running: Option<File>,
+    version: &'static str,
+    #[cfg(windows)]
+    image: windows::Image,
+    seen: Mutex<(Vec<Seen>, u32)>,
+}
+
+static LOG: OnceLock<Log> = OnceLock::new();
+
+/// Starts the log of a program below its own folder, such as `%LOCALAPPDATA%\FastNotes`. Until then, and if this
+/// fails, everything else here does nothing. A program with raised rights gets no log: the folder belongs to someone
+/// with fewer.
+pub fn start(folder: &Path, version: &'static str) -> bool {
+    match Log::open(folder, version) {
+        Ok(log) => LOG.set(log).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Notes crashes of all threads: panics and, on Windows, errors outside Rust. What happened before still happens
+/// afterwards. A program that ends itself in its own way calls [`panicked`] and [`faulted`] instead. It must also see
+/// to it that it ends when something goes wrong once more while it does so.
+pub fn catch_crashes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |about| {
+        panicked(about.location());
+        before(about);
+    }));
+    #[cfg(windows)]
+    windows::catch_faults();
+}
+
+/// Notes a panic. Its message is left out, as it may quote what was being worked on.
+pub fn panicked(at: Option<&Location<'_>>) {
+    if let Some(log) = LOG.get() {
+        log.crash(|line| {
+            line.word("stage", "Panic");
+            if let Some(at) = at {
+                line.place(at.file(), at.line());
+            }
+            #[cfg(windows)]
+            line.frames(log.image.calls());
+        });
+    }
+}
+
+/// Notes an error that is not Rust's, by its code and the address where it happened. Uses no memory from the heap,
+/// waits for no lock and does not look at the stack, as any of them may be what is broken.
+#[cfg(windows)]
+pub fn faulted(code: i32, address: usize) {
+    if let Some(log) = LOG.get() {
+        log.crash(|line| {
+            line.word("stage", "Fault");
+            line.code(code);
+            line.frames(log.image.offset(address));
+        });
+    }
+}
+
+/// Notes the calls that led to an error. A line of its own, after the other: the stack may be damaged, and looking at
+/// it may end the program or wait for a lock of Windows.
+#[cfg(windows)]
+fn fault_calls() {
+    if let Some(log) = LOG.get() {
+        log.crash(|line| {
+            line.word("stage", "FaultCalls");
+            line.frames(log.image.calls());
+        });
+    }
+}
+
+/// Notes that something did not work, in a stage named in the program, such as `Save`. The same error in the same place
+/// is noted the 1st, 10th, 100th time and so on.
+#[track_caller]
+pub fn error(stage: &'static str, cause: impl Into<Cause>) {
+    let at = Location::caller();
+    if let Some(log) = LOG.get() {
+        log.error(stage, cause.into(), at.file(), at.line());
+    }
+}
+
+/// The program ends as it should. Without this the next start notes that it was interrupted.
+pub fn end() {
+    if let Some(log) = LOG.get() {
+        log.end();
+    }
+}
+
+impl Log {
+    fn open(folder: &Path, version: &'static str) -> io::Result<Self> {
+        if !folder.is_absolute() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(windows)]
+        windows::check(folder)?;
+        fs::create_dir_all(folder)?;
+        real_folder(folder)?;
+        let folder = &folder.join("Logs");
+        match fs::create_dir(folder) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => real_folder(folder)?,
+        }
+
+        let path = folder.join("errors.log");
+        if fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE) && is_unused(&path) {
+            // If it fails, the next start tries again.
+            let _ = fs::rename(&path, folder.join("errors.previous.log"));
+        }
+        let mut open = OpenOptions::new();
+        let file = open_real(open.append(true).create(true), &path)?;
+        let log = Log {
+            file,
+            running: open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok(),
+            version,
+            #[cfg(windows)]
+            image: windows::Image::of_program(),
+            // Room for all of it now: `error` is also called when no memory is left.
+            seen: Mutex::new((Vec::with_capacity(MOST_COUNTED), 0)),
+        };
+        Ok(log.begin())
+    }
+
+    /// Looks at how the last run ended, unless another one still goes on.
+    fn begin(mut self) -> Self {
+        let Some(mut running) = self.running.take_if(|file| file.try_lock().is_ok()) else {
+            self.running = None;
+            return self;
+        };
+        let mut before = Vec::new();
+        let is_read = (&running).take(64).read_to_end(&mut before).is_ok();
+        if is_read && !before.is_empty() {
+            self.write("interrupted", |line| {
+                line.word("previousStart", Stamp::text_of(&before).unwrap_or("unknown"));
+            });
+        }
+        let is_marked = running.set_len(0).is_ok()
+            && running.rewind().is_ok()
+            && running.write_all(Stamp::of(SystemTime::now()).as_str().as_bytes()).is_ok();
+        if is_marked {
+            self.running = Some(running);
+        }
+        self
+    }
+
+    fn end(&self) {
+        if let Some(running) = &self.running {
+            let _ = running.set_len(0);
+        }
+    }
+
+    fn crash(&self, tell: impl FnOnce(&mut Line)) {
+        if self.write("crash", tell) {
+            // It has been told; the next start need not say it again.
+            self.end();
+        }
+    }
+
+    fn error(&self, stage: &'static str, cause: Cause, file: &'static str, at: u32) {
+        let count = {
+            let Ok(mut seen) = self.seen.lock() else { return };
+            let (list, noted) = &mut *seen;
+            let known = list.iter_mut().find(|s| (s.0, s.1, s.2, s.3) == (stage, file, at, cause));
+            let count = match known {
+                Some(known) => {
+                    known.4 = known.4.saturating_add(1);
+                    known.4
+                }
+                None => {
+                    if list.len() < MOST_COUNTED {
+                        list.push((stage, file, at, cause, 1));
+                    }
+                    1
+                }
+            };
+            if !is_power_of_ten(count) || *noted > MOST_ERRORS {
+                return;
+            }
+            *noted += 1;
+            if *noted > MOST_ERRORS {
+                drop(seen);
+                self.write("full", |_| {});
+                return;
+            }
+            count
+        };
+        self.write("error", |line| {
+            line.word("stage", stage);
+            line.place(file, at);
+            match cause {
+                Cause::Unknown => {}
+                Cause::Code(code) => line.code(code),
+                Cause::Name(name) => line.word("cause", name),
+            }
+            if count > 1 {
+                line.number("count", count);
+            }
+        });
+    }
+
+    /// One line in one write, so that lines of several threads or programs do not mix. Not even a crash waits for the
+    /// disk: Windows keeps what was written when the program ends, and a busy disk could hold up its end.
+    fn write(&self, kind: &'static str, tell: impl FnOnce(&mut Line)) -> bool {
+        let mut line = Line::new(Stamp::of(SystemTime::now()));
+        line.word("version", self.version);
+        line.word("kind", kind);
+        tell(&mut line);
+        (&self.file).write_all(line.end()).is_ok()
+    }
+}
+
+fn is_power_of_ten(mut count: u32) -> bool {
+    while count >= 10 && count.is_multiple_of(10) {
+        count /= 10;
+    }
+    count == 1
+}
+
+/// Refuses a link, which could lead the log to some other place.
+fn real_folder(path: &Path) -> io::Result<()> {
+    let about = fs::symlink_metadata(path)?;
+    if about.is_dir() && !is_link(&about) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
+#[cfg(windows)]
+fn is_link(about: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    about.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_link(about: &fs::Metadata) -> bool {
+    about.is_symlink()
+}
+
+/// Whether no program has the file open. One that has would go on writing to it under its new name.
+#[cfg(windows)]
+fn is_unused(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    OpenOptions::new().access_mode(DELETE).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).is_ok()
+}
+
+/// Only for tests: no tool runs elsewhere.
+#[cfg(not(windows))]
+fn is_unused(_: &Path) -> bool {
+    true
+}
+
+/// Opens the file itself, never what a link points to.
+#[cfg(windows)]
+fn open_real(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file =
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let about = file.metadata()?;
+    if about.is_file() && !is_link(&about) {
+        Ok(file)
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
+}
+
+#[cfg(not(windows))]
+fn open_real(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    if fs::symlink_metadata(path).is_ok_and(|about| !about.is_file()) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    options.open(path)
+}
+
+#[cfg(test)]
+mod tests;

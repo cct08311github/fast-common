@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "fast-log"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "fast-look"
 version = "0.1.0"
 

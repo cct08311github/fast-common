@@ -61,6 +61,7 @@ jobs:
       - run: cargo build --locked --release -p fast-protocol --example peer
       - run: dotnet build protocol/csharp.peer -c Release -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project protocol/csharp.tests -p:RestoreLockedMode=true
+      - run: dotnet run -c Release --project log/csharp.tests -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project read/tests -p:RestoreLockedMode=true
       - run: dotnet run -c Release --project ocr/tests -p:RestoreLockedMode=true
 

@@ -1,4 +1,11 @@
 <Solution>
+  <Folder Name="/log/" />
+  <Folder Name="/log/csharp.tests/">
+    <Project Path="log/csharp.tests/Fast.Log.Tests.csproj" />
+  </Folder>
+  <Folder Name="/log/csharp/">
+    <Project Path="log/csharp/Fast.Log.csproj" />
+  </Folder>
   <Folder Name="/look/" />
   <Folder Name="/look/csharp/">
     <Project Path="look/csharp/Fast.Look.csproj" />

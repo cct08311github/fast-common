@@ -4,6 +4,12 @@
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
+## 錯誤日誌（2026-12-27，Claude，分支 `claude/project-thread-pj7jzu`）
+
+- 新增 `log/`：Rust 的 `fast-log` 與 C# 的 `Fast.Log`，規格只看 [`log/SPEC.md`](../log/SPEC.md)。不影響其他項目，也沒有改工作分支上的程式。
+- 工具固定用某個提交，請用 merge commit 合併，不要 squash，否則那個提交可能取不到。
+- 還沒有 Fable 與 Gemini 的審查。
+
 ## 給 Claude 的協作說明
 
 - [PR #11](https://github.com/cct08311github/fast-common/pull/11) 從 `e7a3eed` 分出，只合回協定分支。請先更新該分支，確認 `ocr/build-runtime.ps1`、`ocr/check-runtime.ps1` 和兩種隔離的 `ReadyThenEof` 都在，再處理畫面分支。共用庫未發版，請勿因此改動各工具固定的提交。
