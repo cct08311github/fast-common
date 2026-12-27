@@ -222,7 +222,9 @@ public sealed class PipeTests
     [InlineData("FAST_PEER_CSHARP", """{"version":1,"request_id":"r1",""")]
     [InlineData("FAST_PEER_RUST", "")]
     [InlineData("FAST_PEER_RUST", """{"version":1,"request_id":"r1",""")]
-    public async Task InputThatDoesNotEndIsGivenUp(string variable, string sent)
+    [InlineData("FAST_PEER_CSHARP", "", true)]
+    [InlineData("FAST_PEER_RUST", "", true)]
+    public async Task InputThatDoesNotEndIsGivenUp(string variable, string sent, bool trickled = false)
     {
         OnlyOnWindows();
         var file = Environment.GetEnvironmentVariable(variable);
@@ -235,7 +237,20 @@ public sealed class PipeTests
             // Held open until the program has ended.
             await process.StandardInput.BaseStream.WriteAsync(Encoding.UTF8.GetBytes(sent), stop);
             await process.StandardInput.BaseStream.FlushAsync(stop);
-            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+            var ended = process.WaitForExitAsync(stop);
+            // A byte every half second: the time is for the whole request, not for each part of it.
+            while (trickled && !ended.IsCompleted && clock.ElapsedMilliseconds < 10_000)
+            {
+                try
+                {
+                    await process.StandardInput.BaseStream.WriteAsync(" "u8.ToArray(), stop);
+                    await process.StandardInput.BaseStream.FlushAsync(stop);
+                }
+                // It may have ended in the meantime.
+                catch (IOException) { break; }
+                await Task.WhenAny(ended, Task.Delay(500, stop));
+            }
+            await ended.WaitAsync(TimeSpan.FromSeconds(10), stop);
             Assert.InRange(clock.ElapsedMilliseconds, 4500, 10_000);
             Assert.Equal((2, ""), (process.ExitCode, await process.StandardOutput.ReadToEndAsync(stop)));
         }

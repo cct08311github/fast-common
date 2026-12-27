@@ -82,6 +82,9 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
     /// <summary>For the main part of a workbook, where the folder of the file alone is nothing to tell of.</summary>
     public bool IgnoresFolder { get; init; }
 
+    /// <summary>How much deeper what is read stands for the alternatives around it: the AlternateContent and its choice.</summary>
+    public int Added => _open.Count * 2;
+
     /// <summary>Whether this node belongs to an alternative that is not read, or is one of the marks around them.</summary>
     public bool Skips(XmlReader reader)
     {

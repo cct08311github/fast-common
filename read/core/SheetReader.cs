@@ -71,6 +71,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var names = new List<string>();
         StringBuilder? defined = null;
         var root = true;
+        var position = new Place();
         // At most each namespace of the part once, so no larger than the part itself and without a limit of its own.
         var unknown = new List<string>();
         // Excel names the folder of the file in a choice without a fallback; it changes with every move and is no content.
@@ -84,8 +85,11 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             }
             NoElementInText(reader, defined is not null);
             if (forms.Skips(reader)) return;
+            position.Note(reader, forms);
             if (reader.NodeType == XmlNodeType.Element && reader.NamespaceURI == S)
             {
+                if (reader.LocalName switch { "sheet" => !position.In("sheets"), "definedName" => !position.In("definedNames"), "workbookPr" => position.Depth != 1, _ => false })
+                    throw RefusedException.Damaged;
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
                 else if (reader.LocalName == "sheet")
                     sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => SectionMarks.Hidden, "veryHidden" => SectionMarks.VeryHidden, _ => SectionMarks.None }));
@@ -105,15 +109,20 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var own = new Dictionary<int, string>();
         var used = new List<int>();
-        var inCells = false;
+        var position = new Place();
         var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
-            if (forms.Skips(reader) || reader.NamespaceURI != S) return;
-            if (reader.LocalName == "cellXfs") inCells = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
-            if (reader.NodeType != XmlNodeType.Element) return;
-            if (reader.LocalName == "numFmt") own[Xml.Number(reader.GetAttribute("numFmtId"))] = reader.GetAttribute("formatCode") ?? "";
-            else if (inCells && reader.LocalName == "xf") used.Add(Xml.Number(reader.GetAttribute("numFmtId")));
+            if (forms.Skips(reader)) return;
+            position.Note(reader, forms);
+            if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
+            switch (reader.LocalName)
+            {
+                case "numFmts" or "cellXfs" when position.Depth != 1: throw RefusedException.Damaged;
+                // Outside of its list a format is that of a conditional one, not of cells; a style of another list has no cells.
+                case "numFmt" when position.Under("numFmts"): own[Xml.Number(reader.GetAttribute("numFmtId"))] = reader.GetAttribute("formatCode") ?? ""; break;
+                case "xf" when position.Under("cellXfs"): used.Add(Xml.Number(reader.GetAttribute("numFmtId"))); break;
+            }
         });
         // Cells with the same format share one entry, so that only a real difference counts as one.
         var places = new Dictionary<string, int>();
@@ -138,7 +147,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         Xml.Read(package, part, limits, reader =>
         {
             NoElementInText(reader, text.InText);
-            if (full || forms.Skips(reader) || !text.Take(reader, "si")) return;
+            if (full || forms.Skips(reader)) return;
+            var depth = reader.Depth - forms.Added;
+            if (depth != 1 && reader.NodeType == XmlNodeType.Element && reader.Is("si", S)) throw RefusedException.Damaged;
+            if (!text.Take(reader, "si", depth)) return;
             var value = answer.Cut(text.Take());
             if (_shared.WrittenCount + (long)value.Length > limits.SharedTexts)
             {
@@ -154,14 +166,16 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         answer.Section(SectionKind.Comments, sheet);
         var text = new TextOfItem();
-        var place = "";
+        var (cell, position) = ("", new Place());
         var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
             NoElementInText(reader, text.InText);
             if (forms.Skips(reader)) return;
-            if (reader.NodeType == XmlNodeType.Element && reader.Is("comment", S)) place = reader.GetAttribute("ref") ?? "";
-            if (text.Take(reader, "comment")) answer.Paragraph([new(RunMarks.Reference, place), new(RunMarks.None, text.Take())]);
+            position.Note(reader, forms);
+            if (reader.NodeType == XmlNodeType.Element && reader.Is("comment", S))
+                cell = position.In("commentList") ? reader.GetAttribute("ref") ?? "" : throw RefusedException.Damaged;
+            if (text.Take(reader, "comment", position.Depth, holder: "text")) answer.Paragraph([new(RunMarks.Reference, cell), new(RunMarks.None, text.Take())]);
         });
     }
 
@@ -177,6 +191,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         uint? sharedId = null;
         var (isShared, range, attributes) = (false, default(Area?), "");
         var (hasValue, inCell, inRow) = (false, false, false);
+        var position = new Place();
         // What the cell has had already, and the length of its own text.
         var (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
         var forms = Forms();
@@ -218,14 +233,18 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
                 if (into is not null) into.Append(reader.Value);
-                else if (inCell) inner.Take(reader, "is");
+                else if (inCell) inner.Take(reader, "is", 0);
                 return;
             }
+            position.Note(reader, forms);
             if (reader.NamespaceURI != S) return;
             var (start, empty) = (reader.NodeType == XmlNodeType.Element, reader.IsEmptyElement);
             // Outside of a cell they would belong to none, and leaving them out would hide them. A value or formula inside
             // the own text of a cell could be taken for that of the cell or for none.
             if (start && (!inCell && reader.LocalName is "v" or "f" or "t" or "is" || inner.InItem && reader.LocalName is "v" or "f"))
+                throw RefusedException.Damaged;
+            // Wrapped in something else, programs could differ in whether they are part of the sheet.
+            if (start && reader.LocalName switch { "row" => !position.In("sheetData"), "col" => !position.In("cols"), "mergeCell" => !position.In("mergeCells"), "c" => position.Depth != 3, "v" or "f" or "is" => position.Depth != 4, _ => false })
                 throw RefusedException.Damaged;
             switch (reader.LocalName)
             {
@@ -289,7 +308,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                         if (hasIs) throw RefusedException.Damaged;
                         hasIs = true;
                     }
-                    if (inCell && inner.Take(reader, "is"))
+                    if (inCell && inner.Take(reader, "is", position.Depth))
                     {
                         var own = inner.Take();
                         inline = own.Length;
@@ -366,6 +385,25 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         return at > 0 && int.TryParse(place.AsSpan(at), NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number == row ? column : throw RefusedException.Damaged;
     }
 
+    /// <summary>Where an element stands in a part, the alternatives around it left aside.</summary>
+    private struct Place
+    {
+        /// <summary>The last element at depth 1, the parent of all at depth 2; null for one of another namespace.</summary>
+        private string? _list;
+        public int Depth;
+
+        public void Note(XmlReader reader, Alternatives forms)
+        {
+            Depth = reader.Depth - forms.Added;
+            if (Depth == 1 && reader.NodeType == XmlNodeType.Element) _list = reader.NamespaceURI == S ? reader.LocalName : null;
+        }
+
+        public readonly bool In(string list) => Depth == 2 && _list == list;
+
+        /// <summary>For an element that counts only in this list, where it must be a child of it.</summary>
+        public readonly bool Under(string list) => _list == list && (Depth == 2 ? true : throw RefusedException.Damaged);
+    }
+
     /// <summary>The cells a shared formula is for. The default holds none.</summary>
     private readonly record struct Area(int Top, int Left, int Bottom, int Right)
     {
@@ -396,14 +434,22 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     private sealed class TextOfItem
     {
         private readonly StringBuilder _text = new();
-        private bool _inItem, _inText, _inHelp;
+        private bool _inItem, _inText, _inHelp, _inRun;
+        // Where the item stands, and the element whose children its runs and texts are.
+        private int _depth, _holds;
+        private const int Nowhere = -10;
 
         public bool InText => _inText;
 
         public bool InItem => _inItem;
 
         /// <summary>True at the end of the element <paramref name="item"/>.</summary>
-        public bool Take(XmlReader reader, string item)
+        /// <param name="depth">
+        /// Where the element stands without the alternatives around it. A run must be a child of the item, and a text one
+        /// of the item or of a run.
+        /// </param>
+        /// <param name="holder">A child of the item that runs and texts stand in instead of the item itself.</param>
+        public bool Take(XmlReader reader, string item, int depth, string? holder = null)
         {
             var start = reader.NodeType == XmlNodeType.Element;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
@@ -414,7 +460,17 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             if (reader.NamespaceURI != S) return false;
             // A text outside of an item, or an item inside another, would let the text of one reach the next.
             if (start && (reader.LocalName == item ? _inItem : reader.LocalName == "t" && !_inItem)) throw RefusedException.Damaged;
-            if (reader.LocalName == item) _inItem = start && !reader.IsEmptyElement;
+            // The help for reading aloud is left out whole, so what is in it has no place to be checked.
+            if (start && _inItem && !_inHelp
+                && reader.LocalName switch { "r" => depth != _holds + 1, "t" => depth != _holds + 1 && !(_inRun && depth == _holds + 2), _ => false })
+                throw RefusedException.Damaged;
+            if (reader.LocalName == holder)
+            {
+                if (start && depth == _depth + 1) _holds = reader.IsEmptyElement ? Nowhere : depth;
+                else if (!start && depth == _holds) _holds = Nowhere;
+            }
+            if (reader.LocalName == item) (_inItem, _inRun, _depth, _holds) = (start && !reader.IsEmptyElement, false, depth, holder is null ? depth : Nowhere);
+            else if (reader.LocalName == "r") _inRun = start && !reader.IsEmptyElement;
             else if (reader.LocalName == "t") _inText = start && !reader.IsEmptyElement;
             else if (reader.LocalName == "rPh") _inHelp = start && !reader.IsEmptyElement;
             return reader.LocalName == item && (!start || reader.IsEmptyElement);

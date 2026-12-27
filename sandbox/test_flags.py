@@ -93,7 +93,10 @@ def run(folder, cases, **environment):
 
 def fresh(name):
     folder = WORK / name
-    shutil.rmtree(folder, ignore_errors=True)
+    try:
+        shutil.rmtree(folder)
+    except FileNotFoundError:
+        pass
     folder.mkdir(parents=True)
     return folder
 
@@ -134,7 +137,7 @@ def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=
         directories[10] = (address, config)
 
     optional = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 14, 0, 0x800, 0, 0, 0, at_address, 0x180000000,
-                           0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
+                           0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x4000 if apart else 0x2000, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
                            4096, 0, 16)
     optional += b"".join(struct.pack("<II", *one) for one in directories)
     coff = struct.pack("<HHIIIHH", machine, 2 if apart else 1, 0, 0, 0, len(optional), 0x2022)
@@ -158,6 +161,8 @@ PROGRAMS = {
     "guard-bit": (program(chars=0x0160), False, "lacks: GuardCF."),
     "no-cet-entry": (program(cet=None), False, "lacks: CETCOMPAT."),
     "cet-off": (program(cet=0), False, "lacks: CETCOMPAT."),
+    "cet-other-bit": (program(cet=0x40), False, "lacks: CETCOMPAT."),
+    "cet-and-another-bit": (program(cet=0x41), False, None),
     "cet-at-nothing": (program(cet_at=0), False, "lacks: CETCOMPAT."),
     "cet-after-another": (program(others=(2,)), False, None),
     "another-alone": (program(cet=None, others=(2,)), False, "lacks: CETCOMPAT."),
@@ -165,6 +170,7 @@ PROGRAMS = {
     "load-flags-more": (program(load_flags=0x801), False, "lacks: DependentLoadFlags 0x800."),
     "not-instrumented": (program(guard=0x400), False, "lacks: GuardFlags."),
     "no-function-table": (program(guard=0x100), False, "lacks: GuardFlags."),
+    "guard-more": (program(guard=0x10500), False, None),
     "config-before-guard": (program(config=0x93), False, "lacks: GuardFlags."),
     "config-with-guard": (program(config=0x94), False, None),
     "config-ends-in-load-flags": (program(config=0x4F), False, "lacks: DependentLoadFlags 0x800, GuardFlags."),
@@ -259,6 +265,8 @@ SETTINGS = {
     "home-old-name": (["home/config"], "up/repo", ["home/config"]),
     "above-the-repository": (["up/.cargo/config.toml"], "elsewhere", ["up/.cargo/config.toml"]),
     "above-where-it-starts": (["elsewhere/.cargo/config"], "elsewhere/deeper", ["elsewhere/.cargo/config"]),
+    "two-files": (["up/.cargo/config.toml", "home/config.toml"], "up/repo",
+                  ["up/.cargo/config.toml", "home/config.toml"]),
     "where-it-starts-inside": (["up/repo/sub/.cargo/config.toml"], "up/repo/sub", ["up/repo/sub/.cargo/config.toml"]),
 }
 
@@ -304,6 +312,7 @@ class OwnFlags(unittest.TestCase):
         case("no-builds", builds=None)
         for variable in VARIABLES:
             case(variable, env={variable: "x"})
+        case("two-variables", env={"RUSTFLAGS": "x", "CARGO_INCREMENTAL": "x"})
         for name, (settings, start, _) in SETTINGS.items():
             case(name, settings, start)
         case("from-elsewhere", start="elsewhere")
@@ -368,6 +377,7 @@ class OwnFlags(unittest.TestCase):
     def test_a_pin_that_cannot_be_read_stops_at_once(self):
         self.assertFalse(self.results["pin-is-a-folder"]["passed"])
         self.assertNotIn("does not name a version", self.results["pin-is-a-folder"]["said"])
+        self.assertIn("rust-toolchain.toml", self.results["pin-is-a-folder"]["said"])
         self.assertEqual(self.left("pin-is-a-folder"), set(BUILT))
 
     def test_a_variable_that_is_set_but_empty(self):
@@ -385,6 +395,9 @@ class OwnFlags(unittest.TestCase):
         for variable in VARIABLES:
             with self.subTest(variable):
                 self.refused(variable, f"Unset {variable} first.")
+
+    def test_two_variables_are_both_named(self):
+        self.refused("two-variables", "Unset CARGO_INCREMENTAL, RUSTFLAGS first.")
 
     def test_each_settings_file(self):
         for name, (_, _, in_the_way) in SETTINGS.items():

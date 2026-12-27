@@ -81,13 +81,15 @@ fn a_program_is_started_once_and_then_asked() {
 
 #[test]
 fn input_that_does_not_end_is_given_up() {
-    for sent in [&b""[..], br#"{"version":1,"request_id":"r1","#] {
+    // The last one goes on sending a byte every half second: the time is for the whole request, not for each part.
+    for (sent, trickled) in [(&b""[..], false), (br#"{"version":1,"request_id":"r1","#, false), (b"", true)] {
         let start = Instant::now();
         let mut command = Command::new(peer());
         let mut child = command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         // Held open until the program has ended.
         let mut input = child.stdin.take().unwrap();
         input.write_all(sent).unwrap();
+        let mut next = Duration::ZERO;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -95,6 +97,11 @@ fn input_that_does_not_end_is_given_up() {
             if start.elapsed() > Duration::from_secs(10) {
                 child.kill().unwrap();
                 panic!("it does not end");
+            }
+            if trickled && start.elapsed() >= next {
+                // It may have ended in the meantime.
+                _ = input.write_all(b" ");
+                next += Duration::from_millis(500);
             }
             std::thread::sleep(Duration::from_millis(20));
         };

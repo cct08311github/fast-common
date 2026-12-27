@@ -714,6 +714,113 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData/>{content}")));
     }
 
+    private const string Other = "xmlns:x='urn:x'";
+
+    [Theory]
+    [InlineData($"<sheetData><x:a {Other}><row/></x:a></sheetData>", "")]
+    [InlineData($"<sheetData><row><x:a {Other}><c/></x:a></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c><x:a {Other}><v>1</v></x:a></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c><x:a {Other}><f>A1</f></x:a></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c t='inlineStr'><x:a {Other}><is><t>a</t></is></x:a></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c t='inlineStr'><is><x:a {Other}><t>a</t></x:a></is></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c t='inlineStr'><is><r><x:a {Other}><t>a</t></x:a></r></is></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c t='inlineStr'><is><x:a {Other}><r/></x:a></is></c></row></sheetData>", "")]
+    [InlineData($"<sheetData><row><c t='inlineStr'><is><r/><x:r {Other}><t>a</t></x:r></is></c></row></sheetData>", "")]
+    [InlineData("<sheetData/>", $"<si><x:a {Other}><t>a</t></x:a></si>")]
+    [InlineData("<sheetData/>", $"<si><x:a {Other}><r><t>a</t></r></x:a></si>")]
+    [InlineData("<sheetData><row><c><x><v>1</v></x></c></row></sheetData>", "")]
+    [InlineData("<sheetData/><row/>", "")]
+    [InlineData("<x><sheetData><row/></sheetData></x>", "")]
+    [InlineData($"<x:a {Other}><row/></x:a>", "")]
+    [InlineData($"<cols><x:a {Other}><col min='1' max='1' hidden='1'/></x:a></cols><sheetData/>", "")]
+    [InlineData($"<x:a {Other}><col min='1' max='1' hidden='1'/></x:a><sheetData/>", "")]
+    [InlineData($"<sheetData/><mergeCells><x:a {Other}><mergeCell ref='A1:B1'/></x:a></mergeCells>", "")]
+    [InlineData($"<sheetData/><x:a {Other}><mergeCell ref='A1:B1'/></x:a>", "")]
+    public void Content_that_something_else_wraps_is_refused(string sheet, string shared) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook(sheet, shared)));
+
+    [Theory]
+    [InlineData($"<x:a {Other}><text><t>a</t></text></x:a>")]
+    [InlineData($"<text><x:a {Other}><t>a</t></x:a></text>")]
+    [InlineData($"<text><x:a {Other}><r><t>a</t></r></x:a></text>")]
+    [InlineData($"<text><r><x:a {Other}><t>a</t></x:a></r></text>")]
+    [InlineData("<t>a</t>")]
+    [InlineData("<r/>")]
+    [InlineData("<text/><t>a</t>")]
+    public void Content_of_a_comment_that_something_else_wraps_is_refused(string content) =>
+        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", $"<commentList><comment ref='A1'>{content}</comment></commentList>")));
+
+    [Fact]
+    public void A_comment_in_alternatives_keeps_its_place()
+    {
+        const string open = $"<mc:AlternateContent {Markup}><mc:Fallback>", close = "</mc:Fallback></mc:AlternateContent>";
+        foreach (var (before, after) in new[] { ("", ""), (open, close), (open + open, close + close) })
+        {
+            var text = $"{before}<text>{before}<r>{before}<t>a</t>{after}</r>{after}<r><t>b</t></r></text>{after}";
+            var lines = Blocks.Of(WithComments("", $"{before}<commentList>{before}<comment ref='A1'>{text}</comment>{after}</commentList>{after}"));
+            Assert.Contains("p0.0.0 <Reference:A1>ab", lines);
+            Assert.Equal("end 1 None", lines[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData($"<x:a {Other}><si><t>a</t></si></x:a>", "", "", "")]
+    [InlineData("", $"<x:a {Other}><cellXfs><xf/></cellXfs></x:a>", "", "")]
+    [InlineData("", $"<cellXfs><x:a {Other}><xf/></x:a></cellXfs>", "", "")]
+    [InlineData("", $"<x:a {Other}><numFmts><numFmt numFmtId='170' formatCode='0'/></numFmts></x:a>", "", "")]
+    [InlineData("", $"<numFmts><x:a {Other}><numFmt numFmtId='170' formatCode='0'/></x:a></numFmts>", "", "")]
+    [InlineData("", "", $"<sheets><x:a {Other}><sheet name='三'/></x:a></sheets>", "")]
+    [InlineData("", "", "", $"<x:a {Other}><definedName name='n'>1</definedName></x:a>")]
+    [InlineData("", "", $"<x:a {Other}><sheet name='三'/></x:a>", "")]
+    [InlineData("", "", $"<x:a {Other}><definedName name='n'>1</definedName></x:a>", "")]
+    [InlineData("", "", $"<x:a {Other}><workbookPr date1904='1'/></x:a>", "")]
+    public void Parts_of_a_workbook_that_something_else_wraps_are_refused(string shared, string styles, string before, string names) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", shared, styles, names: names, before: before)));
+
+    [Theory]
+    [InlineData($"<commentList><x:a {Other}><comment ref='A1'/></x:a></commentList>")]
+    [InlineData($"<x:a {Other}><comment ref='A1'/></x:a>")]
+    public void A_wrapped_comment_is_refused(string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments("", comments)));
+
+    [Fact]
+    public void A_format_outside_of_the_list_is_not_one_of_the_cells()
+    {
+        static string Format(string code) => $"<numFmt numFmtId='170' formatCode='{code}'/>";
+        var styles = $"<numFmts>{Format("yyyy")}</numFmts><cellXfs><xf numFmtId='170'/></cellXfs><dxfs><dxf>{Format("0.00")}</dxf></dxfs>"
+            + $"<extLst><ext uri='u'><x14:dxfs xmlns:x14='http://schemas.microsoft.com/office/spreadsheetml/2009/9/main'><x14:dxf>{Format("0%")}</x14:dxf></x14:dxfs></ext></extLst>";
+        Assert.Contains("formats yyyy", Content(Make.Workbook("<sheetData/>", styles: styles), "Workbook"));
+    }
+
+    [Theory]
+    [InlineData("{0}<sheetData><row><c><v>1</v></c></row></sheetData>{1}")]
+    [InlineData("<sheetData>{0}<row><c><v>1</v></c></row>{1}</sheetData>")]
+    [InlineData("<sheetData><row>{0}<c><v>1</v></c>{1}</row></sheetData>")]
+    [InlineData("<sheetData><row><c>{0}<v>1</v>{1}</c></row></sheetData>")]
+    public void Content_in_alternatives_keeps_its_place(string sheet)
+    {
+        const string open = $"<mc:AlternateContent {Markup}><mc:Fallback>", close = "</mc:Fallback></mc:AlternateContent>";
+        foreach (var (before, after) in new[] { (open, close), (open + open, close + close) })
+            Assert.Equal(["formats General", "Sheet 0 一", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二"], Content(Make.Workbook(string.Format(sheet, before, after)), "Workbook"));
+    }
+
+    [Fact]
+    public void Texts_in_alternatives_keep_their_place()
+    {
+        const string open = $"<mc:AlternateContent {Markup}><mc:Fallback>", close = "</mc:Fallback></mc:AlternateContent>";
+        var item = $"{open}<r>{open}<t>a</t>{close}</r>{close}<r><t>b</t></r>{open}<t>c</t>{close}";
+        Assert.Equal(["row 1 0 1:Text0 f0 'abc' = ~ | 2:Text0 f0 'abc' = ~"],
+            Content(Make.Workbook($"<sheetData><row><c t='s'><v>0</v></c><c t='inlineStr'><is>{item}</is></c></row></sheetData>", $"{open}<si>{item}</si>{close}"), "Workbook").Where(l => l.StartsWith("row ")));
+    }
+
+    [Fact]
+    public void A_sheet_with_extensions_is_read()
+    {
+        const string extensions = "<extLst><ext uri='u' xmlns:x14='http://schemas.microsoft.com/office/spreadsheetml/2009/9/main' xmlns:xm='http://schemas.microsoft.com/office/excel/2006/main'>"
+            + "<x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule><xm:f>A1</xm:f></x14:cfRule><xm:sqref>A1</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings>"
+            + "<x14:sparklineGroups><x14:sparklineGroup><x14:sparklines><x14:sparkline><xm:f>A1</xm:f><xm:sqref>B1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>";
+        Assert.Equal(["formats General", "Sheet 0 一", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二"],
+            Content(Make.Workbook($"<sheetData><row><c><v>1</v>{extensions}</c>{extensions}</row>{extensions}</sheetData>{extensions}"), "Workbook"));
+    }
+
     [Theory]
     [InlineData("<is><v>1</v></is>")]
     [InlineData("<is><r><f>A1</f></r></is>")]
