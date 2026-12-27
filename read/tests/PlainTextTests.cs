@@ -78,6 +78,22 @@ public sealed class PlainTextTests
         Assert.True(used < 1_500_000_000, $"{used}");
     }
 
+    /// <summary>Only as much is written out as digits as the answer can keep.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void A_very_long_piece_that_is_no_text(byte encoding)
+    {
+        var file = new byte[40 << 20];
+        file.AsSpan().Fill(0x81);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var lines = Of(file, encoding);
+        var used = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal("end 0 Text", lines[^1]);
+        // Only of UTF-8: the other decoders allocate for every wrong byte, which would hide the digits.
+        if (encoding == 1) Assert.True(used < 1_900_000_000, $"{used}");
+    }
+
     [Fact]
     public void Long_texts_are_cut()
     {

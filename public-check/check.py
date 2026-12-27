@@ -306,6 +306,9 @@ class Check:
                     self.report("commit-email", place)
                 # The name and the address.
                 line = value
+            elif what in (b"gpgsig", b"gpgsig-sha256"):
+                # Chance letters now and then spell a private term, which has no exception. Emptied, so lines keep their numbers.
+                line = re.sub(rb"(?m)^ [A-Za-z0-9+/=]{40,}$", b" ", line)
             for text in decoded(line.replace(b"\n ", b"\n"))[0]:
                 self.text(text, "", place)
         for text in decoded(message)[0]:
@@ -389,10 +392,9 @@ def decoded(content):
     for mark, encoding in MARKS:
         if content.startswith(mark):
             text = strictly(content, encoding)
-            if text is not None:
-                return [text], False
-            # The mark does not fit, so it may mean nothing. What it says stays first.
-            return [content.decode(encoding, "replace"), *unmarked(content)[0]], True
+            # A mark may be chance, so the rest is searched as well. What it says stays first.
+            marked = content.decode(encoding, "replace") if text is None else text
+            return [marked, *unmarked(content)[0]], text is None
     return unmarked(content)
 
 

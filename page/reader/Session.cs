@@ -89,6 +89,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
     private void Draw()
     {
+        // Loading the next page asks for its data already.
+        _unwanted = false;
         var numbers = Take(29);
         var (page, x, y, width, height, all, down) = (Number(numbers, 0), Number(numbers, 1), Number(numbers, 2), Number(numbers, 3), Number(numbers, 4), Number(numbers, 5), Number(numbers, 6));
         var turns = numbers[28] & 3;
@@ -106,7 +108,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
             Fail(PageFailure.Page);
             return;
         }
-        (_asked, _unwanted) = (Stopwatch.GetTimestamp(), false);
+        _asked = Stopwatch.GetTimestamp();
         var pause = new PauseStruct { Version = 1, NeedToPauseNow = &NeedToPauseNow };
         int state;
         fixed (byte* pixels = _pixels)

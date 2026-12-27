@@ -129,7 +129,9 @@ internal static class PlainText
         Add(line[start..]);
         return runs.Take();
 
-        void Add(ReadOnlySpan<byte> piece) => runs.Add(bad ? Convert.ToHexString(piece) : decoding.Text(piece)!, bad ? RunMarks.Unreadable : RunMarks.None);
+        // Two digits a byte: this much is still longer than a text may be, so the cut is told of, and no more is made.
+        void Add(ReadOnlySpan<byte> piece) =>
+            runs.Add(bad ? Convert.ToHexString(piece[..Math.Min(piece.Length, Limits.TextLength)]) : decoding.Text(piece)!, bad ? RunMarks.Unreadable : RunMarks.None);
     }
 
     /// <summary>An encoding that says when bytes are no text. No exceptions: a file can have a hundred million such places.</summary>

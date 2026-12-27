@@ -16,25 +16,34 @@ public sealed class PageTests(ITestOutputHelper log)
     private static byte[] Document(int extra, string font = "/Type1 /BaseFont /Helvetica") =>
         Document(extra, "1 0 0 rg 0 0 100 100 re f 0 g BT /F 40 Tf 20 140 Td (Hello) Tj ET", font);
 
-    private static byte[] Document(int extra, string content, string font)
+    /// <param name="second">What a second page draws. It stands far from everything else, so that its data is read only for that page.</param>
+    private static byte[] Document(int extra, string content, string font, string? second = null)
     {
-        var parts = new[]
+        var parts = new List<string>
         {
-            "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Catalog /Pages 2 0 R >>", $"<< /Type /Pages /Kids [3 0 R{(second is null ? "" : " 6 0 R")}] /Count {(second is null ? 1 : 2)} >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
             $"<< /Length {content.Length} >>\nstream\n{content}\nendstream", $"<< /Type /Font /Subtype {font} >>",
         };
+        if (second is not null)
+        {
+            parts.Add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 7 0 R >>");
+            parts.Add($"<< /Length {second.Length} >>\nstream\n{second}\nendstream");
+        }
         var file = new StringBuilder("%PDF-1.7\n").Append('%').Append('x', extra).Append('\n');
         var places = new List<int>();
-        for (var i = 0; i < parts.Length; i++)
+        var far = "%" + new string('x', 200_000) + "\n";
+        for (var i = 0; i < parts.Count; i++)
         {
+            if (i == 5) file.Append(far);
             places.Add(file.Length);
             file.Append($"{i + 1} 0 obj\n{parts[i]}\nendobj\n");
         }
+        if (second is not null) file.Append(far);
         var table = file.Length;
-        file.Append("xref\n0 6\n0000000000 65535 f \n");
+        file.Append($"xref\n0 {parts.Count + 1}\n0000000000 65535 f \n");
         foreach (var place in places) file.Append($"{place:D10} 00000 n \n");
-        return Encoding.ASCII.GetBytes(file.Append($"trailer << /Size 6 /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").ToString());
+        return Encoding.ASCII.GetBytes(file.Append($"trailer << /Size {parts.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").ToString());
     }
 
     private static string Reader()
@@ -272,7 +281,8 @@ public sealed class PageTests(ITestOutputHelper log)
         for (var i = 0; i < 300_000; i++) content.Append($"{i % 200} {i / 200 % 200} 30 30 re f\n");
         var pixels = new byte[Side * Side * 4];
         var part = new PagePart(0, 0, 0, Side, Side, Side, Side, 0);
-        Assert.True(await Talk(kind, Document(0, content.ToString(), "/Type1 /BaseFont /Helvetica"), talk =>
+        var next = new byte[Side * Side * 4];
+        Assert.True(await Talk(kind, Document(0, content.ToString(), "/Type1 /BaseFont /Helvetica", "1 0 0 rg 0 0 100 100 re f"), talk =>
         {
             Assert.NotNull(talk.Open(null).Pages);
             // The first time the page is read as well, which does not stop.
@@ -284,8 +294,10 @@ public sealed class PageTests(ITestOutputHelper log)
             clock.Restart();
             Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, stop.Token));
             log.WriteLine($"{kind}: whole {whole.TotalMilliseconds:0.0} ms, stopped after {clock.Elapsed.TotalMilliseconds:0.0} ms");
-            Assert.Null(talk.Draw(part with { Width = 1, Height = 1 }, new byte[4]));
+            // Another page, whose data has not been read yet: the reader must ask for it again.
+            Assert.Null(talk.Draw(part with { Page = 1 }, next));
         }));
+        Assert.Equal((0, 0, 255), (next[(900 * Side + 100) * 4], next[(900 * Side + 100) * 4 + 1], next[(900 * Side + 100) * 4 + 2]));
     }
 
     [Fact]

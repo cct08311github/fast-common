@@ -187,6 +187,16 @@ class Push(Repository):
                 self.refused("email: commit")
                 self.back()
 
+    def test_the_letters_of_a_signature_are_no_words(self):
+        """They are chance, and a private term has no exception."""
+        letters = "a" * 30 + "bAcmeQ" + "c" * 28
+        for comment, fine in (("none", True), ("by Acme", False)):
+            with self.subTest(comment):
+                self.commit({"a.txt": comment})
+                signature = f"gpgsig -----BEGIN PGP SIGNATURE-----\n Comment: {comment}\n \n {letters}\n -----END PGP SIGNATURE-----"
+                self.raw_commit(lambda raw: raw.replace(b"\n\n", f"\n{signature}\n\n".encode(), 1))
+                (self.passes if fine else lambda **more: self.refused("private-term 1: commit", **more))(FAST_PRIVATE_TERMS="Acme")
+
     def test_the_names_in_a_tagged_tree(self):
         blob = self.git("rev-parse", "HEAD:README.md").stdout.decode().strip()
         made = subprocess.run(["git", "mktree"], cwd=self.repo, capture_output=True, check=True, input=f"100644 blob {blob}\tto {PERSON}.txt\n".encode())
@@ -298,6 +308,12 @@ class Push(Repository):
                     self.commit({"a.txt": f"本公司是某某銀行。{end}".encode(code)})
                     self.refused("private-term 1: a.txt:1", **terms)
                     self.back()
+
+    def test_a_mark_by_chance(self):
+        """It fits as UTF-16, and what follows is something else."""
+        content = b"\xff\xfe\xfd\0\0\x80" + PERSON.encode() + b"\n"
+        self.commit({"a.bin": content + b"\n" * (len(content) % 2)})
+        self.refused("email: a.bin:")
 
     def test_an_address_in_every_encoding(self):
         for code in ("utf-16", "utf-16-le", "utf-16-be", "utf-32"):
