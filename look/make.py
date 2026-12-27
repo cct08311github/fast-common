@@ -63,14 +63,19 @@ def malformed(look):
                 yield f"{name} is not two colors of six hex digits"
             if group == "sizes" and type(values[0]) is not int:
                 yield f"{name} is not a whole number"
+    # Nothing to compare would pass the check of the contrast.
+    if not look["contrast"]:
+        yield "contrast is empty"
     for least, pairs in look["contrast"].items():
         if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", least) or not 1 <= float(least) <= 21:
             yield f"contrast {least!r} is not a ratio from 1 to 21"
         if type(pairs) is not list:
             yield f"contrast {least!r} is not a list"
             continue
+        if not pairs:
+            yield f"contrast {least!r} is empty"
         for pair in pairs:
-            if type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list:
+            if type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list or not pair[1]:
                 yield f"contrast {least!r} has {pair!r}, which is no color with a list of colors"
                 continue
             for name in (pair[0], *pair[1]):

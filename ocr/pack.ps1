@@ -1,5 +1,5 @@
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
-param([string]$Output = 'artifacts', [string]$RuntimeSha256)
+param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastOcr"
 # A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.

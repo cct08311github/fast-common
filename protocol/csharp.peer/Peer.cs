@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 using Fast.Protocol;
 
 // Takes `word` and, slowly, `status`, says which way the request came and under which id, and ends by itself: after
-// 20 s, or once it has answered the request with the id "end", so that a test leaves none behind.
+// 60 s, or once it has answered the request with the id "end", so that a test leaves none behind.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
 switch (args)
@@ -17,7 +17,7 @@ switch (args)
         {
             request.Reply(Peer.CameBy("start", request.Request));
             // The answer is on its way, and disposing of the server would cut it off.
-            if (me.Ended.Task.Wait(20_000)) Thread.Sleep(500);
+            if (me.Ended.Task.Wait(60_000)) Thread.Sleep(500);
         }
         return 0;
     default:

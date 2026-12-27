@@ -74,7 +74,8 @@ COMPILER = {"said": f"rustc {PINNED} (made-up 2026-01-01)", "code": 0}
 def clean_environment():
     """Without what own-flags.ps1 refuses, which a computer that builds may have."""
     return {name: value for name, value in os.environ.items()
-            if not re.match("(?i)(CARGO_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$)", name)}
+            if not re.match("(?i)(CARGO_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
+                            "((HOST|TARGET)_)?(CC|CXX|AR|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_|$))", name)}
 
 
 def run(folder, cases, **environment):
@@ -271,7 +272,10 @@ class CheckFlags(unittest.TestCase):
 VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER",
              "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_DIR",
              "CARGO_PROFILE_RELEASE_LTO", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
-             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_")
+             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_",
+             "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "HOST_CC", "HOST_CXXFLAGS", "TARGET_AR",
+             "TARGET_CFLAGS", "CC_x86_64-pc-windows-msvc", "CFLAGS_x86_64_pc_windows_msvc",
+             "TARGET_LDFLAGS_x86_64-pc-windows-msvc")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
          "without_windows.dll", "other.dll", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
          "deps/fast_sandbox.dll.lib", "deps/fast_sandbox_other.dll", "deps/without_com-0123456789abcdef.lib",
@@ -288,8 +292,8 @@ SETTINGS = {
     "own-folder-old-name": (["up/repo/.cargo/config"], "up/repo", ["up/repo/.cargo/config"]),
     "home": (["home/config.toml"], "up/repo", ["home/config.toml"]),
     "home-old-name": (["home/config"], "up/repo", ["home/config"]),
-    "above-the-repository": (["up/.cargo/config.toml"], "elsewhere", ["up/.cargo/config.toml"]),
-    "above-where-it-starts": (["elsewhere/.cargo/config"], "elsewhere/deeper", ["elsewhere/.cargo/config"]),
+    "above-the-repository": (["up/.cargo/config.toml"], "up/repo", ["up/.cargo/config.toml"]),
+    "above-where-it-starts": (["up/repo/sub/.cargo/config"], "up/repo/sub/deeper", ["up/repo/sub/.cargo/config"]),
     "two-files": (["up/.cargo/config.toml", "home/config.toml"], "up/repo",
                   ["up/.cargo/config.toml", "home/config.toml"]),
     "where-it-starts-inside": (["up/repo/sub/.cargo/config.toml"], "up/repo/sub", ["up/repo/sub/.cargo/config.toml"]),
@@ -305,6 +309,30 @@ OTHER_COMPILERS = {
 }
 
 
+# Runs no more than the param block of a script, so that nothing is built or removed should an empty text get past it.
+PARAMETERS = r"""
+param([string]$Script)
+$ast = [Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
+& ([scriptblock]::Create($ast.ParamBlock.Extent.Text)) -Output ''
+"""
+BUILD_SCRIPTS = ("ocr/pack.ps1", "page/pack.ps1", "probe/pack.ps1", "ocr/build-runtime.ps1")
+
+
+class Output(unittest.TestCase):
+    def test_an_empty_folder_is_refused(self):
+        # With it the folders that are removed first would be at the root of the drive.
+        folder = fresh("output")
+        script = folder / "parameters.ps1"
+        script.write_text(PARAMETERS, "utf-8")
+        results = run(folder, [{"name": name, "script": str(script), "arguments": {"Script": str(HERE.parent / name)},
+                                "cwd": str(folder), "env": {}, "real": True, "compiler": COMPILER}
+                               for name in BUILD_SCRIPTS])
+        for name in BUILD_SCRIPTS:
+            with self.subTest(name):
+                self.assertFalse(results[name]["passed"], name)
+                self.assertIn("parameter 'Output'", results[name]["said"])
+
+
 class OwnFlags(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -313,7 +341,7 @@ class OwnFlags(unittest.TestCase):
         cases = []
 
         def case(name, settings=(), start="up/repo", env=None, builds=BUILDS, real=False, compiler=COMPILER,
-                 pin=f'channel = "{PINNED}"'):
+                 pin=f'channel = "{PINNED}"', own=True):
             place = folder / name
             repository = place / "up" / "repo"
             for file in BUILT:
@@ -324,7 +352,7 @@ class OwnFlags(unittest.TestCase):
             shutil.copy(HERE / "own-flags.ps1", repository / "sandbox")
             if pin is not None:
                 (repository / "rust-toolchain.toml").write_text(f"[toolchain]\n{pin}\n", "utf-8")
-            for file in settings:
+            for file in (*settings, *(["up/repo/.cargo/config.toml"] if own else [])):
                 (place / file).parent.mkdir(parents=True, exist_ok=True)
                 (place / file).write_text("", "utf-8")
             (place / start).mkdir(parents=True, exist_ok=True)
@@ -340,13 +368,13 @@ class OwnFlags(unittest.TestCase):
         case("two-variables", env={"RUSTFLAGS": "x", "CARGO_INCREMENTAL": "x"})
         for name, (settings, start, _) in SETTINGS.items():
             case(name, settings, start)
+        case("from-below", start="up/repo/sub/deeper")
         case("from-elsewhere", start="elsewhere")
-        other = folder / "from-elsewhere" / "elsewhere" / "target" / "release"
-        other.mkdir(parents=True)
-        (other / "deps").mkdir()
-        for file in REMOVED:
-            (other / file).write_text("other", "utf-8")
-        case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
+        case("from-above", start="up")
+        case("from-beside", start="up/repo-other")
+        case("no-own-file", own=False)
+        case("alike-variables", env={"ARCH": "x", "CCACHE_DIR": "x"})
+        case("relative-home", ["up/repo/sub/kept/config.toml"], "up/repo/sub", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)
         for name, (said, code) in OTHER_COMPILERS.items():
@@ -392,13 +420,25 @@ class OwnFlags(unittest.TestCase):
         self.assertEqual(self.results["clean"], {"passed": True, "said": ""})
         self.assertEqual(self.left("clean"), set(BUILT) - REMOVED)
 
-    def test_from_elsewhere_the_files_of_the_repository_are_removed(self):
-        self.assertEqual(self.results["from-elsewhere"], {"passed": True, "said": ""})
-        self.assertEqual(self.left("from-elsewhere"), set(BUILT) - REMOVED)
-        other = self.folder / "from-elsewhere" / "elsewhere" / "target" / "release"
-        self.assertEqual({file.relative_to(other).as_posix() for file in other.rglob("*") if file.is_file()}, REMOVED)
+    def test_from_below_the_files_of_the_repository_are_removed(self):
+        self.assertEqual(self.results["from-below"], {"passed": True, "said": ""})
+        self.assertEqual(self.left("from-below"), set(BUILT) - REMOVED)
         # rustc was asked where the script was started.
-        self.assertEqual(self.results["asked in from-elsewhere"], str(self.folder / "from-elsewhere" / "elsewhere"))
+        self.assertEqual(self.results["asked in from-below"],
+                         str(self.folder / "from-below" / "up" / "repo" / "sub" / "deeper"))
+
+    def test_from_outside_of_the_repository(self):
+        for name in ("from-elsewhere", "from-above", "from-beside"):
+            with self.subTest(name):
+                repository = self.folder / name / "up" / "repo"
+                self.refused(name, f"Start the build in {repository} or below it")
+
+    def test_without_the_settings_of_the_repository(self):
+        own = self.folder / "no-own-file" / "up" / "repo" / ".cargo" / "config.toml"
+        self.refused("no-own-file", f"{own} is not there")
+
+    def test_variables_that_only_look_alike(self):
+        self.assertEqual(self.results["alike-variables"], {"passed": True, "said": ""})
 
     def test_a_pin_that_cannot_be_read_stops_at_once(self):
         self.assertFalse(self.results["pin-is-a-folder"]["passed"])
@@ -434,7 +474,7 @@ class OwnFlags(unittest.TestCase):
                     self.assertEqual(self.results[name], {"passed": True, "said": ""})
 
     def test_a_relative_home_of_cargo(self):
-        self.in_the_way("relative-home", self.folder / "relative-home" / "elsewhere" / "kept" / "config.toml")
+        self.in_the_way("relative-home", self.folder / "relative-home" / "up" / "repo" / "sub" / "kept" / "config.toml")
 
     def test_the_home_of_the_user_without_one_of_cargo(self):
         # PowerShell on Windows does not take $HOME from the variable HOME, and the real home is hidden.

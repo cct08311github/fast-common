@@ -94,7 +94,7 @@ All zeros or all `f` mean "not known", the same as leaving them out. Two files a
 | `batch` | FastPdf | `files` for the batch window |
 | `show` | all | none. Brings the window to the front as it is; what is locked stays locked |
 | `find` | FastFiles, FastPdf, FastRemote | `text`?, `folder`? (not for FastRemote). Opens the search and fills it in, starts nothing |
-| `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were; `truncated`: whether some are left out |
+| `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were, never fewer than the entries of `hits`; `truncated`: whether some are left out |
 | `replace` | FastEdit | `files`, `search`, `replacement` (may be empty), `regex`?, `match_case`?, `whole_word`?, all false unless given. Only fills in; the user starts it |
 | `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less`. `value` is always text, may be empty and is given as a user would type it; whether it is compared as a number is for FastEdit to decide and to show |
 | `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. When it knows no such name and the request has nothing for it, it changes nothing and answers with code 8. Nothing unsaved is closed, no connection is ended or made |

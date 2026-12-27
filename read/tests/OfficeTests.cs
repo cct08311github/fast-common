@@ -747,8 +747,22 @@ public sealed class OfficeTests
     [InlineData("<t>a</t>")]
     [InlineData("<r/>")]
     [InlineData("<text/><t>a</t>")]
+    [InlineData("<text><t>a</t></text><text><t>b</t></text>")]
+    [InlineData("<text/><text><t>b</t></text>")]
+    [InlineData("<text><t>a</t></text><text/>")]
+    [InlineData($"<text><t>a</t></text><mc:AlternateContent {Markup}><mc:Fallback><text/></mc:Fallback></mc:AlternateContent>")]
     public void Content_of_a_comment_that_something_else_wraps_is_refused(string content) =>
         Assert.Contains("refused Damaged", Blocks.Of(WithComments("", $"<commentList><comment ref='A1'>{content}</comment></commentList>")));
+
+    [Fact]
+    public void One_of_two_texts_in_alternatives_is_read()
+    {
+        var comment = $"<commentList><comment ref='A1'>{Forms("<text><t>no</t></text>", "<text><t>yes</t></text>")}</comment><comment ref='B1'><text><t>b</t></text></comment></commentList>";
+        var lines = Blocks.Of(WithComments("", comment));
+        Assert.Contains("p0.0.0 <Reference:A1>yes", lines);
+        Assert.Contains("p0.0.0 <Reference:B1>b", lines);
+        Assert.Equal("end 1 None", lines[^1]);
+    }
 
     [Fact]
     public void A_comment_in_alternatives_keeps_its_place()

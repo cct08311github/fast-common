@@ -1,5 +1,5 @@
 # Builds FastPage and puts everything that it needs next to it.
-param([string]$Output = 'artifacts')
+param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastPage"
 # A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.

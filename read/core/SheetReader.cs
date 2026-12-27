@@ -437,7 +437,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         private bool _inItem, _inText, _inHelp, _inRun;
         // Where the item stands, and the element whose children its runs and texts are.
         private int _depth, _holds;
-        private const int Nowhere = -10;
+        private const int Nowhere = -10, Past = -20;
 
         public bool InText => _inText;
 
@@ -466,8 +466,13 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 throw RefusedException.Damaged;
             if (reader.LocalName == holder)
             {
-                if (start && depth == _depth + 1) _holds = reader.IsEmptyElement ? Nowhere : depth;
-                else if (!start && depth == _holds) _holds = Nowhere;
+                if (start && _inItem && depth == _depth + 1)
+                {
+                    // Programs could differ in which of two they take.
+                    if (_holds != Nowhere) throw RefusedException.Damaged;
+                    _holds = reader.IsEmptyElement ? Past : depth;
+                }
+                else if (!start && depth == _holds) _holds = Past;
             }
             if (reader.LocalName == item) (_inItem, _inRun, _depth, _holds) = (start && !reader.IsEmptyElement, false, depth, holder is null ? depth : Nowhere);
             else if (reader.LocalName == "r") _inRun = start && !reader.IsEmptyElement;

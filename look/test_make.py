@@ -167,7 +167,10 @@ class Make(unittest.TestCase):
                 (least("3", 1), "contrast '3' is not a list"),
                 (least("high", []), "contrast 'high' is not a ratio from 1 to 21"),
                 (least("nan", []), "contrast 'nan' is not a ratio from 1 to 21"),
-                (least("22", []), "contrast '22' is not a ratio from 1 to 21")):
+                (least("22", []), "contrast '22' is not a ratio from 1 to 21"),
+                (lambda look: look["contrast"].clear(), "contrast is empty"),
+                (least("3", []), "contrast '3' is empty"),
+                (least("3", [["edge", []]]), "which is no color with a list of colors")):
             with self.subTest(message):
                 shutil.copy(HERE / "look.json", self.place)
                 self.malformed(change, message)

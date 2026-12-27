@@ -1,5 +1,5 @@
 # Builds the program folder and the zip file of the probe.
-param([string]$Output = 'artifacts')
+param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastProbe"
 $zip = "$Output/FastProbe.zip"

@@ -1,5 +1,5 @@
 //! What tests/start.rs starts: a program without a window that takes `word` and, slowly, `status`. It says which way
-//! the request came and under which id, and ends by itself: after 20 s, or once it has answered the request with the
+//! the request came and under which id, and ends by itself: after 60 s, or once it has answered the request with the
 //! id "end", so that a test leaves none behind.
 #[cfg(not(windows))]
 fn main() {}
@@ -48,7 +48,7 @@ fn main() {
             Incoming::Mine(request, reply) => {
                 let server = Server::start(Program::FastVault, peer.clone());
                 reply.send(&came_by("start", &request));
-                if ended.recv_timeout(Duration::from_secs(20)).is_ok() {
+                if ended.recv_timeout(Duration::from_secs(60)).is_ok() {
                     // The answer is on its way, and dropping the server would cut it off.
                     std::thread::sleep(Duration::from_millis(500));
                 }

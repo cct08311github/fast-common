@@ -1,6 +1,8 @@
 # Build the Windows x64 CPU runtime from the same upstream revision as the managed package.
-param([string]$Output = 'artifacts')
+param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
+# CI builds the library that is shipped with this script alone, and CMake reads variables of the environment.
+& "$PSScriptRoot/../sandbox/own-flags.ps1"
 $root = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $source = "$root/ort-src"
 $mp11 = "$root/ort-mp11"
