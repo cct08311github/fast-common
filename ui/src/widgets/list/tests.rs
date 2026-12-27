@@ -321,9 +321,16 @@ fn random_use_never_reaches_past_the_data() {
         let coords = [-5.0, 0.0, 15.0, 40.0, 100.0, 299.0, 5000.0, f32::NAN, f32::INFINITY];
         let keys = [Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Enter, Key::Tab];
         let mut p = Painter::new(LIGHT, 1.0, &Fake);
+        // The item under the pointer at the last press, seen before the press scrolls.
+        let mut pressed = None;
+        let under = |l: &mut List, items: &Ids, x, y| {
+            l.follow(items);
+            let at = (l.count > 0).then(|| l.row_at(x, y)).flatten();
+            at.filter(|&i| items.enabled(i)).map(|i| items.id(i))
+        };
         for _ in 0..600 {
             let (x, y) = (coords[next(9) as usize], coords[next(9) as usize]);
-            match next(16) {
+            match next(18) {
                 0 => {
                     let n = [0, 1, 2, 9, 30, 200][next(6) as usize];
                     let base = next(50);
@@ -332,7 +339,19 @@ fn random_use_never_reaches_past_the_data() {
                 1 => l.update(&items),
                 2 => l.set_rect(Rect::new(0.0, 0.0, x, y)),
                 3 => drop(l.event(&Event::Move(x, y), &items)),
+                // A list ignores a position that is no number.
+                4 if x.is_finite() && y.is_finite() => {
+                    pressed = under(&mut l, &items, x, y);
+                    l.event(&Event::Down(x, y), &items);
+                }
                 4 => drop(l.event(&Event::Down(x, y), &items)),
+                5 if x.is_finite() && y.is_finite() => {
+                    let now = under(&mut l, &items, x, y);
+                    if let Some(ListAction::Activated(_, id)) = l.event(&Event::DoubleClick(x, y), &items) {
+                        assert_eq!(Some(id), pressed);
+                    }
+                    pressed = now;
+                }
                 5 => drop(l.event(&Event::DoubleClick(x, y), &items)),
                 6 => drop(l.event(&Event::Up(x, y), &items)),
                 7 => drop(l.event(&Event::Wheel(x - 40.0), &items)),
@@ -342,12 +361,39 @@ fn random_use_never_reaches_past_the_data() {
                 12 => l.select(next(300) as usize, &items),
                 13 => l.scroll_to(f64::from(x) * 7.0),
                 14 => l.reset(),
+                // A click, the clicked item gone, and the second click.
+                15 => {
+                    l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+                    l.update(&items);
+                    let (x, y) = (15.0, [15.0, 40.0, 100.0][next(3) as usize]);
+                    let first = under(&mut l, &items, x, y);
+                    l.event(&Event::Down(x, y), &items);
+                    l.event(&Event::Up(x, y), &items);
+                    items.0.retain(|&id| Some(id) != first);
+                    l.update(&items);
+                    pressed = under(&mut l, &items, x, y);
+                    if let Some(ListAction::Activated(_, id)) = l.event(&Event::DoubleClick(x, y), &items) {
+                        assert_eq!(Some(id), first);
+                    }
+                }
+                // Emptied while the thumb is dragged.
+                16 => {
+                    l.set_rect(Rect::new(0.0, 0.0, 300.0, 100.0));
+                    l.update(&items);
+                    let x = 300.0 - Scrollbar::WIDTH / 2.0;
+                    pressed = under(&mut l, &items, x, 2.0);
+                    l.event(&Event::Down(x, 2.0), &items);
+                    items = ids(0);
+                    l.update(&items);
+                }
                 _ => {
                     l.paint(&mut p, &items);
                     assert!(l.selected().is_none_or(|i| i < items.count()));
                     assert!(l.offset() >= 0.0 && l.offset().is_finite());
                 }
             }
+            // Nothing to scroll, nothing to drag.
+            assert!(l.count > 0 || !l.bar.dragging(), "seed {seed}");
         }
     }
 }
@@ -546,4 +592,140 @@ fn a_heading_is_a_quiet_title_that_stays_in_reach() {
     assert!(l.offset() > 0.0);
     l.event(&Event::Key(Key::Home), &Groups);
     assert_eq!((l.selected(), l.offset()), (Some(1), 0.0));
+}
+
+#[test]
+fn a_double_click_does_not_open_what_moved_into_place() {
+    let mut items = ids(5);
+    let mut l = list(&items);
+    click(&mut l, &items, row(2));
+    // The clicked item goes and the next one, now selected, takes its row.
+    items.0.remove(2);
+    l.update(&items);
+    assert_eq!(l.event(&Event::DoubleClick(row(2).0, row(2).1), &items), None);
+    assert_eq!(l.event(&up(row(2)), &items), Some(ListAction::Selected(2, items.id(2))));
+}
+
+#[test]
+fn a_drag_does_not_outlive_emptiness() {
+    let (none, some) = (ids(0), ids(100));
+    let mut l = list(&some);
+    l.event(&Event::Down(10.0 + 300.0 - 6.0, 22.0), &some);
+    assert!(l.bar.dragging());
+    l.update(&none);
+    l.event(&up(row(0)), &none);
+    l.update(&some);
+    assert_eq!(click(&mut l, &some, row(1)), Some(ListAction::Selected(1, some.id(1))));
+}
+
+#[test]
+fn enter_opens_only_a_selection_that_was_drawn_or_chosen() {
+    let mut items = ids(5);
+    let mut l = list(&items);
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    l.paint(&mut p, &items);
+    // Unchanged, the first press opens.
+    l.update(&items);
+    assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(0, 1)));
+    items.0.remove(0);
+    l.update(&items);
+    assert_eq!(key(&mut l, &items, Key::Enter), None);
+    assert_eq!(key(&mut l, &items, Key::Enter), None);
+    l.paint(&mut p, &items);
+    assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(0, 2)));
+    // Moving or clicking is the person's own choice, drawn or not.
+    items.0.remove(0);
+    l.update(&items);
+    key(&mut l, &items, Key::Down);
+    assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(1, 4)));
+    items.0.remove(1);
+    l.update(&items);
+    click(&mut l, &items, row(0));
+    assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(0, 3)));
+    // Results that arrive in a list drawn without any.
+    for again in [false, true] {
+        if again {
+            l.reset();
+        } else {
+            l.update(&ids(0));
+        }
+        l.paint(&mut p, &ids(0));
+        l.update(&items);
+        assert_eq!(key(&mut l, &items, Key::Enter), None);
+        l.paint(&mut p, &items);
+        assert!(key(&mut l, &items, Key::Enter).is_some());
+    }
+}
+
+/// A title before every twentieth item.
+struct Sections;
+impl Items for Sections {
+    fn count(&self) -> usize {
+        60
+    }
+    fn id(&self, i: usize) -> u64 {
+        i as u64
+    }
+    fn row(&self, i: usize) -> Row {
+        let row = Row::new("檔案");
+        if self.enabled(i) {
+            row
+        } else {
+            row.heading()
+        }
+    }
+    fn enabled(&self, i: usize) -> bool {
+        !i.is_multiple_of(20)
+    }
+}
+
+fn sections() -> List {
+    let mut l = List::new("");
+    l.set_rect(Rect::new(10.0, 20.0, 300.0, 10.0 * ROW));
+    l.update(&Sections);
+    l
+}
+
+#[test]
+fn a_click_on_the_first_item_does_not_move_it() {
+    let h = f64::from(ROW);
+    for first in [1, 21] {
+        let mut l = sections();
+        l.scroll_to(first as f64 * h);
+        l.event(&down(row(0)), &Sections);
+        l.event(&up(row(0)), &Sections);
+        assert_eq!((l.selected(), l.offset()), (Some(first), first as f64 * h));
+        let again = l.event(&Event::DoubleClick(row(0).0, row(0).1), &Sections);
+        assert_eq!(again, Some(ListAction::Activated(first, first as u64)));
+    }
+}
+
+#[test]
+fn keys_show_the_title_with_the_first_item_of_a_section() {
+    let h = f64::from(ROW);
+    let mut l = sections();
+    l.select(22, &Sections);
+    l.scroll_to(21.0 * h);
+    l.event(&Event::Key(Key::Up), &Sections);
+    assert_eq!((l.selected(), l.offset()), (Some(21), 20.0 * h));
+    // Already there: Up at the first item of all.
+    l.event(&Event::Key(Key::Home), &Sections);
+    l.scroll_to(h);
+    l.event(&Event::Key(Key::Up), &Sections);
+    assert_eq!((l.selected(), l.offset()), (Some(1), 0.0));
+    // With no room for both, the item wins.
+    l.set_rect(Rect::new(10.0, 20.0, 300.0, ROW));
+    l.select(21, &Sections);
+    assert_eq!(l.offset(), 21.0 * h);
+}
+
+#[test]
+fn a_list_without_height_does_not_scroll() {
+    let mut l = List::new("");
+    l.update(&Sections);
+    l.select(30, &Sections);
+    l.event(&Event::Key(Key::Down), &Sections);
+    assert_eq!((l.selected(), l.offset()), (Some(31), 0.0));
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, 10.0 * ROW));
+    assert!(l.visible().contains(&31));
 }

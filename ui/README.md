@@ -27,7 +27,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   focused. Offer a shortcut for a toast's action and call `take_action`.
 - Timers: none inside. Wake at `wake(now)`, call `Toast::tick`, repaint. `d2d::notification_time()` feeds `set_stay`.
 - Lists: call `update` when the data changes; `reset` first when the query changed. A list also notices stale data by
-  itself, so `paint` takes `&mut self`.
+  itself, so `paint` takes `&mut self`. Where new data put another item under the selection, Enter waits until it has
+  been drawn or the person has moved or clicked.
 - Command list: a click picks at once and the second half of a double click is swallowed. If you close the panel on a
   click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field

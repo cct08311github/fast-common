@@ -3,11 +3,12 @@
 //! delete button removes, both scrollbars, tooltips and messages, and a text area that
 //! takes input methods. Tab goes round everything, also out of the edit control; Ctrl+Z
 //! takes back a deletion, Escape closes the message.
+use crate::rules::repeated;
 use crate::scene::{commands, notes, people, Sample};
 use crate::typing::Typing;
 use fast_ui::d2d::{notification_time, system_theme, wheel_step, EditStyle, Renderer};
 use fast_ui::icons::Icon;
-use fast_ui::ime::Ime;
+use fast_ui::ime::{Event as Composed, Ime};
 use fast_ui::input::{Event, Key};
 use fast_ui::paint::{Font, Painter, Rect, Text};
 use fast_ui::theme::{Theme, CONTROL, DARK, LIGHT};
@@ -68,6 +69,9 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     /// Outside `APP`, so that messages sent during a call of the app find it free.
     static IME: Ime = const { Ime::new() };
+    /// What input methods said and the app has not taken yet, as they may say it while
+    /// the app is busy.
+    static PENDING: RefCell<Vec<Composed>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Runs `f` unless the app is already busy, which it is when a call it made sends the
@@ -85,7 +89,10 @@ fn update(f: impl FnOnce(&mut App)) {
 }
 
 fn text_of(edit: HWND) -> String {
-    let mut buf = [0u16; 256];
+    // SAFETY: no pointers.
+    let length = unsafe { GetWindowTextLengthW(edit) };
+    // All of it: a text cut short could end in half a character.
+    let mut buf = vec![0u16; length.max(0) as usize + 1];
     // SAFETY: the length goes with the buffer.
     let n = unsafe { GetWindowTextW(edit, &mut buf) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
@@ -197,6 +204,8 @@ impl App {
             let text = text_of(self.note);
             self.field.error = text.contains('/').then(|| "不能含有「/」，請改用其他符號。".into());
             self.field.filled = !text.is_empty();
+            // Out of focus the field draws it, ending in an ellipsis where it is long.
+            self.field.shown = self.field.filled.then(|| text.clone());
             let asking = text.rsplit_once('@').is_some_and(|t| !t.1.contains(' '));
             if asking && !self.mention_open {
                 self.mention.reset();
@@ -344,6 +353,8 @@ impl App {
             }
             match event {
                 Event::Down(x, y) if !r.contains(x, y) => self.close_lists(),
+                // What was being dragged below has to let go too.
+                Event::CaptureLost => {}
                 _ => return,
             }
         }
@@ -467,7 +478,8 @@ impl App {
         self.typed(self.note);
     }
 
-    fn paint(&mut self) -> Result<()> {
+    /// Draws the window and says in `area` where the caret of the text area is.
+    fn paint(&mut self, area: &mut RECT) -> Result<()> {
         let mut r = RECT::default();
         // SAFETY: `r` outlives the call.
         unsafe { GetClientRect(self.hwnd, &mut r) }?;
@@ -480,8 +492,7 @@ impl App {
         let now = Instant::now();
         let (shapes, caret) = self.frame(now);
         let px = |v: f32| (v * self.scale).round() as i32;
-        let area = RECT { left: px(caret.x), top: px(caret.y), right: px(caret.right()), bottom: px(caret.bottom()) };
-        IME.with(|i| i.place(self.hwnd, area));
+        *area = RECT { left: px(caret.x), top: px(caret.y), right: px(caret.right()), bottom: px(caret.bottom()) };
         let Some(target) = &self.target else { return Ok(()) };
         // SAFETY: drawing is between BeginDraw and EndDraw.
         unsafe {
@@ -537,8 +548,28 @@ impl App {
         (p.finish(), caret)
     }
 
+    /// Follows where the keyboard really is: it moves without the app being told, as
+    /// while the app is busy or when another window comes and goes.
+    fn sync_focus(&mut self) {
+        // SAFETY: no pointers.
+        let noted = unsafe { GetFocus() } == self.note;
+        let note = self.toolbar.len();
+        if noted && self.focus != Some(note) {
+            self.mark_focus(Some(note), Focus::Pointer);
+        } else if !noted && self.focus == Some(note) {
+            self.mark_focus(None, Focus::None);
+        }
+        if self.field.focused != noted {
+            self.field.focused = noted;
+            self.mention_open &= noted;
+            self.layout();
+        }
+    }
+
     /// Draws again and asks to be woken for what comes or goes next.
     fn refresh(&mut self) {
+        self.typing.apply(PENDING.take());
+        self.sync_focus();
         let now = Instant::now();
         let next = self.tip.wake(now).into_iter().chain(self.toast.wake(now)).min();
         // SAFETY: a window of this thread.
@@ -594,6 +625,10 @@ fn take_key(message: &MSG) -> bool {
         return false;
     }
     let code = message.wParam.0 as u16;
+    // A held Enter acts once.
+    if code == VK_RETURN.0 && repeated(message.lParam.0) {
+        return true;
+    }
     // SAFETY: no pointers.
     let (shift, ctrl) = unsafe { (GetKeyState(VK_SHIFT.0.into()) < 0, GetKeyState(VK_CONTROL.0.into()) < 0) };
     if ctrl && shift && code == u16::from(b'P') {
@@ -639,7 +674,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         });
     };
     if let Some(reply) = IME.with(|i| i.message(hwnd, message, wparam, lparam)) {
-        update(|app| app.typing.apply(reply.events));
+        PENDING.with_borrow_mut(|p| p.extend(reply.events));
+        update(|_| {});
         return LRESULT(reply.result);
     }
     match message {
@@ -648,7 +684,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         WM_SETFOCUS => {
             // SAFETY: a window of this thread.
             let _ = unsafe { CreateCaret(hwnd, None, 1, 20) };
-            update(|_| {});
+            // Back from another window, an open command bar takes the keyboard again.
+            match with(|app| app.palette_open.then_some(app.query)).flatten() {
+                // SAFETY: a window of this thread.
+                Some(query) => drop(unsafe { SetFocus(Some(query)) }),
+                None => update(|_| {}),
+            }
         }
         WM_KILLFOCUS => {
             // SAFETY: no pointers.
@@ -659,7 +700,10 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             // Validated first, so that painting can ask for another frame.
             // SAFETY: a window of this thread.
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
-            if with(|app| app.paint()).is_some() {
+            let mut area = RECT::default();
+            if with(|app| app.paint(&mut area)).is_some() {
+                // With the app free: the input method can send messages during the call.
+                IME.with(|i| i.place(hwnd, area));
                 return LRESULT(0);
             }
         }
@@ -720,16 +764,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             app.toast.tick(Instant::now());
         }),
         WM_COMMAND if (wparam.0 >> 16) as u32 == EN_CHANGE => update(|app| app.typed(HWND(lparam.0 as *mut _))),
-        WM_COMMAND if matches!((wparam.0 >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => update(|app| {
-            if lparam.0 == app.note.0 as isize {
-                app.field.focused = (wparam.0 >> 16) as u32 == EN_SETFOCUS;
-                if app.field.focused {
-                    let note = app.toolbar.len();
-                    app.mark_focus(Some(note), Focus::Pointer);
-                }
-                app.layout();
-            }
-        }),
+        WM_COMMAND if matches!((wparam.0 >> 16) as u32, EN_SETFOCUS | EN_KILLFOCUS) => update(|_| {}),
         WM_CTLCOLOREDIT => {
             if let Some(brush) = with(|app| app.style.colors(HDC(wparam.0 as *mut _))) {
                 return LRESULT(brush.0 as isize);
