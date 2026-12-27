@@ -122,6 +122,8 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
         // The white space there is no part of a text around.
         if (directly && reader.NodeType is XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace) return true;
         if (reader.NamespaceURI != Space) return false;
+        // Another element of this namespace could mean that something else is to be read.
+        if (reader.LocalName is not ("AlternateContent" or "Choice" or "Fallback")) throw RefusedException.Damaged;
         switch (reader.LocalName)
         {
             case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(new() { Depth = reader.Depth }); break;
@@ -209,9 +211,12 @@ internal sealed class Links
         return package.Has(file) ? In(package, file, part[..cut], limits) : new();
     }
 
-    /// <summary>What one file with links has that lies outside the document.</summary>
-    public static IEnumerable<(string Kind, string Target)> OutsideOf(Package package, string file, Limits limits) =>
-        In(package, file, "", limits)._byId.Values.Where(l => l.Outside).Select(l => (l.Kind, l.Target));
+    /// <summary>Everything that one file with links names.</summary>
+    public static IEnumerable<(string Kind, string Target, bool Outside)> AllOf(Package package, string file, Limits limits)
+    {
+        var cut = file.LastIndexOf("_rels/", StringComparison.OrdinalIgnoreCase);
+        return In(package, file, cut < 0 ? "" : file[..cut], limits)._byId.Values;
+    }
 
     private static Links In(Package package, string file, string folder, Limits limits)
     {
@@ -220,22 +225,74 @@ internal sealed class Links
         Xml.Read(package, file, limits, root => root.Is("Relationships", space), reader =>
         {
             if (reader.NodeType != XmlNodeType.Element || !reader.Is("Relationship", space)) return;
-            if (reader.GetAttribute("Id") is not { } id || reader.GetAttribute("Target") is not { } target) return;
-            var kind = reader.GetAttribute("Type") ?? "";
+            if (reader.GetAttribute("Id") is not { } id || reader.GetAttribute("Target") is not { } target || reader.GetAttribute("Type") is not { } kind)
+                throw RefusedException.Damaged;
             // The strict form has other names for the same kinds. Nothing else of it is understood.
             if (kind.StartsWith("http://purl.oclc.org/ooxml/", StringComparison.Ordinal)) throw new RefusedException(Refusal.Unknown);
             var outside = reader.GetAttribute("TargetMode") == "External";
             // Two links with one id could be read in two ways.
-            if (!links._byId.TryAdd(id, (kind[(kind.LastIndexOf('/') + 1)..], outside ? target : Resolve(folder, target), outside))) throw RefusedException.Damaged;
+            if (!links._byId.TryAdd(id, (KindOf(kind), outside ? target : Find(package, folder, target), outside))) throw RefusedException.Damaged;
         });
         return links;
     }
 
+    /// <summary>
+    /// The last step of a known type. Any other type stays whole, so that it cannot pass for a known kind by its end.
+    /// </summary>
+    private static string KindOf(string type) =>
+        type.StartsWith(Xml.Office + "/", StringComparison.Ordinal)
+        || type.StartsWith("http://schemas.openxmlformats.org/package/2006/relationships/", StringComparison.Ordinal)
+        || type.StartsWith("http://schemas.microsoft.com/office/", StringComparison.Ordinal)
+            ? type[(type.LastIndexOf('/') + 1)..]
+            : type;
+
+    /// <summary>The part a target names, as it stands or with its percent signs decoded.</summary>
+    private static string Find(Package package, string folder, string target)
+    {
+        var name = Resolve(folder, target);
+        if (Decoded(target) is not { } decoded) return name;
+        var other = Resolve(folder, decoded);
+        if (string.Equals(name, other, StringComparison.OrdinalIgnoreCase) || !package.Has(other)) return name;
+        // With both there, programs could differ in which they take.
+        return package.Has(name) ? throw RefusedException.Damaged : other;
+    }
+
+    /// <summary>
+    /// Null when there is nothing to decode, or when decoding is not safe: broken signs, no UTF-8, or a step that would
+    /// turn into more than a name.
+    /// </summary>
+    private static string? Decoded(string target)
+    {
+        if (!target.Contains('%')) return null;
+        var strict = new System.Text.UTF8Encoding(false, true);
+        var steps = target.Split('/');
+        for (var i = 0; i < steps.Length; i++)
+        {
+            if (!steps[i].Contains('%')) continue;
+            var pieces = steps[i].Split('%');
+            var bytes = new List<byte>(System.Text.Encoding.UTF8.GetBytes(pieces[0]));
+            foreach (var piece in pieces.Skip(1))
+            {
+                if (piece.Length < 2 || !byte.TryParse(piece.AsSpan(0, 2), System.Globalization.NumberStyles.AllowHexSpecifier, null, out var one)) return null;
+                bytes.Add(one);
+                bytes.AddRange(System.Text.Encoding.UTF8.GetBytes(piece[2..]));
+            }
+            try { steps[i] = strict.GetString(bytes.ToArray()); }
+            catch (System.Text.DecoderFallbackException) { return null; }
+            if (steps[i] is "." or ".." || steps[i].Any(c => c is '/' or '\\' || char.IsControl(c))) return null;
+        }
+        return string.Join('/', steps);
+    }
+
     public string? Target(string? id) => id is not null && _byId.TryGetValue(id, out var link) ? link.Target : null;
 
-    /// <summary>The parts of one kind that exist, in the order of the file.</summary>
+    /// <summary>Whether the link with this id names a part that is there.</summary>
+    public bool Reaches(Package package, string id) => _byId.TryGetValue(id, out var link) && !link.Outside && package.Has(link.Target);
+
+    /// <summary>The parts of one kind, in the order of the file. One that is not there would be content lost without a word.</summary>
     public IEnumerable<(string Id, string Part)> Inside(Package package, string kind) =>
-        _byId.Where(l => l.Value.Kind == kind && !l.Value.Outside && package.Has(l.Value.Target)).Select(l => (l.Key, l.Value.Target));
+        _byId.Where(l => l.Value.Kind == kind && !l.Value.Outside)
+            .Select(l => package.Has(l.Value.Target) ? (l.Key, l.Value.Target) : throw RefusedException.Damaged);
 
     /// <summary>
     /// The part of a kind of which a document has one at most, or null. With two, programs could differ in which they

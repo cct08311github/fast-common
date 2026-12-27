@@ -24,7 +24,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         Xml.Read(package, main, limits, root => root.Is("presentation", P), reader =>
         {
             if (forms.Skips(reader) || reader.NodeType != XmlNodeType.Element) return;
-            if (reader.Is("sldId", P) && reader.GetAttribute("id", Xml.Office) is { } id) order.Add(id);
+            if (reader.Is("sldId", P)) order.Add(reader.GetAttribute("id", Xml.Office) ?? throw RefusedException.Damaged);
         });
         var slides = links.Inside(package, "slide").ToDictionary(l => l.Id, l => l.Part);
         for (var i = 0; i < order.Count; i++)
@@ -63,6 +63,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         List<Run>? cell = null;
         var (inText, first, depth, begun, title) = (false, false, (byte)0, false, false);
         string? target = null;
+        // A link is that of a text only in the properties of its run; a shape or the end of a paragraph has links too.
+        var (inRun, inProperties) = (false, false);
         Xml.Read(package, part, limits, root => root.Is(kind == SectionKind.Slide ? "sld" : "notes", P), reader =>
         {
             var start = reader.NodeType == XmlNodeType.Element;
@@ -91,10 +93,13 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 case "t": inText = !ends; break;
                 case "br" when start: runs.Add("\n"); break;
                 case "pPr" when start: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
-                case "hlinkClick" when start: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
+                case "rPr": inProperties = !ends; break;
+                case "hlinkClick" when start && inRun && inProperties: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
+                case "r" or "fld" when !ends: inRun = true; break;
                 case "r" or "fld" when ends:
                     if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget);
                     target = null;
+                    inRun = false;
                     break;
                 case "tbl": first = start; break;
                 case "tr" when start: cells = []; break;

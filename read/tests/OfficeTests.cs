@@ -237,6 +237,7 @@ public sealed class OfficeTests
         answer.Ready();
         answer.Document(DocumentKind.Workbook);
         answer.Formats(["General"]);
+        answer.Section(SectionKind.Sheet, "a");
         var before = output.Length;
         Assert.Equal(Reached.Answer, Assert.Throws<ReachedException>(() => answer.SheetRow(1, false, Row(rest + 1))).Limit);
         Assert.Equal(before, output.Length);
@@ -270,7 +271,7 @@ public sealed class OfficeTests
     }
 
     [Theory]
-    [InlineData("0", "1900-01-00", false, "")]
+    [InlineData("0", "yyyy-mm-dd", false, "")]
     [InlineData("1", "yyyy-mm-dd", false, "1900-01-01")]
     [InlineData("59", "yyyy-mm-dd", false, "1900-02-28")]
     [InlineData("61", "yyyy-mm-dd", false, "1900-03-01")]
@@ -287,6 +288,50 @@ public sealed class OfficeTests
     [InlineData("12", "#,##0.00;[Red]-0.00", false, "")]
     [InlineData("12", "General", false, "")]
     [InlineData("1e999", "yyyy", false, "")]
+    // Rounded to seconds before the limits are looked at.
+    [InlineData("2958465.999999", "yyyy-mm-dd", false, "")]
+    [InlineData("2958465.99999", "yyyy/m/d h:mm", false, "9999-12-31 23:59:59")]
+    [InlineData("2957003.999999", "yyyy-mm-dd", true, "")]
+    [InlineData("2957003", "yyyy-mm-dd", true, "9999-12-31")]
+    [InlineData("0.999999", "yyyy-mm-dd", false, "1900-01-01")]
+    [InlineData("0.99999", "yyyy-mm-dd", false, "")]
+    [InlineData("59.999999", "yyyy-mm-dd", false, "")]
+    [InlineData("60.999999", "yyyy-mm-dd", false, "1900-03-01")]
+    [InlineData("-1462", "yyyy-mm-dd", true, "")]
+    [InlineData("-1", "yyyy-mm-dd", true, "")]
+    [InlineData("-0.5", "h:mm", true, "")]
+    [InlineData("-0.5", "h:mm", false, "")]
+    [InlineData("-0.000001", "h:mm", true, "00:00:00")]
+    [InlineData("0.285", "0%", false, "29%")]
+    [InlineData("0.00285", "0.0%", false, "0.3%")]
+    [InlineData("-0.285", "0%", false, "-29%")]
+    [InlineData("-0.001", "0%", false, "0%")]
+    [InlineData("-0.000001", "0.00%", false, "0.00%")]
+    [InlineData("0.5", "0.000000000000000%", false, "50.000000000000000%")]
+    [InlineData("0.5", "0.0000000000000000%", false, "")]
+    [InlineData("0.125", "0.00%", false, "12.50%")]
+    [InlineData("0.5", "[Red]0%;[Blue]0%", false, "50%")]
+    [InlineData("0.5", "[Color10]0%", false, "50%")]
+    [InlineData("-0.5", "0%", false, "-50%")]
+    [InlineData("-0.5", "0%;[Red]-0%", false, "")]
+    [InlineData("0.5", "#,##0%", false, "")]
+    [InlineData("0.5", "#%", false, "")]
+    [InlineData("0.5", "?0%", false, "")]
+    [InlineData("0.5", "0.00E+00%", false, "")]
+    [InlineData("0.5", "0%,", false, "")]
+    [InlineData("0.5", "0,%", false, "")]
+    [InlineData("0.5", "0.%", false, "")]
+    [InlineData("0.5", "\"up \"0%", false, "")]
+    [InlineData("0.5", "[>1]0%", false, "")]
+    [InlineData("45000", "dd.mm.yyyy", false, "2023-03-15")]
+    [InlineData("45000", "d.m.yy", false, "2023-03-15")]
+    [InlineData("45000", "0.00E+00", false, "")]
+    [InlineData("45000", "0.0 e", false, "")]
+    [InlineData("45000", "[Magenta]yyyy-mm-dd", false, "2023-03-15")]
+    [InlineData("0.5", "[Magenta]0%", false, "50%")]
+    [InlineData("1.5", "[hh]:mm", false, "")]
+    [InlineData("1.5", "[mm]:ss", false, "")]
+    [InlineData("1.5", "[S]", false, "")]
     public void Shown(string value, string format, bool from1904, string shown) => Assert.Equal(shown, NumberFormats.Show(value, format, from1904));
 
     [Fact]
@@ -1271,9 +1316,200 @@ public sealed class OfficeTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var ranges = string.Concat(Enumerable.Range(1, 16_384).Select(i => $"<col min='{i}' max='{i}' hidden='1'/>"));
         var row = "<row>" + string.Concat(Enumerable.Repeat("<c><v>1</v></c>", 16_000)) + "</row>";
-        Blocks.Of(Make.Workbook($"<cols>{ranges}</cols><sheetData>{string.Concat(Enumerable.Repeat(row, 50))}</sheetData>"), mode: 2);
-        Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>{string.Concat(Enumerable.Repeat("a<![CDATA[b]]>", 200_000))}</definedName>"));
-        Blocks.Of([.. Enumerable.Repeat((byte)0xFF, 4_000_000)]);
+        var cells = Blocks.Of(Make.Workbook($"<cols>{ranges}</cols><sheetData>{string.Concat(Enumerable.Repeat(row, 50))}</sheetData>"), mode: 2);
+        var names = Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>{string.Concat(Enumerable.Repeat("a<![CDATA[b]]>", 200_000))}</definedName>"));
+        var bytes = Blocks.Of([.. Enumerable.Repeat((byte)0xFF, 4_000_000)]);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"{clock.Elapsed}");
+        // Quick because all was read, not because it was refused.
+        Assert.Equal(["end 1 None", "end 1 None", "end 0 Text"], [cells[^1], names[^1], bytes[^1]]);
+        Assert.Equal(50, cells.Count(l => l.StartsWith("row ")));
+        Assert.Contains($"Name n = {string.Concat(Enumerable.Repeat("ab", 200_000))}", names);
     }
+
+    private static List<string> Linked(string type, string target, params (string Name, string Content)[] more) => Blocks.Of(Make.Word("",
+        [("word/_rels/document.xml.rels", $"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r1' Type='{type}' Target='{target}'/></Relationships>"), .. more]));
+
+    private const string OfficeType = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/", MicrosoftType = "http://schemas.microsoft.com/office/2006/relationships/";
+
+    [Theory]
+    [InlineData(OfficeType + "header", "p0.0.0 head")]
+    [InlineData("urn:x/header", null)]
+    [InlineData("http://example.org/relationships/header", null)]
+    public void Only_a_known_type_is_a_known_kind(string type, string? read)
+    {
+        var lines = Linked(type, "h.xml", ("word/h.xml", Make.WordPart("hdr", "<w:p><w:r><w:t>head</w:t></w:r></w:p>")));
+        Assert.Equal("end 1 None", lines[^1]);
+        if (read is null) Assert.DoesNotContain("p0.0.0 head", lines);
+        else Assert.Contains(read, lines);
+    }
+
+    [Theory]
+    [InlineData("Type='a' Target='b'")]
+    [InlineData("Id='r1' Type='a'")]
+    [InlineData("Id='r1' Target='b'")]
+    public void A_link_without_id_target_or_type_is_refused(string attributes) => Assert.Contains("refused Damaged",
+        Blocks.Of(Make.Word("", ("word/_rels/document.xml.rels", $"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship {attributes}/></Relationships>"))));
+
+    [Theory]
+    [InlineData("h%201.xml", "word/h 1.xml")]
+    [InlineData("h%201.xml", "word/h%201.xml")]
+    [InlineData("%E5%AD%97.xml", "word/字.xml")]
+    public void A_target_is_found_as_it_stands_or_decoded(string target, string name)
+    {
+        var lines = Linked(OfficeType + "header", target, (name, Make.WordPart("hdr", "<w:p><w:r><w:t>head</w:t></w:r></w:p>")));
+        Assert.Equal("end 1 None", lines[^1]);
+        Assert.Contains("p0.0.0 head", lines);
+    }
+
+    [Theory]
+    // Both are there.
+    [InlineData("h%201.xml", "word/h 1.xml", "word/h%201.xml")]
+    // Decoding would make another path, or no text.
+    [InlineData("a%2Fh.xml", "word/a/h.xml", null)]
+    [InlineData("a%5Ch.xml", "word/a/h.xml", null)]
+    [InlineData("h%09.xml", "word/h\t.xml", null)]
+    [InlineData("h%FF.xml", "word/h\u00ff.xml", null)]
+    [InlineData("h%2.xml", "word/h.xml", null)]
+    public void A_target_that_could_be_two_parts_or_none_is_refused(string target, string name, string? another)
+    {
+        var header = Make.WordPart("hdr", "");
+        Assert.Contains("refused Damaged", Linked(OfficeType + "header", target, another is null ? [(name, header)] : [(name, header), (another, header)]));
+    }
+
+    [Theory]
+    [InlineData("header")]
+    [InlineData("footer")]
+    [InlineData("footnotes")]
+    [InlineData("endnotes")]
+    [InlineData("comments")]
+    [InlineData("styles")]
+    public void A_link_of_a_document_to_a_part_that_is_not_there_is_refused(string kind) => Assert.Contains("refused Damaged", Linked(OfficeType + kind, "gone.xml"));
+
+    [Theory]
+    [InlineData("<sheet name='a' r:id='r7'/>")]
+    [InlineData("<sheet name='a'/>")]
+    [InlineData("<sheet name='a' r:id='r5'/>")]
+    [InlineData("<sheet name='a' r:id='r6'/>")]
+    public void A_sheet_whose_part_cannot_be_found_is_refused(string sheet)
+    {
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument xl/workbook.xml")), ("xl/workbook.xml", Make.Sheet("workbook", $"<sheets>{sheet}</sheets>")),
+            ("xl/_rels/workbook.xml.rels", Make.Links("r5 worksheet gone.xml", "r6 chartsheet gone.xml")));
+        Assert.Contains("refused Damaged", Blocks.Of(file));
+    }
+
+    [Fact]
+    public void A_sheet_of_another_kind_has_no_cells()
+    {
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument xl/workbook.xml")), ("xl/workbook.xml", Make.Sheet("workbook", "<sheets><sheet name='a' r:id='r1'/></sheets>")),
+            ("xl/_rels/workbook.xml.rels", Make.Links("r1 chartsheet c.xml")), ("xl/c.xml", "<chartsheet/>"));
+        Assert.Contains("Sheet 0 a", Content(file, "Workbook"));
+    }
+
+    [Theory]
+    [InlineData("<p:sldId id='256'/>", "r1 slide slides/slide1.xml")]
+    [InlineData("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/gone.xml")]
+    [InlineData("<p:sldId id='256' r:id='r2'/>", "r1 slide slides/slide1.xml")]
+    public void A_slide_whose_part_cannot_be_found_is_refused(string id, string link) => Assert.Contains("refused Damaged", Blocks.Of(Deck(id, link, "")));
+
+    private static byte[] Deck(string ids, string link, string slide, string? slideLinks = null) => Make.Zip(
+        [("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")), ("ppt/presentation.xml", Make.Slide("presentation", $"<p:sldIdLst>{ids}</p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links(link)), ("ppt/slides/slide1.xml", Make.Slide("sld", slide)),
+            .. slideLinks is null ? [] : (ReadOnlySpan<(string, string)>)[("ppt/slides/_rels/slide1.xml.rels", slideLinks)]]);
+
+    [Fact]
+    public void Macros_and_objects_are_told_of_under_any_name()
+    {
+        string[] types = [MicrosoftType + "vbaProject", OfficeType + "oleObject", OfficeType + "package", OfficeType + "control", MicrosoftType + "activeXControlBinary", MicrosoftType + "xlMacrosheet", "urn:x/oleObject"];
+        var links = string.Concat(types.Select((t, i) => $"<Relationship Id='r{i}' Type='{t}' Target='p{i}.bin'/>"))
+            // The same part once more, and one that the name tells of already.
+            + $"<Relationship Id='s0' Type='{OfficeType}oleObject' Target='p0.bin'/><Relationship Id='s1' Type='{OfficeType}oleObject' Target='embeddings/a.bin'/>";
+        var lines = Blocks.Of(Make.Word("", [("word/_rels/document.xml.rels", $"<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>{links}</Relationships>"),
+            ("word/embeddings/a.bin", ""), .. types.Select((_, i) => ($"word/p{i}.bin", ""))]));
+        Assert.Equal(["Macros word/p0.bin", "Macros word/p5.bin"], lines.Where(l => l.StartsWith("Macros ")).Order());
+        Assert.Equal(["Embedded word/embeddings/a.bin", "Embedded word/p1.bin", "Embedded word/p2.bin", "Embedded word/p3.bin", "Embedded word/p4.bin"],
+            lines.Where(l => l.StartsWith("Embedded ")).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Only_a_link_of_a_text_is_attached_to_text()
+    {
+        static string Link(int id) => $"<a:hlinkClick r:id='r{id}'/>";
+        var shape = $"<p:sp><p:nvSpPr><p:cNvPr id='2' name='s'>{Link(1)}</p:cNvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>a</a:t></a:r><a:br><a:rPr>{Link(2)}</a:rPr></a:br>"
+            + $"<a:r><a:rPr>{Link(3)}</a:rPr><a:t>b</a:t></a:r><a:endParaRPr>{Link(4)}</a:endParaRPr></a:p><a:p><a:r><a:t>c</a:t></a:r></a:p>"
+            + $"<a:p><a:fld id='1'><a:rPr>{Link(5)}</a:rPr><a:t>d</a:t></a:fld></a:p></p:txBody></p:sp>";
+        var links = Make.Links([.. Enumerable.Range(1, 5).Select(i => $"r{i} hyperlink https://example.org/{i}")]);
+        Assert.Equal(["p0.0.0 a\nb<LinkTarget:https://example.org/3>", "p0.0.0 c", "p0.0.0 d<LinkTarget:https://example.org/5>"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", shape, links), "Slides").Where(l => l.StartsWith("p0")));
+    }
+
+    private static List<string> Hidden(string styles, string run = "<w:r><w:t>a</w:t></w:r>", string properties = "") =>
+        [.. Styled($"<w:p>{properties}{run}</w:p>", styles).Skip(1)];
+
+    private const string AllHidden = "<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>";
+
+    private static string Default(string type, string content) => $"<w:style w:type='{type}' w:default='1' w:styleId='D{type}'>{content}</w:style>";
+
+    [Fact]
+    public void Text_is_hidden_by_what_no_style_is_named_for()
+    {
+        const string shown = "<w:rPr><w:vanish w:val='0'/></w:rPr>";
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(AllHidden));
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(Default("paragraph", Vanish)));
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(Default("character", Vanish)));
+        // A style that is not there is the default one.
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(Default("paragraph", Vanish), properties: "<w:pPr><w:pStyle w:val='gone'/></w:pPr>"));
+        // Another style of paragraphs takes its place.
+        Assert.Equal(["p0.0.0 a"], Hidden(Default("paragraph", Vanish) + "<w:style w:styleId='O'/>", properties: "<w:pPr><w:pStyle w:val='O'/></w:pPr>"));
+        // What is said for all holds, also against a style that says otherwise or hides as well; the text itself decides.
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(AllHidden + Default("paragraph", shown)));
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(AllHidden + Default("paragraph", Vanish)));
+        Assert.Equal(["p0.0.0 <Hidden:a>"], Hidden(AllHidden + Default("character", Vanish)));
+        Assert.Equal(["p0.0.0 a"], Hidden(AllHidden, "<w:r><w:rPr><w:vanish w:val='0'/></w:rPr><w:t>a</w:t></w:r>"));
+        // Two styles that hide turn each other around.
+        Assert.Equal(["p0.0.0 a"], Hidden(Default("paragraph", Vanish) + Default("character", Vanish)));
+        // A named style of characters takes the place of the default one.
+        Assert.Equal(["p0.0.0 a"], Hidden(Default("character", Vanish) + "<w:style w:type='character' w:styleId='N'/>", "<w:r><w:rPr><w:rStyle w:val='N'/></w:rPr><w:t>a</w:t></w:r>"));
+        // The level comes from the default style too.
+        Assert.Equal(["p1.0.0 a"], Hidden(Default("paragraph", Heading)));
+    }
+
+    [Fact]
+    public void Two_default_styles_that_say_different_things_are_refused() =>
+        Assert.Contains("refused Damaged", WithStyles("<w:style w:type='paragraph' w:default='1' w:styleId='a'/>" + $"<w:style w:type='paragraph' w:default='1' w:styleId='b'>{Vanish}</w:style>"));
+
+    [Theory]
+    [InlineData((byte)1)]
+    [InlineData((byte)2)]
+    public void All_limits_that_were_reached_are_told(byte mode)
+    {
+        // One shared text too long for its limit, then more bytes in one row than a block has.
+        var texts = $"<si><t>{new string('a', Limits.TextLength)}</t></si>";
+        var row = string.Concat(Enumerable.Repeat("<c t='s'><v>0</v></c>", 40));
+        var shared = texts + string.Concat(Enumerable.Repeat(texts, (int)((mode == 1 ? Limits.ToShow : Limits.OnlyCells).SharedTexts / Limits.TextLength)));
+        Assert.Equal("end 0 SharedTexts, Answer", Blocks.Of(Make.Workbook($"<sheetData><row>{row}</row></sheetData>", shared), mode)[^1]);
+    }
+
+    [Fact]
+    public void More_ranges_of_hidden_columns_than_columns_are_refused()
+    {
+        static List<string> Ranges(int count) => Blocks.Of(Make.Workbook($"<cols>{string.Concat(Enumerable.Repeat("<col min='1' max='1' hidden='1'/>", count))}</cols><sheetData/>"));
+        Assert.Equal("end 1 None", Ranges(16_384)[^1]);
+        Assert.Contains("refused Damaged", Ranges(16_385));
+    }
+
+    [Theory]
+    [InlineData("<v>1</v>", "'1' = ~TRUE")]
+    [InlineData("<v>0</v>", "'0' = ~FALSE")]
+    [InlineData("<v>2</v>", "'2' = ~")]
+    [InlineData("<v>true</v>", "'true' = ~")]
+    [InlineData("<v/>", "'' = ~")]
+    [InlineData("<f>A1</f>", "'' =A1 ~")]
+    public void Yes_or_no_is_shown_for_0_and_1_alone(string content, string cell) =>
+        Assert.Equal([$"row 1 0 1:Truth0 f0 {cell}"], Sheet($"<row><c t='b'>{content}</c></row>").Select(l => l.TrimEnd()));
+
+    [Theory]
+    [InlineData("<mc:Other/>")]
+    [InlineData("<mc:Other>a</mc:Other>")]
+    [InlineData("<mc:AlternateContent><mc:Fallback><mc:Other/></mc:Fallback></mc:AlternateContent>")]
+    public void Another_element_of_the_alternatives_is_refused(string content) => Assert.Contains("refused Damaged", Blocks.Of(Make.Word(content)));
 }
