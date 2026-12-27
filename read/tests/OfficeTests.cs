@@ -718,8 +718,15 @@ public sealed class OfficeTests
 
     private const string PathNamespace = "xmlns:p='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'";
 
-    private static byte[] Moved(string content, string fallback = "") => Make.Workbook("<sheetData/>",
-        before: $"<mc:AlternateContent {Compatibility}><mc:Choice Requires='x'>{content}</mc:Choice>{fallback}</mc:AlternateContent>");
+    /// <summary>The namespace that Excel requires for the folder.</summary>
+    private const string Excel = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+
+    /// <summary>A choice as Excel writes it around the folder, which is not known here either.</summary>
+    private static string Kept(string content, string fallback = "", string requires = "x15") =>
+        $"<mc:AlternateContent {Compatibility} xmlns:x15='{Excel}'><mc:Choice Requires='{requires}'>{content}</mc:Choice>{fallback}</mc:AlternateContent>";
+
+    private static byte[] Moved(string content, string fallback = "", string requires = "x15") =>
+        Make.Workbook("<sheetData/>", before: Kept(content, fallback, requires));
 
     [Fact]
     public void Only_the_folder_that_Excel_names_is_not_noted()
@@ -739,28 +746,35 @@ public sealed class OfficeTests
     [InlineData("", "")]
     [InlineData("<p:absPath url='a' {0}/>", "<mc:Fallback/>")]
     public void Anything_beside_the_folder_is_noted(string content, string fallback) =>
-        Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, PathNamespace), fallback), "Workbook"));
+        Assert.Contains($"UnknownForm {Excel}", Content(Moved(string.Format(content, PathNamespace), fallback), "Workbook"));
 
     [Theory]
-    [InlineData("x", "<mc:Choice Requires='new'/>")]
-    [InlineData("x new", "")]
+    [InlineData("x", "urn:x")]
+    [InlineData("gone", "gone")]
+    [InlineData("", "")]
+    public void The_folder_in_a_choice_for_something_else_is_noted(string requires, string noted) =>
+        Assert.Contains($"UnknownForm {noted}", Content(Moved($"<p:absPath url='a' {PathNamespace}/>", requires: requires), "Workbook"));
+
+    [Theory]
+    [InlineData("x15", "<mc:Choice Requires='new'/>")]
+    [InlineData("x15 new", "")]
     public void Another_unknown_namespace_beside_the_folder_is_noted(string requires, string other)
     {
-        var lines = Content(Make.Workbook("<sheetData/>", before: $"<mc:AlternateContent {Compatibility} xmlns:new='urn:new'><mc:Choice Requires='{requires}'><p:absPath url='a' {PathNamespace}/></mc:Choice>{other}</mc:AlternateContent>"), "Workbook");
-        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:new"], lines.Where(l => l.StartsWith("UnknownForm ")));
+        var lines = Content(Make.Workbook("<sheetData/>", before: $"<mc:AlternateContent {Compatibility} xmlns:x15='{Excel}' xmlns:new='urn:new'><mc:Choice Requires='{requires}'><p:absPath url='a' {PathNamespace}/></mc:Choice>{other}</mc:AlternateContent>"), "Workbook");
+        Assert.Equal([$"UnknownForm {Excel}", "UnknownForm urn:new"], lines.Where(l => l.StartsWith("UnknownForm ")));
     }
 
     [Fact]
     public void The_folder_that_is_left_out_does_not_count_as_told()
     {
-        var folder = Forms($"<p:absPath url='a' {PathNamespace}/>");
-        var lines = Content(Make.Workbook("<sheetData/>", before: folder + Forms("<definedNames/>") + folder), "Workbook");
-        Assert.Single(lines, "UnknownForm urn:x");
+        var folder = Kept($"<p:absPath url='a' {PathNamespace}/>");
+        var lines = Content(Make.Workbook("<sheetData/>", before: folder + Kept("<definedNames/>") + folder), "Workbook");
+        Assert.Single(lines, $"UnknownForm {Excel}");
     }
 
     [Fact]
     public void The_folder_is_noted_outside_of_the_main_part_of_a_workbook() =>
-        Assert.Contains("UnknownForm urn:x", Content(Make.Workbook($"<sheetData>{Forms($"<p:absPath url='a' {PathNamespace}/>")}</sheetData>"), "Workbook"));
+        Assert.Contains($"UnknownForm {Excel}", Content(Make.Workbook($"<sheetData>{Kept($"<p:absPath url='a' {PathNamespace}/>")}</sheetData>"), "Workbook"));
 
     [Fact]
     public void A_picture_placed_by_percent_is_no_unknown_form()
@@ -922,6 +936,24 @@ public sealed class OfficeTests
     public void A_wrapped_comment_is_refused(string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments("", comments)));
 
     /// <summary>A workbook with <paramref name="content"/> in one of the places of which a part has only so many.</summary>
+    [Theory]
+    [InlineData("shared")]
+    [InlineData("inline")]
+    [InlineData("comment")]
+    public void Help_for_reading_aloud_stands_in_the_item_itself(string place)
+    {
+        const string help = "<rPh sb='0' eb='1'><t>help</t></rPh>";
+        const string moved = $"<mc:AlternateContent {Compatibility}><mc:Choice Requires='x'/><mc:Fallback>{help}</mc:Fallback></mc:AlternateContent>";
+        foreach (var content in (string[])["<t>a</t>" + help, "<t>a</t>" + moved, "<r><t>a</t></r>" + help])
+        {
+            var lines = Blocks.Of(In(place, content));
+            Assert.Equal("end 1 None", lines[^1]);
+            Assert.DoesNotContain(lines, l => l.Contains("help"));
+        }
+        // Anywhere else what is in it would be left out without a word.
+        Assert.Contains("refused Damaged", Blocks.Of(In(place, $"<r><t>a</t>{help}</r>")));
+    }
+
     private static byte[] In(string place, string content) => place switch
     {
         "workbook" => Make.Workbook("<sheetData/>", before: content),

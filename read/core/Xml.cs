@@ -70,6 +70,8 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
 {
     private const string Space = "http://schemas.openxmlformats.org/markup-compatibility/2006";
     private const string Folder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
+    /// <summary>What Excel requires for the choice that holds the folder.</summary>
+    private const string ForFolder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
     /// <summary>Far more namespaces than a choice of any program requires.</summary>
     private const int MostRequired = 100;
 
@@ -126,8 +128,8 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
             case "AlternateContent" when !start:
                 if (!_open.TryPop(out var done) || done.Unknown is null) break;
                 // Left out, it does not count as told: the same namespace elsewhere is told of. Excel requires the one
-                // namespace x15 for it; another unknown one beside it is told of, whatever its choice holds.
-                if (IgnoresFolder && !done.Taken && done.Folder && !done.More && done.Unknown.Count == 1) break;
+                // namespace x15 for it; any other one, or another beside it, is told of, whatever its choice holds.
+                if (IgnoresFolder && !done.Taken && done.Folder && !done.More && done.Unknown.Count == 1 && done.Unknown.GetAt(0).Key == ForFolder) break;
                 foreach (var space in done.Unknown.Keys)
                     if (_told.Add(space)) unread(space);
                 break;

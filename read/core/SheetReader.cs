@@ -477,6 +477,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             if (start && _inItem && !_inHelp
                 && reader.LocalName switch { "r" => depth != _holds + 1, "t" => depth != _holds + 1 && !(_inRun && depth == _holds + 2), _ => false })
                 throw RefusedException.Damaged;
+            // All in the help is left out, so anywhere else than where it belongs texts would be lost without a word.
+            if (start && _inItem && !_inHelp && reader.LocalName == "rPh" && depth != _holds + 1) throw RefusedException.Damaged;
             // The item and each run have one text; of two, programs could differ in which they take.
             if (start && _inItem && !_inHelp && reader.LocalName == "t")
             {

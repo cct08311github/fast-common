@@ -434,6 +434,11 @@ function global:tar {
 }
 function global:Expand-Archive($Path, $To) {
     Add-Content -LiteralPath $global:log "unpack|$Path $To"
+    if ($global:fail -eq 'unpack') {
+        New-Item "$To/rapidocr" -ItemType Directory -Force | Out-Null
+        Set-Content "$To/rapidocr/part.onnx" 'part of'
+        throw 'The archive cannot be read.'
+    }
     New-Item "$To/rapidocr/models" -ItemType Directory -Force | Out-Null
     foreach ($kind in 'det', 'rec') { Set-Content "$To/rapidocr/models/PP-OCRv6_${kind}_small.onnx" "the $kind network" }
 }
@@ -465,6 +470,14 @@ function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algo
 if ($Fail -eq 'listing') { function global:Get-ChildItem { throw 'Nothing is listed.' } }
 # All runs share one pwsh, so what one of them has put there goes again.
 else { Remove-Item Function:Get-ChildItem -ErrorAction Ignore }
+# What breaks off with a part of the zip file written; otherwise the real one packs.
+if ($Fail -eq 'compress') {
+    function global:Compress-Archive($Path, $To, [switch]$Force) {
+        Set-Content -LiteralPath $To 'part of'
+        throw 'The folder cannot be packed.'
+    }
+}
+else { Remove-Item Function:Compress-Archive -ErrorAction Ignore }
 if ($Runtime) { & $Script -RuntimeSha256 $Runtime } else { & $Script }
 """
 # Stands in for a script that pack.ps1 calls: notes the call, and fails if this one is to.
@@ -549,6 +562,8 @@ class Pack(unittest.TestCase):
                   "reader": ("The build of reader failed", "dotnet publish probe/reader"),
                   "own-flags": ("own-flags refuses", "own-flags "),
                   "cargo": ("The build of the parts in Rust failed", "cargo "),
+                  "compress": ("The folder cannot be packed",
+                      "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/"),
                   "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
                   "check-flags FastProbe.exe": ("check-flags refuses", "check-flags -DotNet "),
                   "check-flags FastProbe.Reader.exe": ("check-flags refuses",
@@ -561,7 +576,11 @@ class Pack(unittest.TestCase):
                 "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
                 "check-flags FastOcr.exe": ("check-flags refuses", "check-flags -DotNet "),
                 "sum of artifacts/FastOcr.part/onnxruntime.dll": ("Unexpected ONNX Runtime", "sum artifacts/FastOcr.part/"),
-                "sum of artifacts/rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum artifacts/rapidocr")},
+                "sum of artifacts/rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum artifacts/rapidocr"),
+                "unpack": ("The archive cannot be read", "unpack "),
+                # vswhere finds nothing, and one of the libraries beside what it finds is not there.
+                "vswhere": ("Visual Studio does not have the C++ runtime to distribute", "unpack "),
+                "redist": ("msvcp140_1.dll", "unpack ")},
         "ocr-given": {"check-runtime": ("check-runtime refuses", "check-runtime "),
                       "sum of artifacts/ort/onnxruntime.dll": ("The Windows runtime does not match the build", "sum artifacts/ort/"),
                       "sum of artifacts/FastOcr.part/onnxruntime.dll": ("Unexpected ONNX Runtime",
@@ -648,9 +667,10 @@ class Pack(unittest.TestCase):
                 runtime = repository / "vs" / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
                 redist = repository / "redist"
                 for dll in ("vcruntime140", "vcruntime140_1", "msvcp140", "msvcp140_1"):
-                    put(f"redist/{dll}.dll", f"text of {dll}.dll")
-                found = shlex.quote(str(redist / "msvcp140.dll"))
-                put("vs/Microsoft Visual Studio/Installer/vswhere.exe", f"#!/bin/sh\nprintf '%s\\n' {found}\n")
+                    if not (fail == "redist" and dll == "msvcp140_1"):
+                        put(f"redist/{dll}.dll", f"text of {dll}.dll")
+                found = "" if fail == "vswhere" else shlex.quote(str(redist / "msvcp140.dll"))
+                put("vs/Microsoft Visual Studio/Installer/vswhere.exe", f"#!/bin/sh\nprintf '%s\\n' {found}\n" if found else "#!/bin/sh\n")
                 runtime.chmod(0o755)
                 cases.append({"name": name, "script": str(folder / "pack.ps1"), "cwd": str(repository), "real": True,
                               "arguments": {"Script": str(repository / tool / "pack.ps1"),

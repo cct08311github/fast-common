@@ -92,10 +92,12 @@ public sealed class ContainerTests(ITestOutputHelper log)
         var name = "Fast.Test.Ocr.Broken." + kind;
         // OcrFormat makes no head for a size that it does not allow.
         static byte[] Head(uint width, uint height) => [.. BitConverter.GetBytes(width), .. BitConverter.GetBytes(height)];
+        // With all its pixels, so that a reader which took the size would answer, and not end for want of input.
+        static byte[] Whole(uint width, uint height) => [.. Head(width, height), .. new byte[4 * width * height]];
         (string Why, byte[] Input)[] wrong =
         [
             ("part of a head", [1, 0, 0]), ("part of the pixels", [.. Head(2, 2), .. new byte[15]]), ("no width", Head(0, 1)),
-            ("no height", Head(1, 0)), ("too wide", Head(10_001, 1)), ("too many pixels", Head(10_000, 10_000)),
+            ("no height", Head(1, 0)), ("too wide", Whole(10_001, 1)), ("too high", Whole(1, 10_001)),
         ];
         try
         {
@@ -106,6 +108,18 @@ public sealed class ContainerTests(ITestOutputHelper log)
                 // No answer comes for that picture.
                 Assert.Equal(Ready, outcome.Output);
             }
+            // Too many pixels to send them: the input stays open, and the reader has to end without waiting for them.
+            using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
+            var said = await program.Talk((input, output) =>
+            {
+                input.Write(Head(10_000, 10_000));
+                var all = new MemoryStream();
+                output.CopyTo(all);
+                return all.ToArray();
+            }, Patience);
+            Assert.Equal(Ready, said);
+            // It has ended, so this only asks how.
+            Assert.Equal(2u, (await program.Exchange(ReadOnlyMemory<byte>.Empty, 0, Patience)).Code);
         }
         finally { Isolated.Forget(name); }
     }
