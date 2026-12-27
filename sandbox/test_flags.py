@@ -1,0 +1,279 @@
+"""Really runs check-flags.ps1 on small made up programs and own-flags.ps1 in made up repositories.
+
+Each script starts one pwsh for all of its cases, as starting it is slow. Without pwsh the tests fail.
+"""
+
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+WORK = HERE.parent / "artifacts" / "flags-test"
+
+# Runs the cases one after the other. The made up repositories lie inside the real one, whose settings file and any
+# above it are in their way up; unless a case asks for them, settings files outside of the test are hidden.
+DRIVER = r"""
+param($Cases)
+$ErrorActionPreference = 'Stop'
+function global:Test-Path {
+    param([string]$LiteralPath)
+    if (-not $global:real -and $LiteralPath -match '[\\/]\.cargo[\\/]config(\.toml)?$' -and
+        -not $LiteralPath.StartsWith($env:FLAGS_TEST)) { return $false }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+# A null becomes an empty text on its way into .NET, which would leave the variable set.
+function Set-Or-Remove($name, $value) {
+    if ($null -eq $value) { Remove-Item -LiteralPath "Env:$name" -ErrorAction Ignore }
+    else { Set-Item -LiteralPath "Env:$name" -Value $value }
+}
+$results = @{}
+foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHashtable) {
+    $before = @{}
+    foreach ($name in $case.env.Keys) {
+        $before[$name] = [Environment]::GetEnvironmentVariable($name)
+        Set-Or-Remove $name $case.env[$name]
+    }
+    Set-Location -LiteralPath $case.cwd
+    $global:real = $case.real
+    $arguments = $case.arguments
+    try { $results[$case.name] = @{ passed = $true; said = "$(& $case.script @arguments)" } }
+    catch { $results[$case.name] = @{ passed = $false; said = "$_" } }
+    foreach ($name in $before.Keys) { Set-Or-Remove $name $before[$name] }
+}
+ConvertTo-Json $results
+"""
+
+
+def clean_environment():
+    """Without what own-flags.ps1 refuses, which a computer that builds may have."""
+    return {name: value for name, value in os.environ.items()
+            if not re.match("(?i)(CARGO_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$)", name)}
+
+
+def run(folder, cases, **environment):
+    shell = shutil.which("pwsh")
+    if shell is None:
+        raise AssertionError("pwsh is needed and was not found")
+    (folder / "driver.ps1").write_text(DRIVER, "utf-8")
+    (folder / "cases.json").write_text(json.dumps(cases), "utf-8")
+    done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", folder / "driver.ps1", folder / "cases.json"],
+                          env={**clean_environment(), "FLAGS_TEST": str(folder), **environment},
+                          capture_output=True, encoding="utf-8", timeout=300)
+    if done.returncode != 0:
+        raise AssertionError(f"pwsh failed: {done.stdout}{done.stderr}")
+    return json.loads(done.stdout)
+
+
+def fresh(name):
+    folder = WORK / name
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    return folder
+
+
+def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=(), config=0x140, load_flags=0x800,
+            guard=0x500, machine=0x8664):
+    """The smallest PE file that has what check-flags.ps1 looks at, in one section."""
+    at_address, at_file = 0x1000, 0x200
+    section = bytearray(0x800)
+    directories = [(0, 0)] * 16
+    if cet is not None:  # One entry of the debug directory, of the further characteristics.
+        struct.pack_into("<IIHHIIII", section, 0, 0, 0, 0, 0, 20, 4, at_address + 0x40, at_file + 0x40)
+        struct.pack_into("<I", section, 0x40, cet)
+        directories[6] = (at_address, 28)
+
+    # Where the table stands, the length of an entry, where in it the name stands, and where the names are put.
+    for number, names, table, length, named, texts in ((1, imports, 0x100, 20, 12, 0x400), (13, delayed, 0x500, 32, 4, 0x600)):
+        for i, name in enumerate(names):
+            struct.pack_into("<I", section, table + i * length + named, at_address + texts + i * 64)
+            section[texts + i * 64:texts + i * 64 + len(name)] = name.encode()
+        if names:
+            directories[number] = (at_address + table, length * (len(names) + 1))
+    if config:
+        struct.pack_into("<I", section, 0x200, config)
+        struct.pack_into("<H", section, 0x200 + 0x4E, load_flags)
+        struct.pack_into("<I", section, 0x200 + 0x90, guard)
+        directories[10] = (at_address + 0x200, config)
+
+    optional = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 14, 0, 0x800, 0, 0, 0, at_address, 0x180000000,
+                           0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
+                           4096, 0, 16)
+    optional += b"".join(struct.pack("<II", *one) for one in directories)
+    coff = struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, len(optional), 0x2022)
+    header = struct.pack("<8sIIIIIIHHI", b".rdata", len(section), at_address, len(section), at_file, 0, 0, 0, 0,
+                         0x40000040)
+    head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0" + coff + optional + header
+    return head.ljust(at_file, b"\0") + bytes(section)
+
+
+RUNTIME = "a static C runtime (imports {})"
+NO_CONFIG = "DependentLoadFlags 0x800 (no load config), GuardFlags (no load config)"
+# Name: the bytes, whether for .NET, and the whole message or a part of it; None when the file passes.
+PROGRAMS = {
+    "good": (program(), False, None),
+    "high-entropy": (program(chars=0x4140), False, "lacks: HighEntropyVA."),
+    "dynamic-base": (program(chars=0x4120), False, "lacks: DynamicBase."),
+    "nx": (program(chars=0x4060), False, "lacks: NxCompatible."),
+    "guard-bit": (program(chars=0x0160), False, "lacks: GuardCF."),
+    "no-cet-entry": (program(cet=None), False, "lacks: CETCOMPAT."),
+    "cet-off": (program(cet=0), False, "lacks: CETCOMPAT."),
+    "load-flags": (program(load_flags=0), False, "lacks: DependentLoadFlags 0x800."),
+    "not-instrumented": (program(guard=0x400), False, "lacks: GuardFlags."),
+    "no-function-table": (program(guard=0x100), False, "lacks: GuardFlags."),
+    "config-before-guard": (program(config=0x93), False, "lacks: GuardFlags."),
+    "config-with-guard": (program(config=0x94), False, None),
+    "config-before-load-flags": (program(config=0x40), False, "lacks: DependentLoadFlags 0x800, GuardFlags."),
+    "no-config": (program(config=0), False, f"lacks: {NO_CONFIG}."),
+    "no-config-no-imports": (program(config=0, imports=()), False, f"lacks: {NO_CONFIG}."),
+    "vcruntime": (program(imports=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
+    "vcruntime-dotnet": (program(imports=("vcruntime140.dll",)), True, RUNTIME.format("vcruntime140.dll")),
+    "vcruntime-delayed": (program(delayed=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
+    "other-delayed": (program(delayed=("ADVAPI32.dll",)), False, None),
+    "ucrtbase": (program(imports=("ucrtbase.dll",)), False, RUNTIME.format("ucrtbase.dll")),
+    "ucrtbase-dotnet": (program(imports=("ucrtbase.dll",)), True, None),
+    "arm64": (program(machine=0xAA64), False, "cannot be checked. It is not for x64."),
+    "text": (b"not a program\n" * 20, False, "cannot be checked. It is not a PE file."),
+    "truncated": (program()[:0x300], False, "cannot be checked."),
+}
+
+
+class CheckFlags(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = fresh("check")
+        script = str(HERE / "check-flags.ps1")
+
+        def case(name, file, dotnet):
+            return {"name": name, "script": script, "arguments": {"File": [file], "DotNet": dotnet}, "cwd": str(folder),
+                    "env": {}, "real": True}
+
+        cases = []
+        for name, (content, dotnet, _) in PROGRAMS.items():
+            (folder / f"{name}.dll").write_bytes(content)
+            cases.append(case(name, str(folder / f"{name}.dll"), dotnet))
+        cases.append(case("relative", "good.dll", False))
+        cls.results = run(folder, cases)
+
+    def test_each_program(self):
+        for name, (_, _, message) in PROGRAMS.items():
+            with self.subTest(name):
+                result = self.results[name]
+                self.assertEqual(result["passed"], message is None, result["said"])
+                self.assertIn(f"{name}.dll", result["said"])
+                self.assertIn(message or "has the flags.", result["said"])
+
+    def test_a_relative_path(self):
+        self.assertEqual(self.results["relative"], {"passed": True, "said": "good.dll has the flags."})
+
+
+VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER",
+             "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_DIR",
+             "CARGO_PROFILE_RELEASE_LTO", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_")
+BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
+         "without_windows.dll", "other.dll", "deps/fast_sandbox.dll")
+BUILDS = ["fast_sandbox", "without_com"]
+REMOVED = {"fast_sandbox.dll", "fast_sandbox.lib", "without_com.lib"}
+# Name: the settings files that are there, where it starts, and those that are in the way. Paths are below the folder of
+# the case, in which the repository is "up/repo" and the home of Cargo "home".
+SETTINGS = {
+    "own-file": (["up/repo/.cargo/config.toml"], "up/repo", []),
+    "own-folder-old-name": (["up/repo/.cargo/config"], "up/repo", ["up/repo/.cargo/config"]),
+    "home": (["home/config.toml"], "up/repo", ["home/config.toml"]),
+    "home-old-name": (["home/config"], "up/repo", ["home/config"]),
+    "above-the-repository": (["up/.cargo/config.toml"], "elsewhere", ["up/.cargo/config.toml"]),
+    "above-where-it-starts": (["elsewhere/.cargo/config"], "elsewhere/deeper", ["elsewhere/.cargo/config"]),
+    "where-it-starts-inside": (["up/repo/sub/.cargo/config.toml"], "up/repo/sub", ["up/repo/sub/.cargo/config.toml"]),
+}
+
+
+class OwnFlags(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = fresh("own")
+        cls.folder = folder
+        cases = []
+
+        def case(name, settings=(), start="up/repo", env=None, builds=BUILDS, real=False):
+            place = folder / name
+            repository = place / "up" / "repo"
+            for file in BUILT:
+                path = repository / "target" / "release" / file
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("old", "utf-8")
+            (repository / "sandbox").mkdir()
+            shutil.copy(HERE / "own-flags.ps1", repository / "sandbox")
+            for file in settings:
+                (place / file).parent.mkdir(parents=True, exist_ok=True)
+                (place / file).write_text("", "utf-8")
+            (place / start).mkdir(parents=True, exist_ok=True)
+            cases.append({"name": name, "script": str(repository / "sandbox" / "own-flags.ps1"),
+                          "arguments": {"Builds": builds} if builds else {}, "cwd": str(place / start),
+                          "env": {"CARGO_HOME": str(place / "home"), **(env or {})}, "real": real})
+
+        case("clean")
+        case("no-builds", builds=None)
+        for variable in VARIABLES:
+            case(variable, env={variable: "x"})
+        for name, (settings, start, _) in SETTINGS.items():
+            case(name, settings, start)
+        case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
+        case("default-home", env={"CARGO_HOME": None})
+        case("surrounding-repository", real=True)
+        # The home of the user for all cases; only the one without CARGO_HOME looks there.
+        (folder / "user" / ".cargo").mkdir(parents=True)
+        (folder / "user" / ".cargo" / "config.toml").write_text("", "utf-8")
+        cls.results = run(folder, cases, HOME=str(folder / "user"), USERPROFILE=str(folder / "user"))
+
+    def left(self, name):
+        release = self.folder / name / "up" / "repo" / "target" / "release"
+        return {file.relative_to(release).as_posix() for file in release.rglob("*") if file.is_file()}
+
+    def refused(self, name, message):
+        result = self.results[name]
+        self.assertFalse(result["passed"], name)
+        self.assertIn(message, result["said"])
+        self.assertEqual(self.left(name), set(BUILT), name)
+
+    def in_the_way(self, name, *files):
+        listed = ", ".join(str(file) for file in files)
+        self.refused(name, f"Cargo would also read {listed}. Move these files away, then build again.")
+
+    def test_clean_removes_only_what_was_named(self):
+        self.assertEqual(self.results["clean"], {"passed": True, "said": ""})
+        self.assertEqual(self.left("clean"), set(BUILT) - REMOVED)
+
+    def test_without_builds_nothing_is_removed(self):
+        self.assertEqual(self.results["no-builds"], {"passed": True, "said": ""})
+        self.assertEqual(self.left("no-builds"), set(BUILT))
+
+    def test_each_variable(self):
+        for variable in VARIABLES:
+            with self.subTest(variable):
+                self.refused(variable, f"Unset {variable} first.")
+
+    def test_each_settings_file(self):
+        for name, (_, _, in_the_way) in SETTINGS.items():
+            with self.subTest(name):
+                if in_the_way:
+                    self.in_the_way(name, *(self.folder / name / file for file in in_the_way))
+                else:
+                    self.assertEqual(self.results[name], {"passed": True, "said": ""})
+
+    def test_a_relative_home_of_cargo(self):
+        self.in_the_way("relative-home", self.folder / "relative-home" / "elsewhere" / "kept" / "config.toml")
+
+    def test_the_home_of_the_user_without_one_of_cargo(self):
+        self.in_the_way("default-home", self.folder / "user" / ".cargo" / "config.toml")
+
+    def test_the_way_up_goes_past_the_repository(self):
+        # The made up repository lies in this one, whose own file is another's from there.
+        self.refused("surrounding-repository", str(HERE.parent / ".cargo" / "config.toml"))
+
+
+if __name__ == "__main__":
+    unittest.main()

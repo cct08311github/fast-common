@@ -23,7 +23,7 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
 use crate::line::MOST_CALLS;
 
-/// Neither a program with raised rights nor a folder on a server. Both checks need no access to the folder.
+/// Neither a program raised through UAC nor a folder on a server. Both checks need no access to the folder.
 pub fn check(folder: &Path) -> io::Result<()> {
     let Some(Component::Prefix(prefix)) = folder.components().next() else {
         return Err(io::ErrorKind::InvalidInput.into());

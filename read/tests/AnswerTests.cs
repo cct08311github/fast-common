@@ -29,7 +29,9 @@ public sealed class AnswerTests
         var word = Tests.Make.Word("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>字</w:t></w:r><w:del><w:r><w:delText>x</w:delText></w:r></w:del></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>", ("word/vbaProject.bin", "abc"));
         var sheet = Tests.Make.Workbook("<cols><col min='2' max='2' hidden='1'/></cols><sheetData><row r='3' hidden='1'><c r='A3' s='0'><v>1.5</v></c><c r='B3' t='str'><f>A3</f><v>好</v></c></row>" +
             "<row r='4'><c r='A4'><f t='shared' ref='A4:B4' si='0'>A3*2</f><v>3</v></c><c r='B4'><f t='shared' si='0'/><v>3</v></c><c r='C4'><f t='shared' si='9'/></c><c r='D4'><f t='array' ref='D4:D5'>A3:A4</f><v>1.5</v></c></row></sheetData>", styles: "<cellXfs><xf numFmtId='9'/></cellXfs>", properties: "date1904='1'");
-        byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray()];
+        // The last kind of note.
+        var unknown = Tests.Make.Word("<mc:AlternateContent><mc:Choice Requires='new'/></mc:AlternateContent>");
+        byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray(), unknown];
         var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
         static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];

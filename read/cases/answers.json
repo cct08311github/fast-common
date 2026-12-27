@@ -66,6 +66,17 @@
         "refused Damaged",
         "end 0 None"
       ]
+    },
+    {
+      "answer": "01010000000102030000000200000317000000010011000000776f72642f646f63756d656e742e786d6c090c000000070700000075726e3a6e6577083800000001f000000000000000c17d5468edd5516c50e474c3e6a0a9b66c2f6e51d6e45f3ed86d1adbe64e26430b0000005f72656c732f2e72656c73083e00000001ae010000000000006896bb9b2f3e80f06f262b1de3705b3fda72986b42ad15946aa85b05bc2e8c1711000000776f72642f646f63756d656e742e786d6c0a050000000100000000",
+      "lines": [
+        "document Word 0 0",
+        "Body 0 word/document.xml",
+        "UnknownForm urn:new",
+        "part 1 240 c17d5468 _rels/.rels",
+        "part 1 430 6896bb9b word/document.xml",
+        "end 1 None"
+      ]
     }
   ],
   "bad": [

@@ -15,7 +15,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 ## 建置與測試
 
 - Rust：`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`。
-- 資料：`python3 look/make.py --check`、`python3 look/test_make.py`、`python3 data/check.py`、`python3 data/test_check.py`、`python3 public-check/test_check.py`、`cargo deny --locked check`。
+- 資料：`python3 look/make.py --check`、`python3 look/test_make.py`、`python3 data/check.py`、`python3 data/test_check.py`、`python3 public-check/test_check.py`、`python3 sandbox/test_flags.py`（需要 `pwsh`）、`cargo deny --locked check`。
 - C#（需要 .NET SDK 10.0.116，版本要完全相同）：先 `cargo build --locked --release -p fast-protocol --example peer`，再 `dotnet run -c Release --project protocol/csharp.tests`；`log/csharp.tests`、`read/tests`、`ocr/tests` 同樣方式。
 - 還原 C# 套件時只接受鎖定檔的內容；要更新鎖定檔，用 `dotnet restore Fast.slnx -p:RestoreLockedMode=false`。鎖定檔跟著 SDK 的修補版走，`global.json` 換版時要一起更新。
 - 隔離、FastPage 與 FastProbe 只能在 Windows 檢查，見 `.github/workflows/check.yml` 的 `readers` 與 `probe`。

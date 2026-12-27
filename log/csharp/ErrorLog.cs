@@ -33,8 +33,8 @@ public sealed partial class ErrorLog
 
     /// <summary>
     /// Starts the log of the program below its own folder, such as <c>%LOCALAPPDATA%\FastRemote</c>. Until then, and if
-    /// this fails, everything else here does nothing. A program with raised rights gets no log: the folder belongs to
-    /// someone with fewer.
+    /// this fails, everything else here does nothing. A program raised through UAC gets no log: the folder belongs to
+    /// someone with fewer rights. Accounts whose rights are not split cannot be told apart (<c>../SPEC.md</c>).
     /// </summary>
     public static bool Start(string folder, Version? version)
     {

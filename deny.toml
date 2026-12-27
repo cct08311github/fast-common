@@ -1,6 +1,7 @@
 # Every third-party component must come from crates.io, have a known licence and no known flaw.
 [graph]
-targets = ["x86_64-pc-windows-msvc"]
+# Where it is shipped, and where it is also built and tested, which runs build scripts.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 all-features = true
 [advisories]
 yanked = "deny"

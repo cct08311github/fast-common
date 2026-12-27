@@ -104,8 +104,8 @@ struct Log {
 static LOG: OnceLock<Log> = OnceLock::new();
 
 /// Starts the log of a program below its own folder, such as `%LOCALAPPDATA%\FastNotes`. Until then, and if this
-/// fails, everything else here does nothing. A program with raised rights gets no log: the folder belongs to someone
-/// with fewer.
+/// fails, everything else here does nothing. A program raised through UAC gets no log: the folder belongs to someone
+/// with fewer rights. Accounts whose rights are not split cannot be told apart (`../SPEC.md`).
 pub fn start(folder: &Path, version: &'static str) -> bool {
     match Log::open(folder, version) {
         Ok(log) => LOG.set(log).is_ok(),

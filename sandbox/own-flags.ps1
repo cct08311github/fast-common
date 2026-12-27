@@ -1,14 +1,35 @@
 # Stops when the environment can replace what .cargo/config.toml and Cargo.toml say about how the parts in Rust
 # are built, or where: with CARGO_TARGET_DIR the scripts would take what an earlier build left in target/release.
 # RUSTUP_TOOLCHAIN goes before rust-toolchain.toml.
-# Then the .dll and .lib of the names in -Builds are removed from target/release: a settings file can move the output
-# too, and the scripts must then fail instead of taking the old ones. Cargo puts them back with the next build.
+# Nor may Cargo have another settings file than that of this repository: one can turn off what [profile.release] says,
+# and the finished files would not show it.
+# Then the .dll and the static .lib of the names in -Builds are removed from target/release, as only these two kinds
+# are taken from there: should the output go elsewhere, the scripts must fail instead of taking the old ones. Cargo
+# puts them back with the next build.
 param([string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_)$'
 } | ForEach-Object Name | Sort-Object
 if ($set) { throw "Unset $($set -join ', ') first." }
+
+# Cargo reads settings upwards from where it is started, and from its home. Both ways up are looked at.
+function Get-Full($path) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path) }
+$root = Get-Full "$PSScriptRoot/.."
+$folders = @(foreach ($from in (Get-Location).ProviderPath, $root) {
+    for ($at = $from; $at; $at = [IO.Path]::GetDirectoryName($at)) { [IO.Path]::Combine($at, '.cargo') }
+})
+$folders += Get-Full $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME/.cargo" })
+$own = [IO.Path]::Combine($root, '.cargo', 'config.toml')
+$comparison = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'OrdinalIgnoreCase' } else { 'Ordinal' }
+$other = @(foreach ($folder in $folders) {
+    foreach ($name in 'config.toml', 'config') {
+        $file = [IO.Path]::Combine($folder, $name)
+        if (-not [string]::Equals($file, $own, $comparison) -and (Test-Path -LiteralPath $file)) { $file }
+    }
+}) | Select-Object -Unique
+if ($other) { throw "Cargo would also read $($other -join ', '). Move these files away, then build again." }
+
 foreach ($name in $Builds) {
     foreach ($kind in 'dll', 'lib') {
         $old = "$PSScriptRoot/../target/release/$name.$kind"

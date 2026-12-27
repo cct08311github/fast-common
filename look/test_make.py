@@ -28,8 +28,8 @@ class Make(unittest.TestCase):
     def make(self, *options):
         return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True, text=True)
 
-    def refuses(self, message):
-        done = self.make()
+    def refuses(self, message, *options):
+        done = self.make(*options)
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn(message, done.stdout)
         self.assertNotIn("Traceback", done.stderr)
@@ -39,6 +39,36 @@ class Make(unittest.TestCase):
 
     def test_unchanged(self):
         self.assertEqual(self.make("--check").returncode, 0)
+
+    def fails_the_check(self, change, message):
+        before = self.made()
+        self.change(change)
+        self.refuses(message, "--check")
+        self.assertEqual(self.made(), before)
+
+    def test_check_of_files_that_were_not_made_again(self):
+        self.fails_the_check(lambda look: look["colors"]["ink"].__setitem__(2, "Other words"),
+                             f"{Path(MADE[0])} is not up to date")
+
+    def test_check_of_weak_contrast(self):
+        self.fails_the_check(lambda look: look["colors"]["ink"].__setitem__(0, look["colors"]["back"][0]),
+                             "light: ink on back is 1.00, wanted")
+
+    def malformed(self, change, message):
+        before = self.made()
+        self.change(change)
+        self.refuses(message)
+        self.assertEqual(self.made(), before)
+
+    def test_name_of_another_shape(self):
+        self.malformed(lambda look: look["sizes"].__setitem__("Wide", [1, "Wide"]), "'Wide' is not a name")
+
+    def test_color_of_five_digits(self):
+        self.malformed(lambda look: look["colors"]["ink"].__setitem__(0, "12345"),
+                       "ink is not two colors of six hex digits")
+
+    def test_size_that_is_no_whole_number(self):
+        self.malformed(lambda look: look["sizes"]["text"].__setitem__(0, 1.5), "text is not a whole number")
 
     def test_weak_contrast_writes_nothing(self):
         before = self.made()
