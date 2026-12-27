@@ -32,20 +32,25 @@ RESERVED_HOST = re.compile(r"(?:^|\.)(?:example(?:\.(?:com|net|org)(?:\.\w\w)?)?
 EMAIL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 NOT_A_PERSON = re.compile(r"(?:^git@github\.com|@openssh\.com|@libssh\.org)$", re.I)
 
+# How keys begin. Written in parts, so that other checks do not take this file for one that holds a key.
+KEY_FORMS = "|".join(
+    (
+        r"-----BEGIN (?:[A-Z]+ )*PRIVATE" r" KEY(?: BLOCK)?-----",
+        r"PuTTY-User" r"-Key-File-\d",
+        r"\b(?:gh[pousr]" r"_[A-Za-z0-9]{36}|github" r"_pat_[A-Za-z0-9_]{60,})",
+        r"\bglpat" r"-[A-Za-z0-9_-]{20}",
+        r"\b(?:AKIA|ASIA)" r"[A-Z0-9]{16}\b",
+        r"\bAIza" r"[A-Za-z0-9_-]{35}",
+        r"\bsk" r"-(?:ant|proj|svcacct)-[A-Za-z0-9_-]{20,}",
+        r"\bxox" r"[abeoprs]-[A-Za-z0-9-]{10,}",
+        r"\bnpm" r"_[A-Za-z0-9]{36}\b",
+        r"\bpypi" r"-[A-Za-z0-9_-]{50,}",
+        r"Account" r"Key=[A-Za-z0-9+/=]{40,}",
+    )
+)
+
 RULES = {
-    "secret": re.compile(
-        r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----"
-        r"|PuTTY-User-Key-File-\d"
-        r"|\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,})"
-        r"|\bglpat-[A-Za-z0-9_-]{20}"
-        r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
-        r"|\bAIza[A-Za-z0-9_-]{35}"
-        r"|\bsk-(?:ant|proj|svcacct)-[A-Za-z0-9_-]{20,}"
-        r"|\bxox[abeoprs]-[A-Za-z0-9-]{10,}"
-        r"|\bnpm_[A-Za-z0-9]{36}\b"
-        r"|\bpypi-[A-Za-z0-9_-]{50,}"
-        r"|AccountKey=[A-Za-z0-9+/=]{40,}"
-    ),
+    "secret": re.compile(KEY_FORMS),
     "private-address": re.compile(
         r"(?<![\d.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}(?![\d.])"
     ),

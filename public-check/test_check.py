@@ -12,9 +12,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent / "artifacts" / "public-check"
 MINE = "1+someone@users.noreply.github.com"
-# Put together here, so that the check does not stop on its own tests.
-KEY = "-----BEGIN RSA " + "PRIVATE KEY-----"
-TOKEN = "ghp_" + "a1B2" * 9
+# Made up here, and put together only when the tests run: neither has ever opened anything.
+MADE_UP = "a1B2"
+FIRST_LINE = " ".join(("-----BEGIN", "RSA", "PRIVATE", "KEY-----"))
+SAMPLE = "_".join(("ghp", MADE_UP * 9))
+# Put together here as well, so that the check does not stop on its own tests.
 PERSON = "wang.xiaoming" + "@" + "somecompany.com"
 
 
@@ -76,13 +78,32 @@ class Push(Repository):
         self.assertIn("WITHOUT the list of private terms", self.passes())
 
     def test_a_key_is_refused_and_not_shown(self):
-        self.commit({"a.txt": f"one\n{KEY}\n{TOKEN}\n"})
+        self.commit({"a.txt": f"one\n{FIRST_LINE}\n{SAMPLE}\n"})
         said = self.refused("secret: a.txt:2")
         self.assertIn("a.txt:3", said)
-        self.assertNotIn(TOKEN, said)
+        self.assertNotIn(SAMPLE, said)
+
+    def test_every_form_of_a_key_is_refused(self):
+        forms = {
+            "header": FIRST_LINE,
+            "block": FIRST_LINE.replace("RSA ", "PGP ").replace("KEY", "KEY BLOCK"),
+            "putty": "-".join(("PuTTY", "User", "Key", "File", "3")),
+            "github": "_".join(("github", "pat", MADE_UP * 15)),
+            "gitlab": "-".join(("glpat", MADE_UP * 5)),
+            "amazon": "AKIA" + "A1B2" * 4,
+            "google": "AIza" + "x" * 35,
+            "model": "-".join(("sk", "ant", MADE_UP * 5)),
+            "slack": "-".join(("xoxb", MADE_UP * 3)),
+            "npm": "_".join(("npm", MADE_UP * 9)),
+            "pypi": "-".join(("pypi", MADE_UP * 13)),
+            "azure": "=".join(("Account" + "Key", MADE_UP * 10)),
+        }
+        self.commit({f"{name}.txt": form for name, form in forms.items()})
+        for name in forms:
+            self.refused(f"secret: {name}.txt:1")
 
     def test_a_key_that_a_later_commit_removed_is_refused(self):
-        self.commit({"a.txt": TOKEN})
+        self.commit({"a.txt": SAMPLE})
         self.commit({"a.txt": "clean"})
         self.refused("secret: a.txt:1")
 
@@ -111,12 +132,12 @@ class Push(Repository):
         self.refused("email: commit")
 
     def test_a_tag_is_read(self):
-        self.git("tag", "-a", "v1", "-m", TOKEN)
+        self.git("tag", "-a", "v1", "-m", SAMPLE)
         self.refused("secret: tag", "v1")
 
     def test_another_branch_that_is_already_there_is_not_read_again(self):
         self.hook.chmod(0o644)
-        self.commit({"a.txt": TOKEN})
+        self.commit({"a.txt": SAMPLE})
         self.git("push", "-q", "origin", "HEAD:old")
         self.git("fetch", "-q")
         self.hook.chmod(0o755)
@@ -129,7 +150,7 @@ class Push(Repository):
         self.git("checkout", "-q", "main")
         self.commit({"c.txt": "c"})
         self.git("merge", "-q", "--no-commit", "side")
-        self.commit({"b.txt": TOKEN}, message="merge")
+        self.commit({"b.txt": SAMPLE}, message="merge")
         self.refused("secret: b.txt:1")
 
     def test_file_names(self):
@@ -225,10 +246,10 @@ class AllowFile(Repository):
         self.assertIn("line 1 is not understood", said)
 
     def test_reviewed_history(self):
-        old = self.commit({"a.txt": TOKEN})
+        old = self.commit({"a.txt": SAMPLE})
         self.commit({"a.txt": "clean", ".public-check-allow": f"reviewed {old}\n"})
         self.passes()
-        self.commit({"b.txt": TOKEN})
+        self.commit({"b.txt": SAMPLE})
         self.refused("secret: b.txt:1")
 
 
@@ -248,13 +269,13 @@ class Actions(Repository):
         self.assertEqual(self.run_event("pull_request", self.pull()).returncode, 0)
         self.assertEqual(self.run_event("pull_request", self.pull(body=None)).returncode, 0)
         self.assertEqual(self.run_event("pull_request", self.pull(body=PERSON)).returncode, 1)
-        self.commit({"a.txt": TOKEN})
+        self.commit({"a.txt": SAMPLE})
         self.commit({"a.txt": "a"})
         self.assertEqual(self.run_event("pull_request", self.pull()).returncode, 1)
 
     def test_a_push(self):
         before = self.git("rev-parse", "HEAD").stdout.decode().strip()
-        after = self.commit({"a.txt": TOKEN})
+        after = self.commit({"a.txt": SAMPLE})
         event = {"ref": "refs/heads/x", "before": before, "after": after, "repository": {"default_branch": "main"}}
         self.assertEqual(self.run_event("push", event).returncode, 1)
         self.assertEqual(self.run_event("push", event | {"before": "0" * 40}).returncode, 1)
