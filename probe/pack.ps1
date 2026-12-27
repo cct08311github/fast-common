@@ -1,6 +1,8 @@
 # Builds the program folder and the zip file of the probe.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
+# Cargo would ignore the flags of .cargo/config.toml: static runtime, control flow guard, load only from the system folder.
+if ($null -ne $env:RUSTFLAGS -or $null -ne $env:CARGO_ENCODED_RUSTFLAGS) { throw 'Unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS first.' }
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $folder = "$Output/FastProbe"
 cargo build --locked --release -p fast-sandbox -p without-com

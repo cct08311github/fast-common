@@ -1,3 +1,5 @@
+# RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS replace these flags, so the pack scripts stop when either is set.
+# DEPENDENTLOADFLAG is only for libraries that are linked, not for those loaded while running.
 [target.x86_64-pc-windows-msvc]
 rustflags = [
   "-Ctarget-feature=+crt-static",

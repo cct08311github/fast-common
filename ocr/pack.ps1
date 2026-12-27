@@ -1,6 +1,8 @@
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
 param([string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'
+# Cargo would ignore the flags of .cargo/config.toml: static runtime, control flow guard, load only from the system folder.
+if ($null -ne $env:RUSTFLAGS -or $null -ne $env:CARGO_ENCODED_RUSTFLAGS) { throw 'Unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS first.' }
 $folder = "$Output/FastOcr"
 $native = "$Output/ort/onnxruntime.dll"
 if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {

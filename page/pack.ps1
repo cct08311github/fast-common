@@ -1,6 +1,8 @@
 # Builds FastPage and puts everything that it needs next to it.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
+# Cargo would ignore the flags of .cargo/config.toml: static runtime, control flow guard, load only from the system folder.
+if ($null -ne $env:RUSTFLAGS -or $null -ne $env:CARGO_ENCODED_RUSTFLAGS) { throw 'Unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS first.' }
 $folder = "$Output/FastPage"
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }

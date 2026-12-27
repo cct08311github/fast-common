@@ -9,6 +9,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- A build for one system needs packages that no lock file names, so its script restores in locked mode before; renew lock files with -p:RestoreLockedMode=false. -->
+    <RestoreLockedMode Condition="'$(RuntimeIdentifier)' == '' and '$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>
