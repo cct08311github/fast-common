@@ -15,7 +15,7 @@ switch (args)
         using (new PipeServer(FastProgram.FastPdf, me))
         {
             request.Reply(Peer.CameBy("start", request.Request));
-            Thread.Sleep(10_000);
+            Thread.Sleep(20_000);
         }
         return 0;
     default:

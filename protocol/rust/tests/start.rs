@@ -31,7 +31,7 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(25) {
+        if start.elapsed() > Duration::from_secs(45) {
             child.kill().unwrap();
             panic!("it does not end");
         }
@@ -61,17 +61,19 @@ fn a_program_is_started_once_and_then_asked() {
     let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
     let status = Request { id: "r3".into(), action: Action::Status(files) };
     assert_eq!(start_with(&peer(), &status).unwrap().code, Code::NO_ANSWER);
-    // A copy does not take the open program for its own, so nothing is sent.
-    let copy = peer().with_file_name("peer-copy.exe");
-    std::fs::copy(peer(), &copy).unwrap();
-    assert_eq!(start_with(&copy, &under("copy-4")).unwrap().code, Code::BUSY);
-    // It may still be ending.
-    _ = std::fs::remove_file(&copy);
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.
     let answer = start_with(&peer(), &under("again-3")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"again-3".into()));
+    // A copy does not take the open program for its own, so nothing is sent.
+    // The number keeps a file that an earlier run has left, and that is still held, out of the way.
+    let copy = peer().with_file_name(format!("peer-copy-{}.exe", std::process::id()));
+    _ = std::fs::remove_file(&copy);
+    std::fs::copy(peer(), &copy).unwrap();
+    assert_eq!(start_with(&copy, &under("copy-4")).unwrap().code, Code::BUSY);
+    // It may still be ending.
+    _ = std::fs::remove_file(&copy);
     // What it does not offer is refused in the same way.
     let find = Request { id: "r2".into(), action: Action::Find(Find { text: None, folder: None }) };
     assert_eq!(start_with(&peer(), &find).unwrap().code, Code::ACTION);

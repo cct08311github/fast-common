@@ -41,7 +41,7 @@ fn main() {
             Incoming::Mine(request, reply) => {
                 let server = Server::start(Program::FastVault, Arc::new(Peer));
                 reply.send(&came_by("start", &request));
-                std::thread::sleep(Duration::from_secs(10));
+                std::thread::sleep(Duration::from_secs(20));
                 drop(server);
             }
         },
