@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手（2026-12-28）。下一項工作是「下一步」第 1 項，全版 ai-review。
+**接力棒：** 進行中，Claude，2026-12-28 05:40，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項，全版 ai-review；審查期間不提交。
 
 - 在 `claude/project-thread-utpylr`（草稿 [PR 14](https://github.com/cct08311github/fast-common/pull/14)，目標是工作分支）上接手。工具只能推自己的分支時，從它開新分支，PR 的目標設為 `claude/project-thread-utpylr`。
 - 審查收據綁定提交，所以先把接力棒改成「進行中」並推送，**那個提交就是要送審的提交**；送審期間不要再提交。
