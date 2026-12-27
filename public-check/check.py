@@ -8,14 +8,18 @@ only the rule and the place, because its own output may be public too.
 
 import argparse
 import bisect
+import codecs
 import fnmatch
+import html
 import io
 import json
+import lzma
 import os
 import re
 import subprocess
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 ALLOW_FILE = ".public-check-allow"
@@ -29,7 +33,8 @@ COMMIT_EMAIL = re.compile(
 # RFC 2606 and RFC 6761 names, which can never be a real address.
 RESERVED_HOST = re.compile(r"(?:^|\.)(?:example(?:\.(?:com|net|org)(?:\.\w\w)?)?|test|invalid|localhost)$", re.I)
 
-EMAIL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]*@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
+# The look behind keeps one long word from being tried again from each of its letters.
+EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 NOT_A_PERSON = re.compile(r"(?:^git@github\.com|@openssh\.com|@libssh\.org)$", re.I)
 
 # How keys begin. Written in parts, so that other checks do not take this file for one that holds a key.
@@ -59,6 +64,7 @@ RULES = {
     ),
     "home-folder": re.compile(
         r"(?<![\w.])/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b)[A-Za-z0-9][\w.-]*"
+        r"|(?<![\w.])(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b)[A-Za-z0-9][\w.-]*"
         r"|/Volumes/[A-Za-z0-9]"
         r"|\b[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b)[^\\/\s\"'`<>|*?{}$%]+",
         re.I,
@@ -70,12 +76,19 @@ FORBIDDEN_NAME = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|private-terms\.txt|[^/]+\.(?:pfx|p12|ppk|kdbx?|rdp|rdg|pst|ost|msg|eml|dmp))$",
     re.I,
 )
-OFFICE = re.compile(r"\.(?:docx|docm|dotx|xlsx|xlsm|xltx|pptx|pptm|potx)$", re.I)
+OFFICE = re.compile(r"\.(?:do[ct][xm]|xl[st][xm]|xlsb|pp[st][xm]|pot[xm]|od[tsp])$", re.I)
 OFFICE_PERSON = re.compile(
-    r"<(?:dc:creator|cp:lastModifiedBy|Company|Manager)>\s*([^<\s][^<]*)<|<(?:\w+:)?(?:author|author [^>]*)>\s*([^<\s][^<]*)<"
-    r"|\bw:author=\"([^\"]+)\"", re.I
+    r"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)>\s*([^<\s][^<]*)<"
+    r"|<(?:\w+:)?author(?:\s[^<>]*)?>\s*([^<\s][^<]*)<"
+    r"|\b(?:author|userName)=[\"']([^\"'<>]+)[\"']"
+    # The people of comments, in Excel and PowerPoint.
+    r"|<(?:\w+:)?(?:person|cmAuthor|author)\s(?:[^<>]*\s)?(?:displayName|name)=[\"']([^\"'<>]+)[\"']", re.I
 )
-PDF_PERSON = re.compile(rb"/Author\s*\(((?:\\.|[^\\)])+)\)")
+ATTRIBUTE = re.compile(r"\s(?!xmlns)[\w:.-]+=(?:\"([^\"<>]*)\"|'([^'<>]*)')")
+PDF_PERSON = re.compile(
+    rb"/Author\s*(?:\(((?:\\.|[^\\)])+)\)|<([0-9A-Fa-f\s]+)>)"
+    rb"|<dc:creator>\s*(?:<rdf:\w+[^<>]*>\s*)*([^<\s][^<]*)<", re.S
+)
 TOOL_AUTHOR = re.compile(r"^\(?(?:anonymous|python-docx|openpyxl|unknown)\)?$", re.I)
 
 
@@ -97,31 +110,32 @@ class Git:
         return self.run("cat-file", "-e", f"{name}^{{commit}}", check=False) is not None
 
     def objects(self, names):
-        """Every object of `(id, path)` pairs with its type and content."""
-        if not names:
-            return
-        asked = "".join(f"{name}\n" for name, _ in names).encode()
-        # One answer at a time would deadlock on full pipes, so Git writes to a file object of ours.
-        out = subprocess.run(["git", "-C", self.folder, "cat-file", "--batch"], input=asked, capture_output=True, check=True)
-        stream = io.BytesIO(out.stdout)
-        for name, path in names:
-            header = stream.readline().split()
-            if len(header) != 3:
-                raise SystemExit(f"public-check: object {name} is missing; fetch the whole history first")
-            content = stream.read(int(header[2]))
-            stream.read(1)
-            yield name, path, header[1].decode(), content
+        """The type and content of each object, only one in memory at a time."""
+        pipe = subprocess.PIPE
+        with subprocess.Popen(["git", "-C", self.folder, "cat-file", "--batch"], stdin=pipe, stdout=pipe) as batch:
+            for name in names:
+                # Git answers each question before it reads the next, so neither pipe can fill up.
+                batch.stdin.write(f"{name}\n".encode())
+                batch.stdin.flush()
+                header = batch.stdout.readline().split()
+                if len(header) != 3:
+                    raise SystemExit(f"public-check: object {name} is missing; fetch the whole history first")
+                content = batch.stdout.read(int(header[2]))
+                batch.stdout.read(1)
+                yield name, header[1].decode(), content
+
+    def changed(self, commit):
+        """The id and the whole path of every file that a commit brings, against each of its parents."""
+        raw = self.run("diff-tree", "--root", "--no-commit-id", "-r", "-m", "-z", "--diff-filter=d", commit).split(b"\0")
+        return {(about.split()[3].decode(), path.decode("utf-8", "replace")) for about, path in zip(raw[::2], raw[1::2])}
 
 
 class Allowed:
     """What a person already looked at. `reviewed <commit>` or `<rule> <file pattern> <regular expression>`."""
 
-    def __init__(self, folder):
+    def __init__(self, text=""):
         self.reviewed, self.lines = [], []
-        file = Path(folder, ALLOW_FILE)
-        if not file.exists():
-            return
-        for number, line in enumerate(file.read_text("utf-8").splitlines(), 1):
+        for number, line in enumerate(text.splitlines(), 1):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -156,17 +170,26 @@ def read_terms(folder):
 def term_pattern(term):
     pattern = r"\s*".join(re.escape(part) for part in term.split())
     # A short Latin name must not match inside another word; Chinese has no word boundaries.
-    before = r"(?<![A-Za-z0-9])" if term[0].isascii() and term[0].isalnum() else ""
-    after = r"(?![A-Za-z0-9])" if term[-1].isascii() and term[-1].isalnum() else ""
+    before, after = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
+    if len(term) > 3:
+        # Names in programs join words: someAcmeClient, ACMEClient. Three letters would be found in any long key.
+        before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+        after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])))"
+    before = before if term[0].isascii() and term[0].isalnum() else ""
+    after = after if term[-1].isascii() and term[-1].isalnum() else ""
     return re.compile(before + pattern + after, re.I)
 
 
 class Check:
     def __init__(self, git):
         self.git = git
-        self.allowed = Allowed(git.folder)
+        self.allowed = Allowed()
         self.terms = [term_pattern(term) for term in read_terms(git.folder)]
         self.found, self.unseen = [], []
+
+    def allow(self, commit):
+        """Goes by the exceptions that the commit itself holds, not by what lies in the folder just now."""
+        self.allowed = Allowed(self.git.text("cat-file", "blob", f"{commit}:{ALLOW_FILE}", check=False) or "")
 
     def report(self, rule, place):
         if (rule, place) not in self.found:
@@ -197,9 +220,7 @@ class Check:
 
     def name(self, path, place):
         # The name itself may be the secret, so a hit names the object, not the file.
-        for number, pattern in enumerate(self.terms, 1):
-            if pattern.search(path):
-                self.report(f"private-term {number}", f"a file name in {place}")
+        self.text(path, path, f"a file name in {place}")
         if FORBIDDEN_NAME.search(path) and not self.allowed("file-name", path, path):
             self.report("file-name", path)
 
@@ -208,133 +229,183 @@ class Check:
         if name and not TOOL_AUTHOR.match(name) and not self.allowed("author", path, name):
             self.report("author", place)
 
-    def file(self, content, path, place):
+    def file(self, content, path):
         if OFFICE.search(path):
-            return self.office(content, path, place)
+            return self.office(content, path)
+        texts, binary = decoded(content)
         if content.startswith(b"%PDF"):
+            binary = True
             for match in PDF_PERSON.finditer(content):
-                raw = match[1]
-                name = raw.decode("utf-16", "replace") if raw[:2] in (b"\xfe\xff", b"\xff\xfe") else raw.decode("latin-1")
-                self.author(name, path, place)
-        binary = b"\0" in content[:8000] or content.startswith(b"%PDF")
-        if binary and content[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+                raw = match[1] or match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
+                self.author(raw.decode("utf-16" if raw[:2] in (b"\xfe\xff", b"\xff\xfe") else "latin-1", "replace"), path, path)
+        if binary:
             self.unseen.append(path)
-        for text in decoded(content):
-            self.text(text, path, place, binary)
+        for text in texts:
+            self.text(text, path, path, binary)
 
-    def office(self, content, path, place):
+    def office(self, content, path):
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as package:
                 for part in package.infolist():
+                    if part.is_dir():
+                        continue
                     if part.file_size > LARGEST_PART:
-                        self.report("unreadable", place)
+                        self.report("unreadable", path)
                         continue
                     if not part.filename.lower().endswith((".xml", ".rels", ".vml")):
+                        # Pictures, and whole files inside this one.
+                        self.file(package.read(part), f"{path}!{part.filename}")
                         continue
-                    text = package.read(part).decode("utf-8", "replace")
+                    text = decoded(package.read(part))[0][0]
                     for match in OFFICE_PERSON.finditer(text):
-                        self.author(next(filter(None, match.groups())), path, place)
+                        self.author(html.unescape(next(filter(None, match.groups()))), path, path)
                     # Word splits a sentence over many elements.
-                    self.text(re.sub(r"<[^>]*>", "", text), path, f"{place}!{part.filename}")
-        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError):
-            self.report("unreadable", place)
+                    self.text(html.unescape(re.sub(r"<[^<>]*>", "", text)), path, f"{path}!{part.filename}")
+                    # Links, names of pictures and the like.
+                    values = "\n".join(double or single for double, single in ATTRIBUTE.findall(text))
+                    self.text(html.unescape(values), path, f"{path}!{part.filename} attribute")
+        except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError, RuntimeError, EOFError, OSError, ValueError):
+            self.report("unreadable", path)
 
     def header(self, content, kind, name):
         """A commit or an annotated tag."""
-        text = content.decode("utf-8", "replace")
-        head, _, message = text.partition("\n\n")
+        head, _, message = content.partition(b"\n\n")
         place = f"{kind} {name[:12]}"
-        for line in head.split("\n"):
-            person = re.match(r"(?:author|committer|tagger) (.*) <([^>]*)> \d+ [+-]\d{4}$", line)
-            if person:
-                if not COMMIT_EMAIL.fullmatch(person[2]):
+        # A line that begins with a space continues the one before it.
+        for line in re.split(rb"\n(?! )", head):
+            what, _, value = line.partition(b" ")
+            if what in (b"author", b"committer", b"tagger"):
+                person = re.fullmatch(rb"(.*?) ?<([^<>]*)> -?\d+ [+-]\d+", value)
+                if not person or not COMMIT_EMAIL.fullmatch(person[2].decode("utf-8", "replace")):
                     self.report("commit-email", place)
-                for number, pattern in enumerate(self.terms, 1):
-                    if pattern.search(person[1]):
-                        self.report(f"private-term {number}", place)
-        self.text(message, "", place)
+                for text in decoded(value)[0]:
+                    for number, pattern in enumerate(self.terms, 1):
+                        if pattern.search(text):
+                            self.report(f"private-term {number}", place)
+            elif what == b"mergetag":
+                self.header(value.replace(b"\n ", b"\n"), "tag in commit", name)
+        for text in decoded(message)[0]:
+            self.text(text, "", place)
 
-    def pushed(self, news, known):
-        """All objects reachable from `news` that `known` does not have."""
+    def pushed(self, new, known):
+        """All objects reachable from `new` that `known` does not have."""
         known = [name for name in [*known, *self.allowed.reviewed] if self.git.has(name)]
-        listed = self.git.text("rev-list", "--objects", *news, "--not", *known)
-        names = [(line.split(" ", 1) + [""])[:2] for line in listed.split("\n") if line]
-        for name, path, kind, content in self.git.objects(names):
+        listed = self.git.text("rev-list", "--objects", new, "--not", *known)
+        # Git cuts a path here at a line end and gives only one of several, so the commits say the rest.
+        paths = {name: {path} for name, _, path in (line.partition(" ") for line in listed.split("\n") if line)}
+        commits = self.git.text("rev-list", new, "--not", *known).split()
+        for commit in commits:
+            for name, path in self.git.changed(commit):
+                # An unchanged file under a new name is no new object.
+                self.name(path, f"commit {commit[:12]}")
+                if name in paths:
+                    paths[name].add(path)
+        for name, kind, content in self.git.objects(paths):
             if kind in ("commit", "tag"):
                 self.header(content, kind, name)
             elif kind == "blob":
-                self.file(content, path, path)
-        # An unchanged file under a new name is no new object, so names are read from the commits.
-        commits = self.git.text("rev-list", *news, "--not", *known).split()
-        for commit in commits:
-            listed = self.git.run("diff-tree", "--root", "--no-commit-id", "-r", "-m", "-z", "--name-only", "--diff-filter=d", commit)
-            for path in {part.decode("utf-8", "replace") for part in listed.split(b"\0") if part}:
-                self.name(path, f"commit {commit[:12]}")
+                for path in sorted(paths[name]):
+                    self.file(content, path)
         return len(commits)
+
+    def history(self):
+        for name in self.git.text("for-each-ref", "--format=%(refname:short)").splitlines():
+            self.text(name, "", "a branch or tag name")
+        return self.pushed("--all", [])
 
     def tree(self, commit):
         listed = self.git.run("ls-tree", "-r", "-z", commit).split(b"\0")
-        names = []
+        paths = {}
         for line in filter(None, listed):
             about, path = line.split(b"\t", 1)
             _, kind, name = about.decode().split()
             if kind == "blob":
-                names.append((name, path.decode("utf-8", "replace")))
-                self.name(names[-1][1], "the tree")
-        for _, path, _, content in self.git.objects(names):
-            self.file(content, path, path)
-        return len(names)
+                paths.setdefault(name, []).append(path.decode("utf-8", "replace"))
+                self.name(paths[name][-1], "the tree")
+        for name, _, content in self.git.objects(paths):
+            for path in paths[name]:
+                self.file(content, path)
+        return sum(map(len, paths.values()))
+
+
+UTF16_UTF32 = ("utf-32-le", "utf-32-be", "utf-16-le", "utf-16-be")
+MARKS = (
+    # The mark of UTF-32 begins with that of UTF-16.
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+CONTROL = re.compile("[\0-\x08\x0e-\x1f]")
+
+
+def strictly(content, encoding):
+    try:
+        return content.decode(encoding)
+    except UnicodeDecodeError:
+        return None
 
 
 def decoded(content):
-    """The text of a file in the encodings the tools' own tests use. Binary files are searched as they are."""
-    if content[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return [content.decode("utf-16", "replace")]
-    texts = [content.decode("utf-8", "replace")]
-    if b"\0" in content[:8000]:
-        # Text inside programs and images: Windows stores it as UTF-16 at either offset.
-        texts += [content.decode("utf-16-le", "replace"), content[1:].decode("utf-16-le", "replace")]
-    elif texts[0].encode() != content:
-        # Not UTF-8. A UTF-8 file may hold the replacement character itself, so that is no sign of it.
-        texts += [content.decode(name, "replace") for name in ("cp950", "gb18030")]
-    return texts
+    """What the bytes say in every encoding they may be in, and whether they are no text at all."""
+    for mark, encoding in MARKS:
+        if content.startswith(mark):
+            return [content.decode(encoding, "replace")], False
+    text = strictly(content, "utf-8")
+    if b"\0" not in content:
+        if text is not None:
+            return [text], False
+        return [content.decode(name, "replace") for name in ("utf-8", "cp950", "gb18030", "utf-16-le", "utf-16-be")], False
+    # Text without a mark. Wrong byte order gives text as well, of other characters, so all that fit are searched.
+    texts = [text for text in (strictly(content, name) for name in UTF16_UTF32) if text and not CONTROL.search(text)]
+    if texts:
+        return texts if text is None else [text, *texts], False
+    # Inside programs and pictures, Windows stores text as UTF-16 at either offset.
+    pieces = [content[at:].decode(name, "replace") for name in ("utf-16-le", "utf-16-be") for at in (0, 1)]
+    return [content.decode("utf-8", "replace"), *pieces], text is None
 
 
-def pre_push(check, lines):
+def pre_push(check, remote, lines):
     """Git's own list on standard input: local name, local id, remote name, remote id."""
-    news = [parts[1] for parts in map(str.split, lines) if len(parts) == 4 and parts[1] != NO_COMMIT]
-    names = [parts[2] for parts in map(str.split, lines) if len(parts) == 4]
-    for name in names:
+    git, looked = check.git, 0
+    # Only what this remote has is public there. Another one may be private.
+    known = git.text("for-each-ref", "--format=%(objectname)", f"refs/remotes/{remote}/").split()
+    for _, new, name, old in map(str.split, lines):
+        if new == NO_COMMIT:
+            continue
+        check.allow(new)
         check.text(name, "", "a branch name")
-    remote = check.git.text("for-each-ref", "--format=%(objectname)", "refs/remotes").split()
-    return check.pushed(news, remote) if news else 0
+        looked += check.pushed(new, [*known, old])
+    return looked
 
 
 def github(check, event_name, event):
     """One push or pull request, from the file GitHub Actions leaves in GITHUB_EVENT_PATH."""
     if event_name == "pull_request":
         request = event["pull_request"]
+        check.allow(request["head"]["sha"])
         # A description may be edited after the push; its history on GitHub keeps the old text.
         check.text(f"{request['title']}\n{request['body'] or ''}", "", "the pull request's title or description")
         check.text(request["head"]["ref"], "", "a branch name")
-        return check.pushed([request["head"]["sha"]], [request["base"]["sha"]])
+        return check.pushed(request["head"]["sha"], [request["base"]["sha"]])
     if event_name != "push":
         raise SystemExit(f"public-check: does not know the event {event_name}")
     if event["after"] == NO_COMMIT:
         return 0
+    check.allow(event["after"])
     check.text(event["ref"], "", "a branch name")
     known = [event["before"]] if check.git.has(event["before"]) else []
     main = f"origin/{event['repository']['default_branch']}"
     if event["ref"] != f"refs/heads/{event['repository']['default_branch']}" and check.git.has(main):
         known.append(main)
-    return check.pushed([event["after"]], known)
+    return check.pushed(event["after"], known)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--repository", default=".")
     ways = parser.add_subparsers(dest="way", required=True)
-    ways.add_parser("pre-push", help="as a Git hook")
+    ways.add_parser("pre-push", help="as a Git hook").add_argument("remote", help="its name, or its address if it has none")
     ways.add_parser("github", help="inside GitHub Actions")
     ways.add_parser("tree", help="every file of one commit").add_argument("commit", nargs="?", default="HEAD")
     ways.add_parser("history", help="every branch and tag, without the reviewed marks")
@@ -344,15 +415,17 @@ def main():
     git.folder = git.text("rev-parse", "--show-toplevel")
     check = Check(git)
     if asked.way == "pre-push":
-        looked = f"{pre_push(check, sys.stdin.read().splitlines())} new commits"
+        looked = f"{pre_push(check, asked.remote, sys.stdin.read().splitlines())} new commits"
     elif asked.way == "github":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf-8"))
         looked = f"{github(check, os.environ['GITHUB_EVENT_NAME'], event)} new commits"
     elif asked.way == "tree":
+        check.allow(asked.commit)
         looked = f"{check.tree(asked.commit)} files"
     else:
+        check.allow("HEAD")
         check.allowed.reviewed = []
-        looked = f"{check.pushed(['--all'], [])} commits"
+        looked = f"{check.history()} commits"
 
     for path in sorted(set(check.unseen)):
         print(f"public-check: look at it yourself, pictures and packed files cannot be read: {path}", file=sys.stderr)

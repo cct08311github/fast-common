@@ -18,7 +18,7 @@ git config core.hooksPath .githooks
 
 ## 檢查什麼
 
-這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint 裡的文字與作者。
+這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字、連結、內嵌檔案與作者。「已經公開」只看這次推送的那個遠端有什麼，其他遠端不算。
 
 | 規則 | 內容 |
 | --- | --- |
@@ -42,13 +42,14 @@ git config core.hooksPath .githooks
 
 ## 誤報
 
-確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。`private-term` 沒有例外。
+確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。`private-term` 沒有例外。
 
 不要用 `git push --no-verify` 跳過。
 
 ## 擋不住的
 
-- 圖片與 PDF 裡的字、壓縮檔裡的檔案。會列出檔名，要自己看過。
+- 圖片與 PDF 裡的字、加密 PDF 的作者、壓縮檔裡的檔案。會列出檔名，要自己看過。
+- 三個英文字母以內的字詞連在其他英文字裡（只找獨立的字，否則每段金鑰雜湊都會誤報），以及中間換行的中文字詞。
 - 換句話說的公司資訊，例如流程、數字、尚未修正的弱點。仍要人看。
 - 沒有開啟 hook 的電腦、在 GitHub 網頁上直接編輯、PR 與議題的留言。
 
@@ -60,4 +61,4 @@ python3 public-check/check.py history     # 全部分支與標籤的歷史
 python3 public-check/test_check.py        # 測試
 ```
 
-需要 Python 3.10 以上，不用安裝套件。改了 `check.py` 之後，其他儲存庫的 `.githooks/pre-push` 要換成新的提交編號與 SHA-256 才會用到。
+需要 Python 3.10 以上，不用安裝套件。改了 `check.py` 之後，其他儲存庫的 `.githooks/pre-push` 要換成新的提交編號與 SHA-256 才會用到。`pre-push` 後面要接遠端名稱，也就是 Git 給 hook 的第一個參數：`set -- pre-push "$1"`。

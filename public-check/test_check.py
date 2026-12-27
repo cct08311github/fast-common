@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -33,8 +34,12 @@ class Repository(unittest.TestCase):
         self.git("push", "-q", "origin", "main")
         self.hook = self.repo / ".git" / "hooks" / "pre-push"
         self.hook.parent.mkdir(exist_ok=True)
-        self.hook.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "check.py"}" pre-push\n')
+        # The hook as it is shipped, which looks for the check in the repository.
+        shutil.copy(HERE.parent / ".githooks" / "pre-push", self.hook)
         self.hook.chmod(0o755)
+        (self.repo / "public-check").mkdir()
+        shutil.copy(HERE / "check.py", self.repo / "public-check")
+        (self.repo / ".git" / "info" / "exclude").write_text("/public-check/\n")
 
     def environment(self, email=MINE, **more):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "FAST_"))}
@@ -59,6 +64,15 @@ class Repository(unittest.TestCase):
     def push(self, *what, **more):
         done = self.git("push", "origin", *(what or ["HEAD"]), good=False, **more)
         return done.returncode, done.stderr.decode()
+
+    def run_check(self, *arguments, **more):
+        """Without the hook. Returns the exit code and what it said."""
+        line = [sys.executable, str(HERE / "check.py"), *arguments]
+        done = subprocess.run(line, cwd=self.repo, capture_output=True, text=True, env=self.environment(**more))
+        return done.returncode, done.stderr
+
+    def back(self):
+        self.git("reset", "-q", "--hard", "origin/main")
 
     def refused(self, rule, *what, **more):
         code, said = self.push(*what, **more)
@@ -112,20 +126,47 @@ class Push(Repository):
             "email": PERSON,
             "private-address": "192." + "168.3.7",
             "private-host": "files01." + "bank.cor" + "p",
-            "home-folder": "/Us" + "ers/wang/notes",
+            "home-folder": "/Us" + "ers/wang/notes and /c/Us" + "ers/wang and /mnt/c/Us" + "ers/wang",
             "project-link": "https://claude" + ".ai/code/project/abc",
         }
         for rule, text in cases.items():
             with self.subTest(rule):
                 self.commit({f"{rule}.txt": f"see {text} there"})
                 self.refused(f"{rule}: {rule}.txt:1")
-                self.git("reset", "-q", "--hard", "origin/main")
+                self.back()
         self.commit({"b.txt": "C:\\\\Us" + "ers\\\\wang\\\\a"})
         self.refused("home-folder: b.txt:1")
 
     def test_a_private_mail_address_of_the_author_is_refused(self):
         self.commit({"a.txt": "a"}, email=PERSON)
         self.assertNotIn(PERSON, self.refused("commit-email: commit"))
+
+    def raw_commit(self, change):
+        """A commit as another program may write it."""
+        raw = subprocess.run(["git", "cat-file", "commit", "HEAD"], cwd=self.repo, capture_output=True, check=True).stdout
+        made = subprocess.run(
+            ["git", "hash-object", "-t", "commit", "--literally", "-w", "--stdin"], cwd=self.repo, input=change(raw), capture_output=True, check=True
+        )
+        self.git("reset", "-q", "--hard", made.stdout.decode().strip())
+
+    def test_an_author_line_of_another_shape_is_refused(self):
+        self.commit({"a.txt": "a"})
+        self.raw_commit(lambda raw: raw.replace(b"> ", b"> x", 1))
+        code, said = self.run_check("history")
+        self.assertEqual(code, 1)
+        self.assertIn("public-check: commit-email: commit", said)
+
+    def test_a_message_in_another_encoding(self):
+        self.commit({"a.txt": "a"}, message="mark")
+        self.raw_commit(lambda raw: raw.replace(b"mark", "本公司是某某銀行".encode("cp950")))
+        self.refused("private-term 1: commit", FAST_PRIVATE_TERMS="某某銀行")
+
+    def test_a_tag_that_was_merged(self):
+        """Git keeps a signed tag whole in the commit that merges it."""
+        self.commit({"a.txt": "a"})
+        tag = f"object {'1' * 40}\ntype commit\ntag v1\ntagger someone <{MINE}> 1 +0000\n\n{SAMPLE}"
+        self.raw_commit(lambda raw: raw.replace(b"\n\n", b"\nmergetag " + tag.replace("\n", "\n ").encode() + b"\n\n", 1))
+        self.refused("secret: tag in commit")
 
     def test_a_commit_message_is_read(self):
         self.commit({}, message=f"fix\n\nasked by {PERSON}")
@@ -144,6 +185,24 @@ class Push(Repository):
         self.commit({"b.txt": "clean"})
         self.passes("HEAD:new")
 
+    def test_what_another_remote_has_is_not_public(self):
+        """The other one may be private."""
+        self.hook.chmod(0o644)
+        other = self.place / "other.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(other))
+        self.git("remote", "add", "other", str(other))
+        self.commit({"a.txt": SAMPLE})
+        self.git("push", "-q", "other", "main")
+        self.hook.chmod(0o755)
+        self.refused("secret: a.txt:1")
+        # An address has no branches here that say what is there, so everything is read.
+        done = self.git("push", str(self.remote), "HEAD:new", good=False)
+        self.assertIn("public-check: secret: a.txt:1", done.stderr.decode())
+
+    def test_the_shipped_hook_can_run(self):
+        listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True)
+        self.assertTrue(listed.stdout.startswith("100755 "), listed.stdout)
+
     def test_what_a_merge_changes_is_read(self):
         self.git("checkout", "-q", "-b", "side")
         self.commit({"b.txt": "b"})
@@ -158,7 +217,24 @@ class Push(Repository):
             with self.subTest(name):
                 self.commit({name: "x"})
                 self.refused(f"file-name: {name}")
-                self.git("reset", "-q", "--hard", "origin/main")
+                self.back()
+
+    def test_a_file_name_is_read_like_text(self):
+        self.commit({f"to {PERSON}.txt": "x"})
+        self.assertNotIn(PERSON, self.refused("email: a file name in commit"))
+        self.back()
+        # The name goes on after the line end, and what the file is shows only there.
+        self.commit({"a\nb.docx": "no zip"})
+        self.refused("unreadable: a\nb.docx")
+
+    def test_a_file_is_read_under_each_of_its_names(self):
+        self.commit({"a.bin": "no zip", "b.docx": "no zip"})
+        self.refused("unreadable: b.docx")
+
+    def test_the_target_of_a_link(self):
+        (self.repo / "link").symlink_to("/ho" + "me/wang/notes")
+        self.commit({})
+        self.refused("home-folder: link:1")
 
     def test_deleting_a_branch_passes(self):
         self.passes("HEAD:other")
@@ -166,11 +242,21 @@ class Push(Repository):
 
     def test_big5_and_utf16(self):
         terms = {"FAST_PRIVATE_TERMS": "某某銀行"}
-        for code in ("cp950", "utf-16"):
+        for code in ("cp950", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
+            for end in ("", "\r\n"):
+                with self.subTest(code, end=end):
+                    self.commit({"a.txt": f"本公司是某某銀行。{end}".encode(code)})
+                    self.refused("private-term 1: a.txt:1", **terms)
+                    self.back()
+
+    def test_an_address_in_every_encoding(self):
+        for code in ("utf-16", "utf-16-le", "utf-16-be", "utf-32"):
             with self.subTest(code):
-                self.commit({"a.txt": "本公司是某某銀行。\r\n".encode(code)})
-                self.refused("private-term 1: a.txt:1", **terms)
-                self.git("reset", "-q", "--hard", "origin/main")
+                self.commit({"a.txt": f"寄給 {PERSON}\n".encode(code)})
+                self.refused("email: a.txt:1")
+                self.back()
+        self.commit({"a.txt": f"a\0b {PERSON}\n"})
+        self.refused("email: a.txt:1")
 
     def test_the_replacement_character_is_still_utf8(self):
         text = "不信任\n\ufffd"
@@ -188,13 +274,71 @@ class Push(Repository):
         package("person.docx", {"docProps/core.xml": "<a><dc:creator>王小明</dc:creator></a>"})
         self.commit({})
         self.refused("author: person.docx")
-        self.git("reset", "-q", "--hard", "origin/main")
+        self.back()
         package("term.docx", {"word/document.xml": "<w:t>某某</w:t></w:r><w:r><w:t>銀行</w:t>"})
         self.commit({})
         self.refused("private-term 1: term.docx", FAST_PRIVATE_TERMS="某某銀行")
-        self.git("reset", "-q", "--hard", "origin/main")
+        self.back()
         self.commit({"broken.docx": "no zip"})
         self.refused("unreadable: broken.docx")
+        self.back()
+
+        # Bytes that no longer unpack.
+        package("bad.docx", {"word/document.xml": "text " * 1000})
+        raw = bytearray((self.repo / "bad.docx").read_bytes())
+        at = raw.index(b"document.xml") + len("document.xml")
+        raw[at : at + 8] = b"\xff" * 8
+        self.commit({"bad.docx": bytes(raw)})
+        self.refused("unreadable: bad.docx")
+        self.back()
+
+        people = {
+            "a.docx": ("word/people.xml", '<w15:person w15:author="王小明"/>'),
+            "b.xlsx": ("xl/persons/person.xml", '<person displayName="王小明" id="{1}"/>'),
+            "c.pptx": ("ppt/commentAuthors.xml", '<p:cmAuthor id="1" name="王小明"/>'),
+            "d.ppsx": ("ppt/authors.xml", "<p188:author id='1' name='王小明'/>"),
+            "e.dotm": ("docProps/core.xml", "<cp:lastModifiedBy>王小明</cp:lastModifiedBy>"),
+            "f.odt": ("meta.xml", "<meta:initial-creator>王小明</meta:initial-creator>"),
+            "g.xlsb": ("docProps/app.xml", "<Manager>&#29579;小明</Manager>"),
+        }
+        for name, (part, text) in people.items():
+            package(name, {part: text})
+        package("table.xlsx", {"xl/tables/table1.xml": '<table name="t" displayName="Table1"/>'})
+        self.commit({})
+        said = self.refused("author: a.docx")
+        for name in people:
+            self.assertIn(f"public-check: author: {name}\n", said)
+        self.assertNotIn("table.xlsx", said)
+        self.back()
+
+        package("link.docx", {"word/_rels/document.xml.rels": f'<a Target="mailto:{PERSON}"/>'})
+        package("code.docx", {"word/document.xml": f"<w:t>{PERSON.replace('@', '&#64;')}</w:t>"})
+        package("inner.xlsx", {"xl/a.xml": f"<t>{PERSON}</t>"})
+        package("outer.docx", {"word/embeddings/book.xlsx": (self.repo / "inner.xlsx").read_bytes()})
+        (self.repo / "inner.xlsx").unlink()
+        self.commit({})
+        said = self.refused("email: link.docx")
+        self.assertIn("email: code.docx", said)
+        self.assertIn("email: outer.docx!word/embeddings/book.xlsx", said)
+
+    def test_the_author_of_a_pdf(self):
+        name = "王小明"
+        forms = {
+            "plain": b"/Author (Wang)",
+            "hex": b"/Author <" + b"\xfe\xff".hex().encode() + name.encode("utf-16-be").hex().encode() + b">",
+            "xmp": f"<dc:creator>\n<rdf:Seq><rdf:li>{name}</rdf:li></rdf:Seq></dc:creator>".encode(),
+        }
+        self.commit({f"{form}.pdf": b"%PDF-1.7\n" + text for form, text in forms.items()} | {"none.pdf": b"%PDF-1.7\n/Author ()"})
+        said = self.refused("author: plain.pdf")
+        self.assertIn("author: hex.pdf", said)
+        self.assertIn("author: xmp.pdf", said)
+        self.assertNotIn("author: none.pdf", said)
+
+    def test_one_long_line_takes_no_longer_than_many(self):
+        self.commit({name: text * 400_000 for name, text in (("a.txt", "a"), ("b.txt", "a."), ("c.xml", "<"), ("d.txt", "a@"))})
+        start = time.monotonic()
+        self.passes()
+        self.assertLess(time.monotonic() - start, 30)
 
     def test_a_picture_is_named_for_a_person_to_look_at(self):
         self.commit({"a.png": b"\x89PNG\r\n\x1a\n\0\0\0"})
@@ -209,8 +353,13 @@ class Terms(Repository):
                 self.commit({"a.txt": text})
                 said = self.refused(f"private-term {number}: a.txt:1")
                 self.assertNotIn(text, said)
-                self.git("reset", "-q", "--hard", "origin/main")
-        self.commit({"a.txt": "acmeology"})
+                self.back()
+        for text in ("someAcmeClient", "ACMEClient", "acme_client", "Acme2"):
+            with self.subTest(text):
+                self.commit({"a.txt": text})
+                self.refused("private-term 2: a.txt:1")
+                self.back()
+        self.commit({"a.txt": "acmeology ACMES tacme"})
         self.assertIn("3 private terms", self.passes())
 
     def test_names_of_files_branches_and_authors(self):
@@ -239,6 +388,11 @@ class AllowFile(Repository):
         self.commit({"b.txt": f"also {found}"})
         self.refused("private-address: b.txt:1")
 
+    def test_only_what_is_pushed_counts(self):
+        self.commit({"a.txt": "10." + "1.2.3"})
+        (self.repo / ".public-check-allow").write_text("private-address * .*\n")
+        self.refused("private-address: a.txt:1")
+
     def test_private_terms_have_no_exception(self):
         self.commit({".public-check-allow": "private-term * .*\n"})
         code, said = self.push()
@@ -251,6 +405,32 @@ class AllowFile(Repository):
         self.passes()
         self.commit({"b.txt": SAMPLE})
         self.refused("secret: b.txt:1")
+
+
+class ByHand(Repository):
+    def test_tree(self):
+        self.commit({"a.txt": SAMPLE, "c.txt": SAMPLE})
+        code, said = self.run_check("tree")
+        self.assertEqual(code, 1)
+        self.assertIn("secret: a.txt:1", said)
+        self.assertIn("secret: c.txt:1", said)
+        self.commit({"a.txt": "a", "c.txt": "c"})
+        code, said = self.run_check("tree")
+        self.assertEqual((code, "3 files, nothing found" in said), (0, True), said)
+        self.assertEqual(self.run_check("tree", "HEAD~1")[0], 1)
+
+    def test_history(self):
+        old = self.commit({"a.txt": SAMPLE})
+        self.commit({"a.txt": "a", ".public-check-allow": f"reviewed {old}\n"})
+        code, said = self.run_check("history")
+        self.assertEqual(code, 1)
+        self.assertIn("secret: a.txt:1", said)
+
+    def test_names_of_branches_and_tags(self):
+        self.git("tag", "acme")
+        code, said = self.run_check("history", FAST_PRIVATE_TERMS="acme")
+        self.assertEqual(code, 1)
+        self.assertIn("private-term 1: a branch or tag name", said)
 
 
 class Actions(Repository):
