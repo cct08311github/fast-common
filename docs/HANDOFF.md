@@ -18,6 +18,11 @@
 - 呼叫 FastPdf 前先讀程式檔的版本資源。從 1.8.0 開始才查詢 `--capabilities`，僅顯示實際提供的操作。詳細規則見 [協定第一節](../protocol/SPEC.md#1-the-way)。
 - [Windows 協定測試](https://github.com/cct08311github/fast-common/actions/runs/51944482905/job/160602277433) 13 項全過，含原檔、副本、管道等待及 C# 和 Rust 互通。[FastPdf 初次換版驗收](https://github.com/cct08311github/fast-pdf/actions/runs/51945010236) 305 項全過。FastOcr 的後續驗收見下方。
 
+## 推送前的公開內容檢查
+
+- [`public-check/`](../public-check/README.md) 在推送前檢查金鑰、信箱、內網位址、私人路徑與私人字詞，八個儲存庫共用。由 Claude 在 `claude/project-thread-14il1j` 加入，尚未經 Fable 與 Gemini 審查。
+- 每份複製下來的儲存庫要執行一次 `git config core.hooksPath .githooks`。
+
 ## FastOcr 的 Windows 驗收
 
 - [原先失敗](https://github.com/cct08311github/fast-common/actions/runs/51949711416/job/160618656217) 發生在第一次讀圖之前。[定位記錄](https://github.com/cct08311github/fast-common/actions/runs/51957192170/job/160642080659) 顯示嚴格隔離下，Windows 無法為原套件的 ONNX Runtime DLL 建立啟動環境（activation context）。檔案與匯入的程式庫均可讀。請勿延長逾時、放寬隔離或修改已簽署的檔案。
