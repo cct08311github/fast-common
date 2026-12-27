@@ -41,7 +41,7 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
     // Only a part of the answer got out, so the program did meet a pipe that was full.
     let mut printed = Vec::new();
     child.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
-    assert!(printed.len() < 200_000, "{}", printed.len());
+    assert!((1..200_000).contains(&printed.len()), "{}", printed.len());
 }
 
 #[test]
@@ -60,7 +60,13 @@ fn a_program_is_started_once_and_then_asked() {
     // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
     let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
     let status = Request { id: "r3".into(), action: Action::Status(files) };
-    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::BUSY);
+    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::NO_ANSWER);
+    // A copy does not take the open program for its own, so nothing is sent.
+    let copy = peer().with_file_name("peer-copy.exe");
+    std::fs::copy(peer(), &copy).unwrap();
+    assert_eq!(start_with(&copy, &under("copy-4")).unwrap().code, Code::BUSY);
+    // It may still be ending.
+    _ = std::fs::remove_file(&copy);
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.

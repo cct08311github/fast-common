@@ -51,7 +51,8 @@ public sealed partial class StandardRequest
         }
         var passed = Task.Run(() => PipeClient.PassOn(program, Environment.ProcessPath!, text!, id, PipeClient.LimitOf(request), TimeSpan.FromSeconds(2))).GetAwaiter().GetResult();
         if (passed.Delivery == Delivery.NotRunning) return (new(request, answers), 0);
-        Write(answers, (passed.Answer ?? new(Code.Busy)).ToText(id));
+        // Only without an answer was something sent: the caller must not take that for refused.
+        Write(answers, (passed.Answer ?? new(passed.Delivery == Delivery.NoAnswer ? Code.NoAnswer : Code.Busy)).ToText(id));
         return (null, 0);
     }
 

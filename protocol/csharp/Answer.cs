@@ -16,6 +16,9 @@ public enum Code : uint
     Cancelled = 6,
     Busy = 7,
     CheckFailed = 8,
+
+    /// <summary>Passed on to the open program, which gave no answer: it may have been taken over.</summary>
+    NoAnswer = 9,
 }
 
 /// <param name="Message">Shown as plain text only. One that was read is safe to show, see <see cref="Shown"/>.</param>

@@ -95,6 +95,11 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
             reply(request.id).send(&answer);
             Incoming::Done(0)
         }
+        // Only here something was sent: the caller must not take it for refused.
+        Err(Failed::NoAnswer) => {
+            reply(request.id).send(&Code::NO_ANSWER.into());
+            Incoming::Done(0)
+        }
         Err(_) => {
             reply(request.id).send(&Code::BUSY.into());
             Incoming::Done(0)

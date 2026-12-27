@@ -171,7 +171,17 @@ public sealed class PipeTests
         // The answer is complete while the program goes on.
         Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
         // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
-        Assert.Equal(Code.Busy, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
+        Assert.Equal(Code.NoAnswer, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
+        // A copy does not take the open program for its own, so nothing is sent. It needs the files beside the program.
+        var copy = Path.Combine(Path.GetDirectoryName(file)!, Path.GetRandomFileName() + ".exe");
+        File.Copy(file, copy);
+        try { Assert.Equal(Code.Busy, (await PipeClient.StartWith(copy, Word)).Answer!.Code); }
+        finally
+        {
+            // It may still be ending.
+            try { File.Delete(copy); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
         Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
         // Started again although it is open: the second process passes the request on.
         Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
@@ -202,7 +212,7 @@ public sealed class PipeTests
             await process.WaitForExitAsync(stop).WaitAsync(left, stop);
             Assert.Equal(0, process.ExitCode);
             // Only a part of the answer got out, so the program did meet a pipe that was full.
-            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop)).Length, 0, 199_999);
+            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop)).Length, 1, 199_999);
         }
         finally { if (!process.HasExited) process.Kill(); }
     }

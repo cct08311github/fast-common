@@ -18,6 +18,8 @@ impl Code {
     pub const CANCELLED: Self = Self(6);
     pub const BUSY: Self = Self(7);
     pub const CHECK_FAILED: Self = Self(8);
+    /// Passed on to the open program, which gave no answer: it may have been taken over.
+    pub const NO_ANSWER: Self = Self(9);
 }
 
 #[derive(Clone, Debug, PartialEq)]
