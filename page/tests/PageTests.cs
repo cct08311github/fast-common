@@ -87,6 +87,7 @@ public sealed class PageTests(ITestOutputHelper log)
             var large = new byte[3840 * 2160 * 4];
             clock.Restart();
             Assert.Null(talk.Draw(new(0, 0, 0, 3840, 2160, 3840, 3840, 0), large));
+            log.WriteLine($"{kind}: marks {Encoding.ASCII.GetString(large, 0, Array.IndexOf(large, (byte)10))}");
             log.WriteLine($"{kind}: 3840 × 2160 in {clock.Elapsed.TotalMilliseconds:0.0} ms");
         }));
         Assert.Equal((0, 0, 255), At(100, 900));

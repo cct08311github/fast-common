@@ -75,7 +75,16 @@ internal sealed unsafe class Session(Stream input, Stream output)
         var turns = numbers[28] & 3;
         var size = checked(width * height * 4);
         if (_pixels.Length < size) _pixels = GC.AllocateUninitializedArray<byte>(size, pinned: true);
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_marks.Length == 0)
+        {
+            nint made = 0;
+            _marks += $"registry {RegOpenKeyExA(unchecked((nint)(int)0x80000002), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0, 0x20019, &made)} "; Mark("registry", ref t0);
+            _marks += $"crypt {CryptAcquireContextW(&made, 0, 0, 1, 0)} "; Mark("crypt", ref t0);
+            _marks += $"crypt-verify {CryptAcquireContextW(&made, 0, 0, 1, 0xF0000000)} "; Mark("crypt-verify", ref t0);
+        }
         var loaded = Pdfium.FPDF_LoadPage(_document, page);
+        Mark("load", ref t0);
         if (loaded == 0)
         {
             Fail(PageFailure.Page);
@@ -85,15 +94,27 @@ internal sealed unsafe class Session(Stream input, Stream output)
         {
             var bitmap = Pdfium.FPDFBitmap_CreateEx(width, height, Pdfium.Bgrx, pixels, width * 4);
             _ = Pdfium.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
+            Mark("bitmap", ref t0);
             Pdfium.FPDF_RenderPageBitmap(bitmap, loaded, -x, -y, all, down, turns, Pdfium.Annotations);
+            Mark("draw", ref t0);
             Pdfium.FPDFBitmap_Destroy(bitmap);
         }
+        if (width == 3840) Encoding.ASCII.GetBytes(_marks + "\n").CopyTo(_pixels, 0);
         Pdfium.FPDF_ClosePage(loaded);
         output.WriteByte((byte)Say.Answer);
         output.Write(_pixels.AsSpan(0, size));
 
         static int Number(ReadOnlySpan<byte> numbers, int index) => BinaryPrimitives.ReadInt32LittleEndian(numbers[(index * 4)..]);
     }
+
+    private string _marks = "";
+    private void Mark(string name, ref long from)
+    {
+        _marks += $"{name}={System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds:0.0} ";
+        from = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+    [DllImport("advapi32", CharSet = CharSet.Ansi)] private static extern int RegOpenKeyExA(nint key, string name, uint options, uint access, nint* made);
+    [DllImport("advapi32", SetLastError = true)] private static extern int CryptAcquireContextW(nint* made, nint container, nint provider, uint type, uint flags);
 
     private void Fail(PageFailure failure) => output.Write([(byte)Say.Failure, (byte)failure]);
 
