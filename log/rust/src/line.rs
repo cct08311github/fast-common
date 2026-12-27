@@ -166,15 +166,22 @@ impl Line {
 }
 
 /// The name of the part and the path within its `src`, or else only the name of the file. A path into a package of
-/// others begins with folders of the computer that built the program, which nobody needs to know.
+/// others begins with folders of the computer that built the program, which nobody needs to know. Nor may the folder of
+/// a person be taken for a part.
 fn short(path: &str) -> (&str, &str) {
     let is_slash = |c: char| c == '/' || c == '\\';
     let whole = path.trim_end_matches(is_slash);
+    let is_absolute = whole.starts_with(is_slash) || whole.as_bytes().get(1) == Some(&b':');
     for (at, _) in whole.rmatch_indices("src") {
         let (before, after) = (&whole[..at], &whole[at + 3..]);
         if after.starts_with(is_slash) && before.ends_with(is_slash) {
             let before = before.trim_end_matches(is_slash);
-            let part = before.rsplit(is_slash).next().unwrap_or_default();
+            let mut folders = before.rsplit(is_slash);
+            let part = folders.next().unwrap_or_default();
+            let above = folders.next().unwrap_or_default();
+            if is_absolute && ["home", "users"].iter().any(|all| above.eq_ignore_ascii_case(all)) {
+                break;
+            }
             // A drive or nothing at all is no name.
             if !part.is_empty() && !part.contains(':') {
                 return (part, after);
@@ -235,6 +242,12 @@ mod tests {
         assert_eq!(place("/rustc/3acc79c0c/library/core/src/option.rs"), " at=core/option.rs:12\n");
         assert_eq!(place(r"C:\Users\someone\build\made.rs"), " at=made.rs:12\n");
         assert_eq!(place(r"C:\src\made.rs"), " at=made.rs:12\n");
+        // What lies directly below the folder of all people is the name of one.
+        assert_eq!(place("/home/someone/src/main.rs"), " at=main.rs:12\n");
+        assert_eq!(place("/var/Home/someone/src/a/frame.rs"), " at=frame.rs:12\n");
+        assert_eq!(place(r"C:\Users\someone\src\win\frame.rs"), " at=frame.rs:12\n");
+        assert_eq!(place(r"d:\USERS\someone\src\frame.rs"), " at=frame.rs:12\n");
+        assert_eq!(place("/home/someone/app/src/main.rs"), " at=app/main.rs:12\n");
         assert_eq!(place("src/main.rs"), " at=main.rs:12\n");
         assert_eq!(place("a\nb c.rs"), " at=a?b?c.rs:12\n");
     }
