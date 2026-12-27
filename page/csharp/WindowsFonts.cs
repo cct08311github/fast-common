@@ -130,7 +130,7 @@ internal static class FontNames
     /// <summary>Whether this is a name of the font for Windows.</summary>
     internal static bool Contains(ReadOnlySpan<byte> table, ReadOnlySpan<byte> name)
     {
-        if (table.Length < 6) return false;
+        if (table.Length < 6 || name.IsEmpty) return false;
         var (count, texts) = (BinaryPrimitives.ReadUInt16BigEndian(table[2..]), BinaryPrimitives.ReadUInt16BigEndian(table[4..]));
         for (var i = 0; i < count && 6 + (i + 1) * 12 <= table.Length; i++)
         {

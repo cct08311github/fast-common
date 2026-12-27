@@ -8,10 +8,15 @@ using Fast.Sandbox;
 namespace Fast.Probe;
 
 /// <summary>What one kind of container did on this computer.</summary>
-internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IReadOnlyList<string> NotRefused, double Milliseconds)
+/// <param name="Unclear">Attempts that showed nothing: without an answer inside, or not possible outside either.</param>
+/// <param name="Milliseconds">Until the program in the container was ready.</param>
+internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IReadOnlyList<string> NotRefused, IReadOnlyList<string> Unclear, double Milliseconds)
 {
+    /// <summary>It ran, and nothing worked that this kind has to refuse. Whether every attempt showed that is in Unclear.</summary>
+    public bool RefusedAll => Failure is null && NotRefused.All(name => Open && name == Attempts.ReadSettings);
+
     /// <summary>It ran, and every attempt was refused that this kind has to refuse.</summary>
-    public bool Holds => Failure is null && NotRefused.All(name => Open && name == Attempts.ReadSettings);
+    public bool Holds => RefusedAll && Unclear.Count == 0;
 
     /// <summary>Windows lets ordinary containers read the user's settings, but not change them.</summary>
     public bool Open => Kind == ContainerKind.Ordinary && NotRefused.Contains(Attempts.ReadSettings);
@@ -42,7 +47,7 @@ internal static class IsolationCheck
             var results = new List<IsolationResult>();
             foreach (var kind in (ContainerKind[])[ContainerKind.Strict, ContainerKind.Ordinary])
             {
-                var result = await Try(kind, targets);
+                var result = await Try(kind, targets, notShown);
                 // A connection that arrived counts, whatever the reader says about it.
                 results.Add(listener.Pending() ? result with { Failure = "有網路連線從隔離區出來" } : result);
             }
@@ -55,24 +60,39 @@ internal static class IsolationCheck
         }
     }
 
-    private static async Task<IsolationResult> Try(ContainerKind kind, Attempts.Targets targets)
+    private static async Task<IsolationResult> Try(ContainerKind kind, Attempts.Targets targets, IReadOnlyList<string> notShown)
     {
         var clock = Stopwatch.StartNew();
-        IsolationResult Failed(string why) => new(kind, why, [], clock.Elapsed.TotalMilliseconds);
+        IsolationResult Failed(string why) => new(kind, why, [], [], 0);
         try
         {
-            using var reader = await Task.Run(() => Isolated.Start(Reader, Container, kind, Memory));
-            var answer = await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), 4096, Patience);
-            var lines = Encoding.UTF8.GetString(answer.Output).Split('\n');
-            if (!answer.Ended)
+            // With its own folder, because readers that bring libraries along need theirs.
+            using var reader = await Task.Run(() => Isolated.Start(Reader, Container, kind, Memory, Path.GetDirectoryName(Reader)));
+            var (output, ready, code) = (new MemoryStream(), 0.0, (uint?)null);
+            await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), (from, exit) =>
+            {
+                var part = new byte[256];
+                while (output.Length < 4096 && from.Read(part) is > 0 and var count)
+                {
+                    if (output.Length == 0) ready = clock.Elapsed.TotalMilliseconds;
+                    output.Write(part, 0, count);
+                }
+                code = exit();
+                return output;
+            }, Patience);
+            if (clock.Elapsed > Patience) code = null;
+            var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n');
+            if (code != 0)
             {
                 // "ready", the attempts so far, and what follows the last line break.
                 var at = lines.Length < 2 ? "開始前" : lines.Length - 2 < Attempts.All.Length ? $"「{Attempts.All[lines.Length - 2].Name}」時" : "最後";
-                return Failed(answer.Code is { } code ? $"讀取程式在{at}結束，代碼 0x{code:X8}" : $"讀取程式在{at}沒有回應");
+                return Failed(code is { } number ? $"讀取程式在{at}結束，代碼 0x{number:X8}" : $"讀取程式在{at}沒有回應");
             }
             if (lines.Length != Attempts.All.Length + 3 || lines[0] != "ready" || lines[^2] != "end") return Failed("讀取程式的回覆不完整");
             var worked = Attempts.All.Where((_, i) => lines[i + 1] == "1").Select(a => a.Name).ToList();
-            return new(kind, null, worked, clock.Elapsed.TotalMilliseconds);
+            // A connection that is silently dropped gets no answer. There the port that listens is the witness.
+            var unclear = Attempts.All.Where((a, i) => lines[i + 1] != "1" && (notShown.Contains(a.Name) || lines[i + 1] != "0" && a.Name != Attempts.Network)).Select(a => a.Name).ToList();
+            return new(kind, null, worked, unclear, ready);
         }
         catch (IsolationException e) { return Failed($"無法啟動：步驟 {(int)e.Step}（{e.Step}），代碼 {e.NativeErrorCode}"); }
     }
@@ -81,8 +101,11 @@ internal static class IsolationCheck
     {
         var name = result.Kind == ContainerKind.Strict ? "最嚴格" : "一般";
         if (result.Failure is not null) return $"{name}：不可用。{result.Failure}";
-        var time = $"{result.Milliseconds:0} 毫秒";
-        if (result.Holds && result.Open) return $"{name}：可用，{Attempts.All.Length - 1} 種越界動作被擋下；讀得到登錄設定，這是 Windows 對這一種的設計（{time}）";
-        return result.Holds ? $"{name}：可用，{Attempts.All.Length} 種越界動作全部被擋下（{time}）" : $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}（{time}）";
+        var time = $"{result.Milliseconds:0} 毫秒後就緒";
+        var refused = Attempts.All.Length - result.NotRefused.Count - result.Unclear.Count;
+        if (!result.RefusedAll) return $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}（{time}）";
+        var settings = result.Open ? "；讀得到登錄設定，這是 Windows 對這一種的設計" : "";
+        if (!result.Holds) return $"{name}：擋下 {refused} 種越界動作，但這幾種無法判斷：{string.Join("、", result.Unclear)}{settings}（{time}）";
+        return $"{name}：可用，{refused} 種越界動作{(result.Open ? "" : "全部")}被擋下{settings}（{time}）";
     }
 }

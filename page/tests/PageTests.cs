@@ -209,14 +209,21 @@ public sealed class PageTests(ITestOutputHelper log)
     [Fact]
     public void A_harmful_table_of_names_harms_nothing()
     {
-        var random = new Random(1);
-        for (var i = 0; i < 20_000; i++)
+        // One record for Windows with the family "Arial", and then every number of it wrong in every way that matters.
+        byte[] table = [0, 0, 0, 1, 0, 18, 0, 3, 0, 1, 4, 9, 0, 1, 0, 10, 0, 0, .. Encoding.BigEndianUnicode.GetBytes("Arial")];
+        Assert.True(FontNames.Contains(table, "ARIAL"u8));
+        Assert.False(FontNames.Contains(table, "Aria"u8));
+        Assert.False(FontNames.Contains(table, ""u8));
+        for (var at = 2; at < 18; at++)
         {
-            var table = new byte[random.Next(80)];
-            random.NextBytes(table);
-            if (table.Length > 14) (table[2], table[4], table[6], table[7], table[12]) = (0, 0, 0, 3, 0);
-            FontNames.Contains(table, "Arial"u8);
+            for (var value = 0; value < 256; value++)
+            {
+                var wrong = table.ToArray();
+                wrong[at] = (byte)value;
+                FontNames.Contains(wrong, "Arial"u8);
+            }
         }
+        for (var length = 0; length < table.Length; length++) Assert.False(FontNames.Contains(table.AsSpan(0, length), "Arial"u8));
     }
 
     /// <summary>What a reader could ask for when a document has taken it over.</summary>
@@ -229,12 +236,31 @@ public sealed class PageTests(ITestOutputHelper log)
     [InlineData("03 90010000 00 00000000 00000000 01 41 04 FFFFFFFF 01000000")]
     [InlineData("03 90010000 00 00000000 00000000 01 41 04 00000000 FFFFFFFF")]
     [InlineData("06")]
+    [InlineData("02 0000000000000000 01001000")]
+    [InlineData("01 04")]
+    [InlineData("01 05")]
+    [InlineData("00 00000000 00004842 00004842")]
+    [InlineData("00 41420F00 00004842 00004842")]
+    [InlineData("00 01000000 0000C07F 00004842")]
+    [InlineData("00 01000000 000048C2 00004842")]
+    [InlineData("00 01000000 00004842 0000807F")]
     [InlineData("01 00")]
     public void What_does_not_follow_the_format_ends_the_talk(string answer)
     {
         using var output = new MemoryStream(Convert.FromHexString(answer.Replace(" ", "")));
         var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true, new OneFont(new byte[8], 0));
         Assert.Throws<WrongPageAnswerException>(() => talk.Open(null));
+    }
+
+    [Theory]
+    [InlineData("05 05")]
+    [InlineData("05 02 0000000000000000 01000000")]
+    [InlineData("01 01")]
+    public void A_reader_that_does_not_stop_ends_the_talk(string answer)
+    {
+        using var output = new MemoryStream(Convert.FromHexString(answer.Replace(" ", "")));
+        var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true);
+        Assert.Throws<WrongPageAnswerException>(() => talk.Draw(new(0, 0, 0, 1, 1, 1, 1, 0), new byte[4], new CancellationToken(true)));
     }
 
     [Theory]
@@ -259,6 +285,17 @@ public sealed class PageTests(ITestOutputHelper log)
             Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, stop.Token));
             log.WriteLine($"{kind}: whole {whole.TotalMilliseconds:0.0} ms, stopped after {clock.Elapsed.TotalMilliseconds:0.0} ms");
             Assert.Null(talk.Draw(part with { Width = 1, Height = 1 }, new byte[4]));
+        }));
+    }
+
+    [Fact]
+    public async Task Refuses_a_page_that_is_too_large()
+    {
+        var document = Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(Document(0)).Replace("[0 0 200 200]", "[0 0 2e7 200]").Replace("2e7", "20000000"));
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Damaged, talk.Open(null).Failure);
+            Assert.Equal(PageFailure.Damaged, talk.Open(null).Failure);
         }));
     }
 

@@ -9,7 +9,7 @@ namespace Fast.Sandbox;
 /// <summary>How little the container may reach.</summary>
 public enum ContainerKind
 {
-    /// <summary>Also some system files, common registry keys and COM objects.</summary>
+    /// <summary>Also some system files and COM objects, and most of the user's settings in the registry, for reading only.</summary>
     Ordinary = 0,
 
     /// <summary>Not even what Windows opens to all containers.</summary>
@@ -96,8 +96,8 @@ public sealed partial class Isolated : IDisposable
 
     /// <summary>
     /// Sends the input while <paramref name="take"/> reads the output, for an output that is too large to be kept. The second
-    /// argument gives the exit code, or null when the program did not end by itself, and is to be asked after the end of the
-    /// output. When it takes too long the program is ended, so the output stops early and there is no exit code.
+    /// argument gives the exit code, or null when the program still runs, and is to be asked after the end of the output. When
+    /// it takes too long the program is ended, so the output stops early and the exit code is not 0.
     /// </summary>
     public async Task<T?> Exchange<T>(ReadOnlyMemory<byte> input, Func<Stream, Func<uint?>, T?> take, TimeSpan limit, CancellationToken stop = default) where T : class
     {

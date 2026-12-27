@@ -5,8 +5,9 @@ use std::io;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::OwnedHandle;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::ptr::{null, null_mut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
@@ -17,7 +18,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     THREAD_ERROR_MODE,
 };
-use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
@@ -103,6 +103,8 @@ impl<T> At<T> for Result<T, Code> {
 pub struct Child {
     /// Closing it tells the program that the input is complete.
     pub input: Option<File>,
+    /// Another program that this one starts at the same moment, letting it inherit all handles, can hold this open longer
+    /// than the program runs. So a limit in time is needed as well.
     pub output: File,
     pub(crate) process: OwnedHandle,
     pub(crate) job: OwnedHandle,
@@ -111,7 +113,8 @@ pub struct Child {
 impl Child {
     /// The exit code, or None when the program still runs after that time.
     pub fn wait(&self, limit: Duration) -> io::Result<Option<u32>> {
-        let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX - 1);
+        // The highest number means for ever.
+        let limit = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX).min(u32::MAX - 1);
         // SAFETY: the handle is open.
         match unsafe { WaitForSingleObject(raw(&self.process), limit) } {
             WAIT_OBJECT_0 => {
@@ -125,11 +128,6 @@ impl Child {
             _ => Err(io::Error::last_os_error()),
         }
     }
-
-    pub fn end(&self) {
-        // SAFETY: the handle is open. A program that has already ended makes no difference.
-        unsafe { TerminateJobObject(raw(&self.job), 1) };
-    }
 }
 
 const WRONG: Failure = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
@@ -141,9 +139,12 @@ fn container_name(name: &str) -> Option<Vec<u16>> {
     fits.then(|| wide(OsStr::new(name))).flatten()
 }
 
-/// A folder and not a drive, a share or a link, whose target would be opened instead.
+/// A folder and not a drive, a share or a link, whose target would be opened instead. With `..` it could be a drive as well.
 fn is_own_folder(folder: &Path) -> bool {
-    folder.is_absolute() && folder.parent().is_some() && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+    folder.is_absolute()
+        && folder.parent().is_some()
+        && !folder.components().any(|c| c == Component::ParentDir)
+        && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
 }
 
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
@@ -243,24 +244,29 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
 }
 
 /// A program that cannot load its libraries ends with a code. Otherwise Windows shows a message, and until somebody has
-/// closed it not even the job can end the program. New programs take this setting over from the one that starts them.
-struct NoErrorWindows(THREAD_ERROR_MODE);
+/// closed it not even the job can end the program. New programs take this setting over from the one that starts them. It is
+/// one for the whole program, so only one start at a time may change it.
+struct NoErrorWindows {
+    before: THREAD_ERROR_MODE,
+    _turn: MutexGuard<'static, ()>,
+}
 
 impl NoErrorWindows {
     fn new() -> Self {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: numbers only.
-        unsafe {
-            let before = GetErrorMode();
-            SetErrorMode(before | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-            Self(before)
-        }
+        let before = unsafe { GetErrorMode() };
+        // SAFETY: as above.
+        unsafe { SetErrorMode(before | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX) };
+        Self { before, _turn: turn }
     }
 }
 
 impl Drop for NoErrorWindows {
     fn drop(&mut self) {
         // SAFETY: a number only.
-        unsafe { SetErrorMode(self.0) };
+        unsafe { SetErrorMode(self.before) };
     }
 }
 

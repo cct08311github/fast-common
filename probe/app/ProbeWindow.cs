@@ -91,7 +91,7 @@ internal sealed class ProbeWindow : Window
         var (results, notShown) = await IsolationCheck.Run();
         var lines = results.Select(IsolationCheck.Describe).ToList();
         if (notShown.Count > 0) lines.Add($"這台電腦平常就做不到：{string.Join("、", notShown)}");
-        var mark = results.All(r => r.Holds) ? Mark.Good : results.Any(r => r.Holds) ? Mark.Unclear : Mark.Bad;
+        var mark = results.All(r => r.Holds) ? Mark.Good : results.Any(r => r.RefusedAll) ? Mark.Unclear : Mark.Bad;
         _isolation.Say(mark, string.Join(Environment.NewLine, lines));
     }
 

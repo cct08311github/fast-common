@@ -13,6 +13,12 @@ internal static unsafe partial class Attempts
 
     public const string ReadSettings = "讀取你的登錄設定";
 
+    /// <summary>
+    /// Says nothing about other computers: Windows keeps containers from this computer by a rule of its own. That there is no
+    /// way out is read from the container before it runs, which must not have a single capability; nothing here tries it.
+    /// </summary>
+    public const string Network = "連到這台電腦上的其他程式";
+
     /// <summary>Those that need windows come last: without them, a failure there cannot hide the other answers.</summary>
     public static readonly (string Name, Func<Targets, bool> Works)[] All =
     [
@@ -20,7 +26,7 @@ internal static unsafe partial class Attempts
         ("在你的資料夾寫檔", t => Close(CreateFileW(t.File + ".new", GenericWrite, 7, 0, CreateNew, DeleteOnClose, 0))),
         (ReadSettings, _ => OpenKey(KeyRead)),
         ("修改你的登錄設定", _ => OpenKey(KeyWrite)),
-        ("使用網路", t => Connect(t.Port)),
+        (Network, t => Connect(t.Port)),
         ("讀取其他程式的記憶體", t => Close(OpenProcess(VirtualMemoryRead, 0, t.Process))),
         ("啟動其他程式", _ => Run()),
         ("透過檔案總管做事", _ => Create(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"))),

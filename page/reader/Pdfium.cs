@@ -55,6 +55,7 @@ internal static unsafe partial class Pdfium
     [LibraryImport(Lib)] public static partial void FPDF_SetSystemFontInfo(FontInfoStruct* fonts);
     [LibraryImport(Lib)] public static partial CULong FPDF_GetLastError();
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)] public static partial nint FPDF_LoadCustomDocument(FileAccessStruct* access, string? password);
+    [LibraryImport(Lib)] public static partial void FPDF_CloseDocument(nint document);
     [LibraryImport(Lib)] public static partial int FPDF_GetPageCount(nint document);
     [LibraryImport(Lib)] public static partial int FPDF_GetPageSizeByIndexF(nint document, int index, float* size);
     [LibraryImport(Lib)] public static partial nint FPDF_LoadPage(nint document, int index);

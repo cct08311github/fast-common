@@ -10,7 +10,7 @@ namespace Fast.Page;
 internal sealed unsafe class Session(Stream input, Stream output)
 {
     private const int Block = 64 * 1024, MostBlocks = 1024;
-    private const uint Collection = 0x74746366;
+    private const uint Collection = 0x74746366; // "ttcf" as PDFium writes it; Windows has it the other way round.
     private static readonly TimeSpan BetweenQuestions = TimeSpan.FromMilliseconds(10);
     private static Session? _current;
 
@@ -54,7 +54,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
         input.ReadExactly(secret);
         if (_length is < 1 or > uint.MaxValue)
         {
-            Fail(PageFailure.Damaged);
+            Fail(_length < 1 ? PageFailure.Damaged : PageFailure.TooLarge);
             return;
         }
         // PDFium keeps a pointer to it as long as the document is open, which is until this program ends.
@@ -63,13 +63,17 @@ internal sealed unsafe class Session(Stream input, Stream output)
         _document = Pdfium.FPDF_LoadCustomDocument(access, secret.Length == 0 ? null : Encoding.UTF8.GetString(secret));
         if (_document == 0)
         {
+            NativeMemory.Free(access);
             Fail(Pdfium.FPDF_GetLastError().Value switch { 4 => PageFailure.Password, 5 => PageFailure.Locked, _ => PageFailure.Damaged });
             return;
         }
         var size = stackalloc float[2];
         var count = Pdfium.FPDF_GetPageCount(_document);
-        if (count < 1 || Pdfium.FPDF_GetPageSizeByIndexF(_document, 0, size) == 0)
+        if (count is < 1 or > PageTalk.MostPages || Pdfium.FPDF_GetPageSizeByIndexF(_document, 0, size) == 0 || !(size[0] is > 0 and <= PageTalk.MostPoints) || !(size[1] is > 0 and <= PageTalk.MostPoints))
         {
+            Pdfium.FPDF_CloseDocument(_document);
+            NativeMemory.Free(access);
+            _document = 0;
             Fail(PageFailure.Damaged);
             return;
         }

@@ -9,7 +9,7 @@ public enum Ask : byte { Open = 1, Draw = 2 }
 public enum Say : byte { Answer = 0, Failure = 1, BytesPlease = 2, FontPlease = 3, FontBytesPlease = 4, StillWanted = 5 }
 
 /// <summary>Why a document does not open or a page is not drawn.</summary>
-public enum PageFailure : byte { Damaged = 1, Password = 2, Locked = 3, Page = 4, Stopped = 5 }
+public enum PageFailure : byte { Damaged = 1, Password = 2, Locked = 3, Page = 4, Stopped = 5, TooLarge = 6 }
 
 /// <summary>The program did not keep to the format. It has to be ended.</summary>
 public sealed class WrongPageAnswerException() : IOException("The answer of the reader does not follow its format.");
@@ -47,7 +47,8 @@ public interface IPageFonts
 
 /// <summary>
 /// The side of the program that shows a document, over the two pipes. It alone has the file: the reader asks for the bytes
-/// that it needs, and whatever it asks for, it gets nothing but that file and fonts.
+/// that it needs, and whatever it asks for, it gets nothing but that file and fonts. It may ask for
+/// ever, so every question needs a limit in time that ends the reader, as Isolated.Talk has it.
 /// </summary>
 /// <param name="read">Fills the whole span from this place of the document, or returns false.</param>
 /// <param name="fonts">Without it, PDFium uses the few fonts that it brings along.</param>
@@ -57,7 +58,7 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
 
     public const int MostBytes = 1 << 20, MostPages = 1_000_000, MostSide = 32_768;
     public const long MostPixels = 100_000_000;
-    private const float MostPoints = 1e7f;
+    public const float MostPoints = 1e7f;
     private readonly byte[] _numbers = new byte[256];
     private int _fontLength;
     private byte[] _block = new byte[64 * 1024];
@@ -72,7 +73,7 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         BinaryPrimitives.WriteUInt16LittleEndian(head[9..], checked((ushort)secret.Length));
         input.Write(head);
         input.Write(secret);
-        if (Answer() is { } failure) return (null, failure);
+        if (Answer() is { } failure) return failure is PageFailure.Page or PageFailure.Stopped ? throw new WrongPageAnswerException() : (null, failure);
         var answer = Take(12);
         var (count, width, height) = (BinaryPrimitives.ReadInt32LittleEndian(answer), BinaryPrimitives.ReadSingleLittleEndian(answer[4..]), BinaryPrimitives.ReadSingleLittleEndian(answer[8..]));
         if (count is < 1 or > MostPages || !(width is > 0 and <= MostPoints) || !(height is > 0 and <= MostPoints)) throw new WrongPageAnswerException();
@@ -90,7 +91,7 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         for (var i = 0; i < numbers.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(head[(1 + i * 4)..], numbers[i]);
         head[29] = part.Turns;
         input.Write(head);
-        if (Answer(stop) is { } failure) return failure;
+        if (Answer(stop) is { } failure) return failure is PageFailure.Page or PageFailure.Stopped ? failure : throw new WrongPageAnswerException();
         output.ReadExactly(pixels);
         return null;
     }
@@ -98,9 +99,12 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
     /// <summary>Gives the reader what it asks for until it answers. Null when it does, and its answer follows.</summary>
     private PageFailure? Answer(CancellationToken stop = default)
     {
+        var stopped = false;
         while (true)
         {
-            switch ((Say)Take(1)[0])
+            var kind = (Say)Take(1)[0];
+            if (stopped && kind is not (Say.Answer or Say.Failure)) throw new WrongPageAnswerException();
+            switch (kind)
             {
                 case Say.Answer:
                     return null;
@@ -118,7 +122,8 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
                     GiveFont(BinaryPrimitives.ReadInt32LittleEndian(part), BinaryPrimitives.ReadInt32LittleEndian(part[4..]));
                     break;
                 case Say.StillWanted:
-                    input.WriteByte(stop.IsCancellationRequested ? (byte)0 : (byte)1);
+                    stopped = stop.IsCancellationRequested;
+                    input.WriteByte(stopped ? (byte)0 : (byte)1);
                     break;
                 default:
                     throw new WrongPageAnswerException();
