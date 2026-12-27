@@ -1,0 +1,189 @@
+use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A folder of its own below the build folder, never one of the person.
+fn folder() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tests = std::env::current_exe().unwrap().with_file_name("fast-log-tests");
+    let folder = tests.join(format!("{}-{next}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn read(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("Logs/errors.log")).unwrap();
+    assert!(text.is_empty() || text.ends_with('\n'));
+    // Without the time, which differs.
+    text.lines()
+        .map(|line| {
+            assert!(Stamp::text_of(&line.as_bytes()[..24]).is_some(), "{line}");
+            line[25..].to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn errors_are_noted_by_stage_place_and_cause() {
+    let folder = folder();
+    let log = Log::open(&folder, "1.2.3").unwrap();
+    log.error("Save", (&io::Error::from_raw_os_error(5)).into(), "crates/app/src/save.rs", 7);
+    let secret = io::Error::new(io::ErrorKind::InvalidData, r"C:\secret\plan.docx is wrong");
+    log.error("Open", (&secret).into(), "crates/app/src/open.rs", 8);
+    log.error("Open", ().into(), "crates/app/src/open.rs", 9);
+    log.crash(|line| line.word("stage", "Panic"));
+    assert_eq!(
+        read(&folder),
+        [
+            "version=1.2.3 kind=error stage=Save at=app/save.rs:7 code=0x00000005",
+            "version=1.2.3 kind=error stage=Open at=app/open.rs:8 cause=InvalidData",
+            "version=1.2.3 kind=error stage=Open at=app/open.rs:9",
+            "version=1.2.3 kind=crash stage=Panic",
+        ]
+    );
+}
+
+#[test]
+fn an_error_that_repeats_is_counted() {
+    let folder = folder();
+    let log = Log::open(&folder, "1").unwrap();
+    for _ in 0..1234 {
+        log.error("Draw", 1.into(), "a.rs", 1);
+        log.error("Draw", 2.into(), "a.rs", 1);
+    }
+    let lines = read(&folder);
+    assert_eq!(lines.len(), 8);
+    assert!(lines[6].ends_with("at=a.rs:1 code=0x00000001 count=1000"), "{}", lines[6]);
+}
+
+#[test]
+fn the_file_does_not_grow_without_end() {
+    let folder = folder();
+    for _ in 0..30 {
+        let log = Log::open(&folder, "1").unwrap();
+        for at in 0..1000 {
+            log.error("Draw", 1.into(), "a/rather/long/name/of/a/file/in/src/some/place/that_is_long.rs", at);
+        }
+        log.crash(|line| line.word("stage", "Panic"));
+        let lines = read(&folder);
+        assert!(lines.ends_with(&["version=1 kind=full".to_owned(), "version=1 kind=crash stage=Panic".to_owned()]));
+        log.end();
+    }
+    let size = |name: &str| fs::metadata(folder.join("Logs").join(name)).unwrap().len();
+    let most = PUT_ASIDE + u64::from(MOST_ERRORS + 2) * Line::MOST as u64;
+    assert!(size("errors.log") <= most);
+    assert!(size("errors.previous.log") > PUT_ASIDE && size("errors.previous.log") <= most);
+    assert_eq!(fs::read_dir(folder.join("Logs")).unwrap().count(), 3);
+}
+
+#[test]
+fn a_run_without_an_end_is_noted_by_the_next() {
+    let folder = folder();
+    drop(Log::open(&folder, "1").unwrap());
+    let second = Log::open(&folder, "1").unwrap();
+    let lines = read(&folder);
+    assert_eq!(lines.len(), 1);
+    let before = lines[0].strip_prefix("version=1 kind=interrupted previousStart=").unwrap();
+    // The digits of a time and its signs.
+    assert!(before.starts_with("20") && before.ends_with('Z') && before.len() == 24, "{before}");
+
+    // One that is still running is not taken for interrupted.
+    let third = Log::open(&folder, "1").unwrap();
+    assert_eq!(read(&folder).len(), 1);
+    third.error("Save", ().into(), "a.rs", 1);
+    drop(third);
+    second.end();
+    drop(second);
+    drop(Log::open(&folder, "1").unwrap());
+    assert_eq!(read(&folder).len(), 2);
+}
+
+#[test]
+fn a_crash_that_was_noted_is_not_noted_as_interrupted() {
+    let folder = folder();
+    let log = Log::open(&folder, "1").unwrap();
+    log.crash(|line| line.word("stage", "Panic"));
+    drop(log);
+    drop(Log::open(&folder, "1").unwrap());
+    assert_eq!(read(&folder), ["version=1 kind=crash stage=Panic"]);
+}
+
+#[test]
+fn words_put_into_the_mark_do_not_reach_the_log() {
+    let folder = folder();
+    fs::create_dir(folder.join("Logs")).unwrap();
+    fs::write(folder.join("Logs/running"), "password\nsecond line").unwrap();
+    drop(Log::open(&folder, "1").unwrap());
+    assert_eq!(read(&folder), ["version=1 kind=interrupted previousStart=unknown"]);
+}
+
+#[test]
+fn many_threads_write_whole_lines() {
+    let folder = folder();
+    let log = Log::open(&folder, "1").unwrap();
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let log = &log;
+            scope.spawn(move || {
+                for at in 0..20 {
+                    log.error("Draw", 1.into(), "a.rs", thread * 100 + at);
+                }
+                log.crash(|line| line.word("stage", "Panic"));
+            });
+        }
+    });
+    let lines = read(&folder);
+    assert_eq!(lines.len(), 8 * 21);
+    assert!(lines.iter().all(|line| line.starts_with("version=1 kind=") && line.matches("kind=").count() == 1));
+}
+
+#[test]
+fn places_that_are_not_ours_are_refused() {
+    assert!(Log::open(Path::new("relative"), "1").is_err());
+    let folder = folder();
+    fs::write(folder.join("Logs"), "a file").unwrap();
+    assert!(Log::open(&folder, "1").is_err());
+    fs::remove_file(folder.join("Logs")).unwrap();
+    fs::create_dir_all(folder.join("Logs/errors.log")).unwrap();
+    assert!(Log::open(&folder, "1").is_err());
+    #[cfg(windows)]
+    for wrong in [r"\\localhost\share\folder", r"\\?\UNC\localhost\share\folder", r"\\.\pipe\folder"] {
+        assert!(Log::open(Path::new(wrong), "1").is_err());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_refused() {
+    use std::os::unix::fs::symlink;
+    let (folder, elsewhere) = (folder(), folder());
+    symlink(&elsewhere, folder.join("Logs")).unwrap();
+    assert!(Log::open(&folder, "1").is_err());
+    fs::remove_file(folder.join("Logs")).unwrap();
+    fs::create_dir(folder.join("Logs")).unwrap();
+    fs::write(elsewhere.join("other"), "").unwrap();
+    symlink(elsewhere.join("other"), folder.join("Logs/errors.log")).unwrap();
+    assert!(Log::open(&folder, "1").is_err());
+    assert_eq!(fs::metadata(elsewhere.join("other")).unwrap().len(), 0);
+}
+
+/// Junctions, because any user may make one.
+#[cfg(windows)]
+#[test]
+fn links_are_refused() {
+    let (folder, elsewhere) = (folder(), folder());
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(folder.join("Logs"))
+        .arg(&elsewhere)
+        .output()
+        .unwrap();
+    if !made.status.success() {
+        // Not everywhere Windows programs run.
+        assert!(std::env::var_os("GITHUB_ACTIONS").is_none());
+        return;
+    }
+    assert!(Log::open(&folder, "1").is_err());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
