@@ -1,6 +1,7 @@
 //! The requests: their fields, and what makes them valid (sections 3 and 5).
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{path, text, Code, MOST};
 
@@ -44,6 +45,9 @@ pub enum Action {
     Show {},
 }
 
+/// How far from the origin, and how wide or high, a panel may be.
+const FARTHEST: u64 = 1_000_000;
+
 /// The names of all actions, as they stand in the text.
 pub const ACTIONS: [&str; 22] = [
     "open",
@@ -83,11 +87,13 @@ pub struct FileRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Files {
+    #[serde(deserialize_with = "objects")]
     pub files: Vec<FileRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
+    #[serde(deserialize_with = "objects")]
     pub files: Vec<Place>,
     /// Keeps the files out of recent files, history and the next restore.
     #[serde(default)]
@@ -119,6 +125,7 @@ pub struct Find {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Results {
     pub text: String,
+    #[serde(deserialize_with = "objects")]
     pub hits: Vec<Hit>,
     pub total: u64,
     pub truncated: bool,
@@ -134,6 +141,7 @@ pub struct Hit {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Replace {
+    #[serde(deserialize_with = "objects")]
     pub files: Vec<FileRef>,
     pub search: String,
     pub replacement: String,
@@ -150,7 +158,7 @@ pub struct Table {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sheet: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "maybe_objects", skip_serializing_if = "Option::is_none")]
     pub filters: Option<Vec<Filter>>,
 }
 
@@ -177,7 +185,7 @@ pub struct Workspace {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folders: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "maybe_objects", skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<FileRef>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_group: Option<String>,
@@ -185,7 +193,9 @@ pub struct Workspace {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved {
+    #[serde(deserialize_with = "object")]
     pub from: FileRef,
+    #[serde(deserialize_with = "object")]
     pub to: FileRef,
 }
 
@@ -216,12 +226,13 @@ pub struct OpenItem {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capture {
+    #[serde(deserialize_with = "object")]
     pub source: Source,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "maybe_object", skip_serializing_if = "Option::is_none")]
     pub image: Option<Image>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "maybe_objects", skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<FileRef>>,
 }
 
@@ -240,6 +251,27 @@ pub struct Image {
     pub height: u64,
     /// Base64 of three bytes for each pixel: blue, green, red.
     pub pixels: String,
+}
+
+/// A structure as serde derives it would also be read from a list of its values, which section 5 does not allow.
+fn object<'de, D: Deserializer<'de>, T: DeserializeOwned>(reader: D) -> Result<T, D::Error> {
+    T::deserialize(Value::Object(Map::deserialize(reader)?)).map_err(D::Error::custom)
+}
+
+fn objects<'de, D: Deserializer<'de>, T: DeserializeOwned>(reader: D) -> Result<Vec<T>, D::Error> {
+    let list = Vec::<Map<String, Value>>::deserialize(reader)?;
+    list.into_iter()
+        .map(|fields| T::deserialize(Value::Object(fields)))
+        .collect::<Result<_, _>>()
+        .map_err(D::Error::custom)
+}
+
+fn maybe_object<'de, D: Deserializer<'de>, T: DeserializeOwned>(reader: D) -> Result<Option<T>, D::Error> {
+    object(reader).map(Some)
+}
+
+fn maybe_objects<'de, D: Deserializer<'de>, T: DeserializeOwned>(reader: D) -> Result<Option<Vec<T>>, D::Error> {
+    objects(reader).map(Some)
 }
 
 impl Request {
@@ -324,7 +356,11 @@ impl Action {
             Self::Moved(a) => a.from.is_well_formed() && a.to.is_well_formed(),
             Self::Reveal(_) | Self::HideResults {} | Self::QuickNote {} | Self::Lock {} | Self::Show {} => true,
             Self::Search(a) => is_term(&a.text) && (1..=20).contains(&a.limit),
-            Self::ShowResults(a) => is_term(&a.text) && a.width > 0 && a.height > 0,
+            Self::ShowResults(a) => {
+                is_term(&a.text)
+                    && [a.x, a.y].iter().all(|n| n.unsigned_abs() <= FARTHEST)
+                    && [a.width, a.height].iter().all(|n| (1..=FARTHEST).contains(n))
+            }
             Self::OpenItem(a) => is_id(&a.id, 128),
             Self::Capture(a) => {
                 (a.text.is_some() || a.image.is_some() || a.files.is_some())

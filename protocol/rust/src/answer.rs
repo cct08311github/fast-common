@@ -1,7 +1,7 @@
 //! The answer (section 4).
 use serde_json::{Map, Value};
 
-use crate::text;
+use crate::{text, MOST};
 
 /// What an answer says. A number that is not known is a failure like any other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,18 +41,16 @@ impl Answer {
         Self { result, ..Code::TAKEN.into() }
     }
 
+    /// A long message is cut. What the caller would still refuse, such as `null` or too much in `result`, is not sent:
+    /// the answer then is BUSY without a result, because silence would not tell the caller anything.
     pub fn to_text(&self, request_id: &str) -> Vec<u8> {
-        let mut fields = Map::new();
-        fields.insert("version".into(), 1.into());
-        fields.insert("request_id".into(), request_id.into());
-        fields.insert("code".into(), self.code.0.into());
-        if !self.message.is_empty() {
-            fields.insert("message".into(), self.message.as_str().into());
+        let message: String = self.message.chars().take(LONGEST_MESSAGE).collect();
+        let text = write(request_id, self.code, &message, &self.result);
+        if text.len() <= MOST && text::read(&text).is_some() {
+            text
+        } else {
+            write(request_id, Code::BUSY, "", &Map::new())
         }
-        if !self.result.is_empty() {
-            fields.insert("result".into(), self.result.clone().into());
-        }
-        Value::Object(fields).to_string().into_bytes()
     }
 
     /// None when it is not a proper answer to that request.
@@ -87,15 +85,30 @@ impl Answer {
     }
 }
 
+const LONGEST_MESSAGE: usize = 1000;
+
+fn write(request_id: &str, code: Code, message: &str, result: &Map<String, Value>) -> Vec<u8> {
+    let mut fields = Map::new();
+    fields.insert("version".into(), 1.into());
+    fields.insert("request_id".into(), request_id.into());
+    fields.insert("code".into(), code.0.into());
+    if !message.is_empty() {
+        fields.insert("message".into(), message.into());
+    }
+    if !result.is_empty() {
+        fields.insert("result".into(), result.clone().into());
+    }
+    Value::Object(fields).to_string().into_bytes()
+}
+
 /// A text of another program as it may be shown, such as the name of something found: at most 1,000 characters, and a
 /// sign in place of each one that would steer the text instead of standing in it.
 pub fn shown(text: &str) -> String {
-    const MOST: usize = 1000;
     let steers = |c: char| {
         c.is_control()
             || matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{206F}')
     };
-    text.chars().take(MOST).map(|c| if steers(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
+    text.chars().take(LONGEST_MESSAGE).map(|c| if steers(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 
 #[cfg(test)]

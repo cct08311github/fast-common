@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace Fast.Protocol.Tests;
@@ -73,6 +74,26 @@ public sealed class Cases
     {
         var text = string.Concat(Enumerable.Repeat("😀", 1001));
         Assert.Equal(text[..2000], Answer.Read(new Answer(Code.Busy, text).ToText("q1"), "q1")!.Message);
+    }
+
+    [Fact]
+    public void WhatTheCallerWouldRefuseIsNotSent()
+    {
+        JsonNode deep = 1;
+        for (var i = 0; i < 8; i++) deep = new JsonArray(deep);
+        foreach (var (name, value) in new (string, JsonNode?)[]
+        {
+            ("null", null), ("a fraction", 1.5), ("not a number", double.NaN), ("a number too large", 1L << 53),
+            ("too deep", deep), ("too long", new string('a', Format.Most)),
+        })
+        {
+            var text = new Answer(Code.Taken, Result: new JsonObject { ["a"] = value }).ToText("q1");
+            var read = Answer.Read(text, "q1");
+            Assert.True(read is { Code: Code.Busy, Message: "", Result: null }, name);
+        }
+        // A long message is cut before it is sent, and never inside a character.
+        var sent = JsonNode.Parse(new Answer(Code.Busy, string.Concat(Enumerable.Repeat("😀", 300_000))).ToText("q1"))!;
+        Assert.Equal(string.Concat(Enumerable.Repeat("😀", 1000)), sent["message"]!.GetValue<string>());
     }
 
     [Fact]

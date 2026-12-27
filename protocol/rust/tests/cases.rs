@@ -97,3 +97,23 @@ fn unknown_identity_is_never_compared() {
     assert!(file(&"0".repeat(16), &"2".repeat(32)).identity().is_none());
     assert!(file(&"1".repeat(16), &"f".repeat(32)).identity().is_none());
 }
+
+#[test]
+fn what_the_caller_would_refuse_is_not_sent() {
+    let with = |value: serde_json::Value| Answer::with([("a".to_owned(), value)].into_iter().collect());
+    let deep = (0..8).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
+    for (name, value) in [
+        ("null", Value::Null),
+        ("a fraction", 1.5.into()),
+        ("a number too large", (1u64 << 53).into()),
+        ("too deep", deep),
+        ("too long", "a".repeat(1024 * 1024).into()),
+    ] {
+        let text = with(value).to_text("q1");
+        assert_eq!(Answer::read(&text, "q1"), Some(Code::BUSY.into()), "{name}");
+    }
+    // A long message is cut before it is sent, and never inside a character.
+    let text = Answer { message: "😀".repeat(300_000), ..Code::BUSY.into() }.to_text("q1");
+    let sent: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(sent["message"], "😀".repeat(1000));
+}

@@ -5,7 +5,9 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
@@ -124,12 +126,25 @@ fn open(name: &str, deadline: Instant) -> Result<Channel, Failed> {
                 let left = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
                 // Zero would mean the default time of Windows.
                 // SAFETY: the name ends with a zero.
-                if left == 0 || unsafe { WaitNamedPipeW(name.as_ptr(), left) } == 0 {
+                if left == 0 {
                     return Err(Failed::NotSent(io::ErrorKind::TimedOut.into()));
+                }
+                // SAFETY: as above.
+                if unsafe { WaitNamedPipeW(name.as_ptr(), left) } == 0 {
+                    return Err(not_waited(io::Error::last_os_error()));
                 }
             }
             _ => return Err(Failed::NotSent(error)),
         }
+    }
+}
+
+/// Why waiting for a busy pipe failed. It does not only fail when the time is up.
+fn not_waited(error: io::Error) -> Failed {
+    match error.raw_os_error().map(|code| code as u32) {
+        Some(ERROR_FILE_NOT_FOUND) => Failed::NotRunning,
+        Some(ERROR_SEM_TIMEOUT) => Failed::NotSent(io::ErrorKind::TimedOut.into()),
+        _ => Failed::NotSent(error),
     }
 }
 
@@ -192,4 +207,18 @@ fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) 
         _ = done.send(matches!(read, Some(Ok(length)) if length <= MOST).then_some(text));
     });
     Ok(answer.recv_timeout(limit).ok().flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{io, not_waited, Failed, ERROR_FILE_NOT_FOUND, ERROR_SEM_TIMEOUT};
+
+    #[test]
+    fn only_a_wait_that_ran_out_counts_as_too_slow() {
+        let waited = |code: u32| not_waited(io::Error::from_raw_os_error(code as i32));
+        assert!(matches!(waited(ERROR_FILE_NOT_FOUND), Failed::NotRunning));
+        assert!(matches!(waited(ERROR_SEM_TIMEOUT), Failed::NotSent(e) if e.kind() == io::ErrorKind::TimedOut));
+        // Access denied.
+        assert!(matches!(waited(5), Failed::NotSent(e) if e.raw_os_error() == Some(5)));
+    }
 }
