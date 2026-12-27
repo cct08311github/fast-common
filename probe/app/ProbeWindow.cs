@@ -23,7 +23,7 @@ internal sealed class ProbeWindow : Window
     private readonly TextBlock _saved = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly string _system = $"Windows {Environment.OSVersion.Version}，{Native.Screens} 個螢幕，FastProbe {typeof(ProbeWindow).Assembly.GetName().Version!.ToString(3)}";
     private string _screen = "";
-    private int _pressed, _pressedInRemote;
+    private int _pressed, _pressedInRemote, _pressedInOther;
 
     public ProbeWindow()
     {
@@ -55,24 +55,44 @@ internal sealed class ProbeWindow : Window
         Opened += async (_, _) => await Begin();
     }
 
+    // An exception that leaves one of these would end the program, so each question shows its own.
     private async Task Begin()
     {
-        var window = TryGetPlatformHandle()!.Handle;
-        Win32Properties.AddWndProcHookCallback(this, OnMessage);
-        var error = Native.TakeHotkey(window);
-        const int alreadyTaken = 1409;
-        if (error == 0) _hotkey.Say(Mark.Waiting, "等待按鍵");
-        else _hotkey.Say(Mark.Unclear, error == alreadyTaken ? "這組按鍵已被其他程式占用。請結束 FastFiles 後重新開啟本程式" : $"無法登記按鍵，代碼 {error}");
-        _screen = Native.DesktopHasContent() switch
+        nint window = 0;
+        Check(_hotkey, () =>
         {
-            true => "可以擷取螢幕",
-            false => "擷取螢幕只得到單一顏色，可能被擋下",
-            null => "不能擷取螢幕",
-        };
-        if (Native.WatchClipboard(window)) _clipboard.Say(Mark.Waiting, $"{_screen}；剪貼簿等待複製");
-        else _clipboard.Say(Mark.Bad, $"{_screen}；不能監看剪貼簿");
-        await CheckIsolation();
+            window = TryGetPlatformHandle()!.Handle;
+            Win32Properties.AddWndProcHookCallback(this, OnMessage);
+            var error = Native.TakeHotkey(window);
+            const int alreadyTaken = 1409;
+            if (error == 0) _hotkey.Say(Mark.Waiting, "等待按鍵");
+            else _hotkey.Say(Mark.Unclear, error == alreadyTaken ? "這組按鍵已被其他程式占用。請結束 FastFiles 後重新開啟本程式" : $"無法登記按鍵，代碼 {error}");
+        });
+        Check(_clipboard, () =>
+        {
+            _screen = Native.DesktopHasContent() switch
+            {
+                true => "可以擷取螢幕",
+                false => "擷取螢幕只得到單一顏色，可能被擋下",
+                null => "不能擷取螢幕",
+            };
+            if (Native.WatchClipboard(window)) _clipboard.Say(Mark.Waiting, $"{_screen}；剪貼簿等待複製");
+            else _clipboard.Say(Mark.Bad, $"{_screen}；不能監看剪貼簿");
+        });
+        try { await CheckIsolation(); }
+        catch (Exception e) { Failed(_isolation, e); }
     }
+
+    private static void Check(Row row, Action check)
+    {
+        try { check(); }
+        catch (Exception e) { Failed(row, e); }
+    }
+
+    private static void Failed(Row row, Exception e) => row.Say(Mark.Unclear, $"檢查失敗（{Why(e)}）");
+
+    // Not the message, which can hold paths.
+    private static string Why(Exception e) => $"{e.GetType().Name} 0x{e.HResult:X8}";
 
     private async Task CheckIsolation()
     {
@@ -102,22 +122,24 @@ internal sealed class ProbeWindow : Window
             // Asked at once: a moment later something else may be in front.
             var (covers, remote) = Native.Foreground();
             _pressed++;
-            if (covers) _pressedInRemote++;
-            if (_pressedInRemote > 0)
-                _hotkey.Say(Mark.Good, $"有效，全螢幕時收到 {_pressedInRemote} 次{(covers && !remote ? "（前景不是 Windows 內建的遠端桌面）" : "")}");
+            if (covers && remote) _pressedInRemote++;
+            else if (covers) _pressedInOther++;
+            if (_pressedInRemote > 0) _hotkey.Say(Mark.Good, $"有效，全螢幕時收到 {_pressedInRemote} 次");
+            else if (_pressedInOther > 0)
+                _hotkey.Say(Mark.Unclear, $"全螢幕時收到 {_pressedInOther} 次（前景不是 Windows 內建的遠端桌面）。請在遠端桌面全螢幕時再按一次");
             else _hotkey.Say(Mark.Waiting, $"平常有效（{_pressed} 次）。請在遠端桌面全螢幕時再按一次");
             handled = true;
         }
         else if (message == Native.ClipboardChanged)
         {
             // Not from inside the message: the program that copied may still hold the clipboard.
-            DispatcherTimer.RunOnce(() =>
+            DispatcherTimer.RunOnce(() => Check(_clipboard, () =>
             {
                 var (other, readable) = Native.LookAtClipboard(window);
                 if (!other) return;
                 if (readable) _clipboard.Say(_screen.StartsWith("可以", StringComparison.Ordinal) ? Mark.Good : Mark.Unclear, $"{_screen}；收到複製通知，也讀得到文字");
                 else if (_clipboard.IsWaiting) _clipboard.Say(Mark.Unclear, $"{_screen}；收到複製通知，但讀不到文字（請複製一段字再試）");
-            }, TimeSpan.FromMilliseconds(200));
+            }), TimeSpan.FromMilliseconds(200));
         }
         return 0;
     }
@@ -138,6 +160,7 @@ internal sealed class ProbeWindow : Window
             if (e.NativeErrorCode == cancelled) _consent.Say(Mark.Unclear, "沒有取得同意（在詢問視窗按了否，或被電腦的規定擋下）");
             else _consent.Say(Mark.Bad, $"不能要求系統管理員權限，代碼 {e.NativeErrorCode}");
         }
+        catch (Exception e) { Failed(_consent, e); }
     }
 
     private void Typed(Mark mark, string answer)
@@ -151,8 +174,13 @@ internal sealed class ProbeWindow : Window
 
     private async void Copy()
     {
-        await Clipboard!.SetTextAsync(Report);
-        _saved.Text = "已複製";
+        try
+        {
+            await Clipboard!.SetTextAsync(Report);
+            _saved.Text = "已複製";
+        }
+        // Another program may be holding the clipboard.
+        catch (Exception e) { _saved.Text = $"檢查失敗（{Why(e)}），請改用「存成文字檔」"; }
     }
 
     private void Save()

@@ -30,15 +30,46 @@ macro_rules! instead_of {
 
 instead_of!(CoInitializeEx, __imp_CoInitializeEx, (Pointer, Number), i32, DONE);
 instead_of!(CoUninitialize, __imp_CoUninitialize, (), (), ());
-instead_of!(CoCreateInstance, __imp_CoCreateInstance, (Pointer, Pointer, Number, Pointer, Out), i32, NOT_REGISTERED);
-// Only for threads that have windows.
-instead_of!(
-    CoWaitForMultipleHandles,
-    __imp_CoWaitForMultipleHandles,
-    (Number, Number, Number, Pointer, Out),
-    i32,
+
+/// Callers may look at what they get back even after a failure, so it is empty and not left as it was.
+///
+/// # Safety
+/// `object` must point to a pointer or be null.
+#[no_mangle]
+unsafe extern "system" fn CoCreateInstance(_: Pointer, _: Pointer, _: Number, _: Pointer, object: *mut Out) -> i32 {
+    if !object.is_null() {
+        // SAFETY: promised by the caller.
+        unsafe { object.write(std::ptr::null_mut()) };
+    }
+    NOT_REGISTERED
+}
+
+#[no_mangle]
+static __imp_CoCreateInstance: unsafe extern "system" fn(Pointer, Pointer, Number, Pointer, *mut Out) -> i32 =
+    CoCreateInstance;
+
+/// Only for threads that have windows.
+///
+/// # Safety
+/// `index` must point to a number or be null.
+#[no_mangle]
+unsafe extern "system" fn CoWaitForMultipleHandles(
+    _: Number,
+    _: Number,
+    _: Number,
+    _: Pointer,
+    index: *mut Number,
+) -> i32 {
+    if !index.is_null() {
+        // SAFETY: promised by the caller.
+        unsafe { index.write(0) };
+    }
     NOT_POSSIBLE
-);
+}
+
+#[no_mangle]
+static __imp_CoWaitForMultipleHandles: unsafe extern "system" fn(Number, Number, Number, Pointer, *mut Number) -> i32 =
+    CoWaitForMultipleHandles;
 
 /// Programs in C# check that their threads are what they asked for: none has windows, so all are in the common group.
 ///
@@ -58,3 +89,24 @@ unsafe extern "system" fn CoGetApartmentType(kind: *mut i32, more: *mut i32) -> 
 
 #[no_mangle]
 static __imp_CoGetApartmentType: unsafe extern "system" fn(*mut i32, *mut i32) -> i32 = CoGetApartmentType;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_fails_leaves_nothing_behind() {
+        let mut object: Out = std::ptr::without_provenance_mut(1);
+        let mut index: Number = 7;
+        let none = std::ptr::null();
+        // SAFETY: both point to what is asked for, or are null.
+        unsafe {
+            assert_eq!(CoCreateInstance(none, none, 0, none, &mut object), NOT_REGISTERED);
+            assert_eq!(CoWaitForMultipleHandles(0, 0, 0, none, &mut index), NOT_POSSIBLE);
+            assert_eq!(CoCreateInstance(none, none, 0, none, std::ptr::null_mut()), NOT_REGISTERED);
+            assert_eq!(CoWaitForMultipleHandles(0, 0, 0, none, std::ptr::null_mut()), NOT_POSSIBLE);
+        }
+        assert!(object.is_null());
+        assert_eq!(index, 0);
+    }
+}

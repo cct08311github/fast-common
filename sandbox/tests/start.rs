@@ -1,9 +1,14 @@
 #![cfg(windows)]
+use std::fs::File;
 use std::io::{Read, Write};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
+use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
 const MEMORY: usize = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -16,23 +21,41 @@ fn child() -> PathBuf {
     child
 }
 
+/// The output up to its end. Reading a pipe has no limit in time, so it is done aside: a test that hangs fails.
+fn read_all(output: &File) -> Vec<u8> {
+    let mut output = output.try_clone().unwrap();
+    let (done, answer) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let read = output.read_to_end(&mut all);
+        _ = done.send(read.map(|_| all));
+    });
+    answer.recv_timeout(PATIENCE).expect("the output does not end").unwrap()
+}
+
 /// Each test has a container of its own, because they run at the same time.
 fn launch(container: &str, kind: Kind) -> Child {
+    launch_with(container, kind, MEMORY)
+}
+
+fn launch_with(container: &str, kind: Kind, memory: usize) -> Child {
     let program = child();
     let begin = Instant::now();
-    let child = start(&Launch { program: &program, container, kind, memory: MEMORY, folder: None });
+    let child = start(&Launch { program: &program, container, kind, memory, folder: None });
     println!("{kind:?} started in {:?}", begin.elapsed());
     child.unwrap_or_else(|e| panic!("{kind:?}: {e}"))
 }
 
 /// Gives the order and the rest of the input, and returns the exit code and the output.
 fn run(container: &str, kind: Kind, input: &[u8]) -> (u32, Vec<u8>) {
-    let mut child = launch(container, kind);
+    finish(launch(container, kind), input)
+}
+
+fn finish(mut child: Child, input: &[u8]) -> (u32, Vec<u8>) {
     let mut pipe = child.input.take().unwrap();
     let input = input.to_owned();
     let sending = std::thread::spawn(move || _ = pipe.write_all(&input));
-    let mut output = Vec::new();
-    child.output.read_to_end(&mut output).unwrap();
+    let output = read_all(&child.output);
     sending.join().unwrap();
     (child.wait(PATIENCE).unwrap().expect("still running"), output)
 }
@@ -48,7 +71,14 @@ fn more_than_the_pipes_hold_goes_both_ways() {
 
 #[test]
 fn memory_is_limited() {
-    assert_ne!(run("Fast.Test.Memory", Kind::Ordinary, b"memory\n").0, 0);
+    // The same request both times: what differs is the limit alone.
+    const ORDER: &[u8] = b"memory\n96\n";
+    for kind in [Kind::Strict, Kind::Ordinary] {
+        let under = |memory| finish(launch_with("Fast.Test.Memory", kind, memory), ORDER);
+        assert_eq!(under(256 << 20), (0, b"96".to_vec()), "{kind:?}");
+        let (code, output) = under(MEMORY);
+        assert!(code != 0 && output.is_empty(), "{kind:?}: {code:#X}");
+    }
 }
 
 #[test]
@@ -57,19 +87,23 @@ fn dropping_ends_it() {
     child.input.as_mut().unwrap().write_all(b"sleep\n").unwrap();
     assert_eq!(child.wait(Duration::from_millis(300)).unwrap(), None);
     // The other end of the pipe closes only when the program is gone.
-    let mut output = child.output.try_clone().unwrap();
+    let output = child.output.try_clone().unwrap();
     drop(child);
-    assert_eq!(output.read(&mut [0]).unwrap(), 0);
+    assert!(read_all(&output).is_empty());
 }
 
 #[test]
 fn it_does_not_get_the_variables_of_the_user() {
     for kind in [Kind::Strict, Kind::Ordinary] {
-        let output = String::from_utf8(run("Fast.Test.Environment", kind, b"environment\n").1).unwrap();
+        let (code, output) = run("Fast.Test.Environment", kind, b"environment\n");
+        let output = String::from_utf8(output).unwrap();
         println!("{output}");
-        for name in ["USERNAME", "USERPROFILE", "COMPUTERNAME", "USERDOMAIN", "GITHUB_WORKSPACE"] {
-            assert!(!output.lines().any(|l| l.starts_with(name)), "{output}");
-        }
+        assert_eq!(code, 0, "{kind:?}");
+        let mut names: Vec<&str> = output.lines().map(|l| l.split_once('=').map_or(l, |(name, _)| name)).collect();
+        names.sort_unstable_by_key(|name| name.to_ascii_uppercase());
+        assert_eq!(names, ["LOCALAPPDATA", "PATH", "SystemRoot", "TEMP", "TMP", "windir"], "{output}");
+        // Windows puts the folder of the container in place of what was given.
+        assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{output}");
     }
 }
 
@@ -98,6 +132,40 @@ fn one_at_a_time_and_nothing_is_left_for_the_next() {
     assert!(!Path::new(&folder).exists());
 }
 
+/// The job holds for all sessions of the user, whatever the case of the name.
+#[test]
+fn a_name_is_taken_however_it_is_written_and_from_wherever() {
+    let program = child();
+    let second = |container| {
+        let launch = Launch { program: &program, container, kind: Kind::Ordinary, memory: MEMORY, folder: None };
+        start(&launch).err().map(|e| (e.step, e.code))
+    };
+    let first = launch("Fast.Test.Case", Kind::Ordinary);
+    assert_eq!(second("fast.test.CASE"), Some((Step::Job, 170))); // ERROR_BUSY
+    drop(first);
+
+    // As a program of this user in another session would hold it.
+    let held = named_job(&format!(r"Global\Fast.Sandbox.{}.fast.test.held", user()));
+    assert_eq!(second("Fast.Test.Held"), Some((Step::Job, 170)));
+    drop(held);
+}
+
+/// The identity of the user that runs the tests.
+fn user() -> String {
+    let output = std::process::Command::new("whoami").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+    let line = String::from_utf8_lossy(&output.stdout).into_owned();
+    line.trim().rsplit(',').next().unwrap().trim_matches('"').to_owned()
+}
+
+fn named_job(name: &str) -> OwnedHandle {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero.
+    let job = unsafe { CreateJobObjectW(std::ptr::null(), name.as_ptr()) };
+    assert!(!job.is_null());
+    // SAFETY: just made for us.
+    unsafe { OwnedHandle::from_raw_handle(job) }
+}
+
 #[test]
 fn wrong_requests_say_where() {
     let ask = |program: &Path, container: &str, memory, folder| {
@@ -107,7 +175,7 @@ fn wrong_requests_say_where() {
     assert_eq!(step(Path::new("child.exe"), MEMORY), Some(Step::Arguments));
     assert_eq!(step(&child(), 0), Some(Step::Arguments));
     assert_eq!(step(&child().with_file_name("missing.exe"), MEMORY), Some(Step::Create));
-    for name in ["", r"Fast\Test", "Fast.Test.名", &"n".repeat(65)] {
+    for name in ["", r"Fast\Test", "Fast.Test.名", &"n".repeat(65), ".", "..", "Fast.Test ", "Fast.Test.", "-Test"] {
         assert_eq!(ask(&child(), name, MEMORY, None), Some(Step::Arguments), "{name}");
         assert_eq!(forget(name).err().map(|e| e.step), Some(Step::Arguments), "{name}");
     }
@@ -137,7 +205,23 @@ fn libraries_for_windows_do_not_load() {
         let output = String::from_utf8(output).unwrap();
         println!("{kind:?}\n{output}");
         assert_eq!(code, 0);
-        assert!(output.contains("bcrypt.dll 0") && !output.contains("user32.dll 0"));
+        let loaded: Vec<(&str, bool)> =
+            output.lines().map(|l| l.split_once(' ').unwrap()).map(|(name, code)| (name, code == "0")).collect();
+        assert_eq!(
+            loaded,
+            [
+                ("bcrypt.dll", true),
+                ("advapi32.dll", true),
+                ("dbghelp.dll", true),
+                ("setupapi.dll", true),
+                ("dxgi.dll", true),
+                ("gdi32.dll", false),
+                ("user32.dll", false),
+                ("ole32.dll", false),
+                ("shell32.dll", false),
+            ],
+            "{kind:?}"
+        );
     }
 }
 
@@ -152,8 +236,7 @@ fn a_folder_can_be_opened_for_reading_only() {
         let launch = Launch { program: &program, container: "Fast.Test.Folder", kind, memory: MEMORY, folder };
         let mut child = start(&launch).unwrap_or_else(|e| panic!("{e}"));
         child.input.take().unwrap().write_all(order.as_bytes()).unwrap();
-        let mut output = String::new();
-        child.output.read_to_string(&mut output).unwrap();
+        let output = String::from_utf8(read_all(&child.output)).unwrap();
         (child.wait(PATIENCE).unwrap(), output)
     };
     let look = format!("look\n{}\n", file.display());
@@ -167,5 +250,34 @@ fn a_folder_can_be_opened_for_reading_only() {
     assert_ne!(ask(Kind::Ordinary, Some(&folder), leave("new.txt")).0, Some(0));
     assert_ne!(ask(Kind::Ordinary, Some(&folder), leave(r"inner\file.txt")).0, Some(0));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
+
+    // While another one is changing the rules of a folder, a start waits, and then gives up. The holder is a thread of
+    // its own, because the one that holds a mutex gets it again. It is in this test, as the only one that opens folders.
+    let (taken, when_taken) = mpsc::channel();
+    let (release, when_released) = mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let name: Vec<u16> = format!(r"Global\Fast.Sandbox.Folder.{}", user()).encode_utf16().chain([0]).collect();
+        // SAFETY: the name ends with a zero, and the new mutex belongs to this thread.
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        assert!(!mutex.is_null());
+        // SAFETY: just made for us.
+        let _mutex = unsafe { OwnedHandle::from_raw_handle(mutex) };
+        taken.send(()).unwrap();
+        _ = when_released.recv_timeout(PATIENCE);
+        // SAFETY: owned by this thread.
+        unsafe { ReleaseMutex(mutex) };
+    });
+    when_taken.recv_timeout(PATIENCE).unwrap();
+    let launch = Launch {
+        program: &program,
+        container: "Fast.Test.Folder",
+        kind: Kind::Strict,
+        memory: MEMORY,
+        folder: Some(&folder),
+    };
+    let failure = start(&launch).err().map(|e| (e.step, e.code));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(failure, Some((Step::Folder, 258))); // WAIT_TIMEOUT
     std::fs::remove_dir_all(&folder).unwrap();
 }

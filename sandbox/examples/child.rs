@@ -18,11 +18,11 @@ fn main() {
         "sleep" => loop {
             std::thread::park();
         },
+        // Takes as many MiB as the next line says.
         "memory" => {
-            let mut all: Vec<Vec<u8>> = Vec::new();
-            loop {
-                all.push(vec![1; 1 << 20]);
-            }
+            let count: usize = line(&mut input).parse().unwrap();
+            let all: Vec<Vec<u8>> = (0..count).map(|_| vec![1; 1 << 20]).collect();
+            print!("{}", std::hint::black_box(all).len());
         }
         "environment" => {
             for (name, value) in std::env::vars_os() {

@@ -7,19 +7,20 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_EXECUTE, GENERIC_READ,
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_EXECUTE,
+    GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
-    SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1,
-    SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+    NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetAce, GetTokenInformation, SecurityIdentification,
-    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, ACCESS_ALLOWED_ACE, ACL,
-    DACL_SECURITY_INFORMATION, GENERIC_MAPPING, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+    TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE,
+    ACL, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::JobObjects::{
@@ -29,9 +30,9 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 use windows_sys::Win32::System::Threading::{
-    GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
-    ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ProcessSystemCallDisablePolicy,
-    PROCESS_MITIGATION_POLICY,
+    CreateMutexW, GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy,
+    ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
+    ProcessSystemCallDisablePolicy, ReleaseMutex, WaitForSingleObject, PROCESS_MITIGATION_POLICY,
 };
 
 use crate::win::{last, ok, owned, raw, Code};
@@ -99,6 +100,7 @@ impl Container {
 
     /// Lets programs in this container read a folder and what is in it, unless they already may.
     pub fn may_read(&self, folder: &[u16], strict: bool) -> Result<(), Code> {
+        let _turn = Turn::take()?;
         let (mut descriptor, mut rules) = (null_mut(), null_mut());
         // SAFETY: the name ends with a zero, and Windows fills in the pointers.
         done(unsafe {
@@ -158,6 +160,57 @@ impl Drop for Container {
     }
 }
 
+/// The rules of a folder are read, widened and written back. Without taking turns, one of two programs that do this at
+/// the same time would undo what the other has added.
+struct Turn(OwnedHandle);
+
+impl Turn {
+    fn take() -> Result<Self, Code> {
+        const PATIENCE: u32 = 5000;
+        let name = global(&format!("Folder.{}", user()?));
+        // SAFETY: the name ends with a zero.
+        let mutex = unsafe { owned(CreateMutexW(null(), 0, name.as_ptr())) }?;
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(raw(&mutex), PATIENCE) } {
+            // Abandoned: its owner has ended, and the turn is ours. The rules are read only now.
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(mutex)),
+            WAIT_TIMEOUT => Err(WAIT_TIMEOUT),
+            _ => Err(last()),
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: taken by this thread in `take`.
+        unsafe { ReleaseMutex(raw(&self.0)) };
+    }
+}
+
+/// A name that holds for all sessions of the computer.
+fn global(rest: &str) -> Vec<u16> {
+    format!("Global\\Fast.Sandbox.{rest}").encode_utf16().chain([0]).collect()
+}
+
+/// The identity of the user as text. Container profiles belong to one user, so these names do as well: users do not
+/// keep each other out.
+fn user() -> Result<String, Code> {
+    let mut token = null_mut();
+    // SAFETY: the handle of this process needs no closing, and Windows fills in the pointer.
+    ok(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
+    // SAFETY: just opened for us.
+    let token = unsafe { owned(token) }?;
+    let user = answer(&token, TokenUser)?;
+    let mut text = null_mut();
+    // SAFETY: Windows answers with this structure; the identity it points to is in the same buffer.
+    ok(unsafe { ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) })?;
+    let _text = Local(text.cast());
+    // SAFETY: Windows ends the text with a zero.
+    let length = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    // SAFETY: that many units come before the zero.
+    String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).map_err(|_| ERROR_INVALID_DATA)
+}
+
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 /// The same as Windows writes it into rules that are only for what is inside.
 const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
@@ -214,12 +267,17 @@ fn done(result: u32) -> Result<(), Code> {
 }
 
 /// A job for one process that ends with the last handle to it. Its name keeps a container to one program at a time, also
-/// when several tools use the same one: whoever comes second is told that it is busy. It has no limits on the user interface: with those,
+/// when several tools or sessions of the user use the same one: whoever comes second is told that it is busy. The name is
+/// in lower case, as Windows takes container names without regard to case. It has no limits on the user interface: with those,
 /// Windows does not allow a job inside another job, and there would be no start where one already exists.
 pub fn job(container: &str, memory: usize) -> Result<OwnedHandle, Code> {
-    let name: Vec<u16> = format!("Local\\Fast.Sandbox.{container}").encode_utf16().chain([0]).collect();
+    let name = global(&format!("{}.{}", user()?, container.to_ascii_lowercase()));
     // SAFETY: the name ends with a zero.
-    let job = unsafe { owned(CreateJobObjectW(null(), name.as_ptr())) }?;
+    let job = match unsafe { owned(CreateJobObjectW(null(), name.as_ptr())) } {
+        // Made by a program of the user with more rights, or by somebody else who took the name first.
+        Err(ERROR_ACCESS_DENIED) => return Err(ERROR_BUSY),
+        job => job?,
+    };
     if last() == ERROR_ALREADY_EXISTS {
         return Err(ERROR_BUSY);
     }
