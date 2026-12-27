@@ -1,6 +1,7 @@
 """Writes the constants for Rust and C# from look.json. With --check it only says whether they are up to date."""
 import json
 import pathlib
+import re
 import sys
 
 HERE = pathlib.Path(__file__).parent
@@ -17,6 +18,15 @@ def contrast(a, b):
     """From 1 to 21, as WCAG 2 defines it."""
     low, high = sorted((luminance(a), luminance(b)))
     return (high + 0.05) / (low + 0.05)
+
+
+def malformed(look):
+    for name, (light, dark, _) in look["colors"].items():
+        if not all(re.fullmatch("[0-9A-F]{6}", color) for color in (light, dark)):
+            yield f"{name} is not two colors of six hex digits"
+    for name, (size, _) in look["sizes"].items():
+        if type(size) is not int:
+            yield f"{name} is not a whole number"
 
 
 def too_weak(look):
@@ -94,6 +104,10 @@ public static class Shared
 
 def main():
     look = json.loads((HERE / "look.json").read_text("utf-8"))
+    problems = list(malformed(look))
+    if problems:
+        print("\n".join(problems))
+        return 1
     problems = list(too_weak(look))
     for file, text in ((HERE / "rust/src/lib.rs", rust(look)), (HERE / "csharp/Look.cs", csharp(look))):
         if "--check" not in sys.argv:

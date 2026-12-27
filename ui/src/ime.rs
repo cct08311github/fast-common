@@ -248,9 +248,12 @@ impl Ime {
     }
 }
 
+/// The most bytes read of one composition. No one types that much before it is taken over.
+const MOST: usize = 64 * 1024;
+
 /// Asks for the length, then for the content, and keeps as much as came.
 fn read(get: &mut impl FnMut(u32, Option<&mut [u8]>) -> i32, what: u32) -> Vec<u8> {
-    let mut bytes = vec![0; get(what, None).max(0) as usize];
+    let mut bytes = vec![0; (get(what, None).max(0) as usize).min(MOST)];
     if !bytes.is_empty() {
         let got = get(what, Some(&mut bytes)).max(0) as usize;
         bytes.truncate(got);

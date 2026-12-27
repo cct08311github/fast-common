@@ -368,6 +368,15 @@ fn a_long_name_keeps_its_end() {
         assert!(s.contains('…') && m.iter().all(|m| s.get(m.clone()).is_some()), "{s}");
     }
     assert!(elide_middle(&"a".repeat(100_000), &[], 100.0, width).0.len() < 40);
+    // Marks stay with their letter, and an emoji of several stays one.
+    for one in ["e\u{301}", "👩\u{200D}💻", "葛\u{E0100}"] {
+        let name = one.repeat(60);
+        for w in 0..400 {
+            let short = elide_middle(&name, &[], w as f32, width).0;
+            assert!(short.split('\u{2026}').all(|part| part.replace(one, "").is_empty()), "{short} at {w}");
+        }
+    }
+    assert!(elide_middle(&"\u{301}".repeat(1000), &[], 100.0, width).0.len() < 40);
 }
 
 fn texts(l: &mut List, items: &dyn Items) -> Vec<(String, bool)> {

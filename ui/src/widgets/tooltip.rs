@@ -11,8 +11,15 @@ const WIDEST: f32 = 320.0;
 /// what time it is, and wakes when [`Tooltip::wake`] says.
 #[derive(Clone, Default)]
 pub struct Tooltip {
-    /// Anchor, words and when to show.
-    target: Option<(Rect, String, Instant)>,
+    target: Option<Target>,
+}
+
+#[derive(Clone)]
+struct Target {
+    anchor: Rect,
+    words: String,
+    /// When to show.
+    at: Instant,
     /// The words must not be remembered.
     secret: bool,
 }
@@ -28,22 +35,24 @@ impl Tooltip {
     /// Says what the pointer is over now, `None` for nothing that has a note. Moving
     /// within one target does not start the wait again.
     pub fn over(&mut self, target: Option<(Rect, &str)>, now: Instant) {
-        self.secret = false;
-        let same = match (&self.target, target) {
-            (Some((r, s, _)), Some((anchor, text))) => *r == anchor && s == text,
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            self.target = target.filter(|t| !t.1.is_empty()).map(|(r, s)| (r, s.into(), now + DELAY));
-        }
+        self.set(target, now, false);
     }
 
     /// The same for words that hold something secret, which the renderer then does not
     /// remember.
     pub fn over_sensitive(&mut self, target: Option<(Rect, &str)>, now: Instant) {
-        self.over(target, now);
-        self.secret = true;
+        self.set(target, now, true);
+    }
+
+    fn set(&mut self, target: Option<(Rect, &str)>, now: Instant, secret: bool) {
+        let target = target.filter(|t| !t.1.is_empty());
+        match (&mut self.target, target) {
+            // Words that were secret once stay so while they show.
+            (Some(t), Some((anchor, words))) if t.anchor == anchor && t.words == words => t.secret |= secret,
+            (old, new) => {
+                *old = new.map(|(anchor, words)| Target { anchor, words: words.into(), at: now + DELAY, secret });
+            }
+        }
     }
 
     /// Takes it away, as on a click or a key, and lets go of its words.
@@ -53,20 +62,21 @@ impl Tooltip {
 
     /// Whether it shows at this time.
     pub fn visible(&self, now: Instant) -> bool {
-        self.target.as_ref().is_some_and(|t| now >= t.2)
+        self.target.as_ref().is_some_and(|t| now >= t.at)
     }
 
     /// When to draw again for it to appear.
     pub fn wake(&self, now: Instant) -> Option<Instant> {
-        self.target.as_ref().map(|t| t.2).filter(|&at| at > now)
+        self.target.as_ref().map(|t| t.at).filter(|&at| at > now)
     }
 
     /// Draws it below the target, or above if there is no room, always inside `bounds`.
     pub fn paint(&self, p: &mut Painter, bounds: Rect, now: Instant) {
-        let Some((anchor, text, _)) = self.target.as_ref().filter(|_| self.visible(now)) else { return };
+        let Some(target) = self.target.as_ref().filter(|_| self.visible(now)) else { return };
+        let (anchor, text) = (target.anchor, target.words.as_str());
         let t = p.theme;
         let room = (bounds.w - 4.0 * GAP).clamp(1.0, WIDEST);
-        let (tw, th) = match self.secret {
+        let (tw, th) = match target.secret {
             true => p.measure_sensitive(text, Font::Small, Some(room)),
             false => p.measure(text, Font::Small, Some(room)),
         };
@@ -86,7 +96,7 @@ impl Tooltip {
         }
         let words = Rect::new(r.x + 2.0 * GAP, r.y + GAP, w - 4.0 * GAP, th.ceil());
         let shown = Text::wrapped(words, text, Font::Small, t.on_tip);
-        p.clip(r, |p| p.text(if self.secret { shown.sensitive() } else { shown }));
+        p.clip(r, |p| p.text(if target.secret { shown.sensitive() } else { shown }));
     }
 }
 
@@ -113,6 +123,18 @@ mod tests {
         assert!(!t.visible(at(5000)) && t.wake(at(0)).is_none());
         t.over(Some((a, "")), at(0));
         assert!(!t.visible(at(5000)));
+    }
+
+    #[test]
+    fn secret_words_stay_secret_while_they_show() {
+        let (a, now) = (Rect::new(0.0, 0.0, 28.0, 28.0), Instant::now());
+        let mut t = Tooltip::default();
+        t.over_sensitive(Some((a, "秘密")), now);
+        t.over(Some((a, "秘密")), now);
+        let mut p = Painter::new(LIGHT, 1.0, &Fake);
+        // The stand-in for the measurement panics if it may remember them.
+        t.paint(&mut p, Rect::new(0.0, 0.0, 200.0, 200.0), now + DELAY);
+        assert!(p.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.is_sensitive())));
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub enum CommandAction {
     Dismissed,
     /// The button in the input box was pressed.
     InputButton,
+    /// The input box was pressed outside its edit control: give that the focus.
+    InputFocus,
 }
 
 /// A [`List`] in a panel of its own, where choosing is one click or key. With an input
@@ -119,8 +121,10 @@ impl CommandList {
             return None;
         }
         if let Some(input) = &mut self.input {
-            if input.event(event) == Some(FieldAction::Button) {
-                return Some(CommandAction::InputButton);
+            match input.event(event) {
+                Some(FieldAction::Button) => return Some(CommandAction::InputButton),
+                Some(FieldAction::Focus) => return Some(CommandAction::InputFocus),
+                None => {}
             }
         }
         let action = match *event {
@@ -194,5 +198,7 @@ mod tests {
         assert!(edit.y >= 8.0 && edit.bottom() <= 36.0 && edit.w > 300.0);
         l.update(&ids(3));
         assert_eq!(l.selected(), Some(0));
+        // Beside the edit control, where the sign of the box is.
+        assert_eq!(l.event(&Event::Down(edit.x - 4.0, edit.y + 4.0), &ids(3)), Some(CommandAction::InputFocus));
     }
 }

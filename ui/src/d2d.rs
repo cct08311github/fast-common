@@ -1,4 +1,4 @@
-//! The only part that calls Windows: draws shapes on the caller's Direct2D target,
+//! Draws with Windows: shapes on the caller's Direct2D target,
 //! measures text, and helps with the colours of the system and of edit controls.
 //!
 //! Nothing held here belongs to a device, so losing one needs no care: brushes are

@@ -661,6 +661,18 @@ const TAIL: usize = 24;
 /// The most characters of the start that are tried; no row is wider.
 const HEAD: usize = 512;
 
+/// Whether cutting before `at` takes a character apart that is drawn as one: a letter and
+/// its marks, or an emoji of several.
+fn splits(text: &str, at: usize) -> bool {
+    let joined = text[..at].ends_with('\u{200D}');
+    joined
+        || at > 0
+            && text[at..].starts_with(|c| {
+                matches!(c, '\u{300}'..='\u{36F}' | '\u{200D}' | '\u{20D0}'..='\u{20FF}'
+        | '\u{3099}' | '\u{309A}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0100}'..='\u{E01EF}')
+            })
+}
+
 /// Shortens `text` in its middle to fit `width`, keeping its extension and a few
 /// characters before it, and moves the matched ranges along.
 fn elide_middle(
@@ -669,11 +681,13 @@ fn elide_middle(
     width: f32,
     measure: impl Fn(&str) -> f32,
 ) -> (String, Vec<Range<usize>>) {
-    let starts: Vec<usize> = text.char_indices().map(|c| c.0).take(HEAD).collect();
-    if starts.len() < HEAD && measure(text) <= width {
+    let short = text.chars().nth(HEAD).is_none();
+    if short && measure(text) <= width {
         return (text.to_string(), matched.to_vec());
     }
-    let back: Vec<usize> = text.char_indices().rev().map(|c| c.0).take(TAIL).collect();
+    let whole = |at: &usize| !splits(text, *at);
+    let starts: Vec<usize> = text.char_indices().map(|c| c.0).take(HEAD).filter(whole).collect();
+    let back: Vec<usize> = text.char_indices().rev().map(|c| c.0).take(TAIL).filter(whole).collect();
     let extension = back.iter().position(|&at| text[at..].starts_with('.')).map_or(0, |n| n + 1);
     let mut tail = (extension + 4).max(8).min(back.len());
     let join = |head: usize, tail: usize| {
@@ -685,7 +699,7 @@ fn elide_middle(
     while tail > 0 && measure(&join(0, tail).2) > width {
         tail -= 1;
     }
-    let (mut low, mut high) = (0, starts.len());
+    let (mut low, mut high) = (0, if short { starts.len() } else { starts.len() - 1 });
     while low < high {
         let mid = (low + high).div_ceil(2);
         if measure(&join(mid, tail).2) <= width {

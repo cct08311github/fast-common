@@ -63,6 +63,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 look/make.py --check
+      - run: python3 data/check.py
       - run: python3 public-check/test_check.py
       - run: cargo +stable install --locked cargo-deny@0.22.3
       - run: cargo deny --locked check
