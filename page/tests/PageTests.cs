@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using Fast.Sandbox;
 using Xunit;
@@ -17,7 +18,7 @@ public sealed class PageTests(ITestOutputHelper log)
         Document(extra, "1 0 0 rg 0 0 100 100 re f 0 g BT /F 40 Tf 20 140 Td (Hello) Tj ET", font);
 
     /// <param name="second">What a second page draws. It stands far from everything else, so that its data is read only for that page.</param>
-    private static byte[] Document(int extra, string content, string font, string? second = null)
+    private static byte[] Document(int extra, string content, string font, string? second = null, string? password = null)
     {
         var parts = new List<string>
         {
@@ -30,6 +31,8 @@ public sealed class PageTests(ITestOutputHelper log)
             parts.Add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 7 0 R >>");
             parts.Add($"<< /Length {second.Length} >>\nstream\n{second}\nendstream");
         }
+        var trailer = "";
+        if (password is not null) trailer = Protect(parts, password);
         var file = new StringBuilder("%PDF-1.7\n").Append('%').Append('x', extra).Append('\n');
         var places = new List<int>();
         var far = "%" + new string('x', 200_000) + "\n";
@@ -43,7 +46,46 @@ public sealed class PageTests(ITestOutputHelper log)
         var table = file.Length;
         file.Append($"xref\n0 {parts.Count + 1}\n0000000000 65535 f \n");
         foreach (var place in places) file.Append($"{place:D10} 00000 n \n");
-        return Encoding.ASCII.GetBytes(file.Append($"trailer << /Size {parts.Count + 1} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n").ToString());
+        return Encoding.Latin1.GetBytes(file.Append($"trailer << /Size {parts.Count + 1} /Root 1 0 R{trailer} >>\nstartxref\n{table}\n%%EOF\n").ToString());
+    }
+
+    /// <summary>
+    /// The oldest protection of PDF, on the first content, with the password to open the file. Returns what the trailer
+    /// needs for it. A character of a part stands for one byte.
+    /// </summary>
+    private static string Protect(List<string> parts, string password)
+    {
+        byte[] pad = Convert.FromHexString("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A");
+        byte[] id = new byte[16], allowed = [0xFC, 0xFF, 0xFF, 0xFF];
+        byte[] padded = [.. Encoding.ASCII.GetBytes(password), .. pad];
+        padded = padded[..32];
+        var owner = Rc4(MD5.HashData(padded)[..5], padded);
+        var key = MD5.HashData([.. padded, .. owner, .. allowed, .. id])[..5];
+        var content = parts[3];
+        var (from, to) = (content.IndexOf("stream\n", StringComparison.Ordinal) + 7, content.LastIndexOf("\nendstream", StringComparison.Ordinal));
+        var secret = Rc4(MD5.HashData([.. key, 4, 0, 0, 0, 0])[..10], Encoding.Latin1.GetBytes(content[from..to]));
+        parts[3] = content[..from] + Encoding.Latin1.GetString(secret) + content[to..];
+        parts.Add($"<< /Filter /Standard /V 1 /R 2 /P -4 /O <{Convert.ToHexString(owner)}> /U <{Convert.ToHexString(Rc4(key, pad))}> >>");
+        return $" /Encrypt {parts.Count} 0 R /ID [<{Convert.ToHexString(id)}> <{Convert.ToHexString(id)}>]";
+
+        static byte[] Rc4(byte[] key, byte[] data)
+        {
+            var state = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+            for (int i = 0, j = 0; i < 256; i++)
+            {
+                j = (j + state[i] + key[i % key.Length]) & 255;
+                (state[i], state[j]) = (state[j], state[i]);
+            }
+            var result = data.ToArray();
+            for (int n = 0, i = 0, j = 0; n < result.Length; n++)
+            {
+                i = (i + 1) & 255;
+                j = (j + state[i]) & 255;
+                (state[i], state[j]) = (state[j], state[i]);
+                result[n] ^= state[(state[i] + state[j]) & 255];
+            }
+            return result;
+        }
     }
 
     private static string Reader()
@@ -55,10 +97,12 @@ public sealed class PageTests(ITestOutputHelper log)
 
     private sealed record Done;
 
-    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk, IPageFonts? fonts = null)
+    /// <param name="refuse">Whether the program cannot give these bytes.</param>
+    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk, IPageFonts? fonts = null, Func<long, int, bool>? refuse = null)
     {
         bool Read(long at, Span<byte> target)
         {
+            if (refuse?.Invoke(at, target.Length) == true) return false;
             document.AsSpan((int)at, target.Length).CopyTo(target);
             return true;
         }
@@ -73,7 +117,16 @@ public sealed class PageTests(ITestOutputHelper log)
             }, Patience) is not null;
         }
         using var ordinary = Process.Start(new ProcessStartInfo(reader) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
-        talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, document.Length, Read, fonts));
+        // There is no container here to end a reader that does not answer.
+        try
+        {
+            await Task.Run(() => talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, document.Length, Read, fonts))).WaitAsync(Patience);
+        }
+        catch (TimeoutException)
+        {
+            ordinary.Kill();
+            throw;
+        }
         ordinary.StandardInput.Close();
         Assert.True(ordinary.WaitForExit(Patience));
         return ordinary.ExitCode == 0;
@@ -91,9 +144,12 @@ public sealed class PageTests(ITestOutputHelper log)
         {
             Assert.Equal((new(1, 200, 200), default), talk.Open(null));
             log.WriteLine($"{kind}: open after {clock.Elapsed.TotalMilliseconds:0.0} ms");
+            var first = new byte[pixels.Length];
             for (var i = 0; i < 3; i++)
             {
                 Assert.Null(talk.Draw(new(0, 0, 0, Side, Side, Side, Side, 0), pixels));
+                if (i == 0) pixels.CopyTo(first, 0);
+                else Assert.True(first.AsSpan().SequenceEqual(pixels), "The same page looks different.");
                 log.WriteLine($"{kind}: page after {clock.Elapsed.TotalMilliseconds:0.0} ms");
             }
             Assert.Equal(PageFailure.Page, talk.Draw(new(1, 0, 0, 1, 1, 1, 1, 0), new byte[4]));
@@ -101,12 +157,135 @@ public sealed class PageTests(ITestOutputHelper log)
             clock.Restart();
             Assert.Null(talk.Draw(new(0, 0, 0, 3840, 2160, 3840, 3840, 0), large));
             log.WriteLine($"{kind}: 3840 × 2160 in {clock.Elapsed.TotalMilliseconds:0.0} ms");
+            // The upper part of a page of 3840 × 3840: the square begins at 1920 and fills the left half below it.
+            Assert.Equal((0, 0, 255), Color(large, 3840, 100, 2100));
+            Assert.Equal((255, 255, 255), Color(large, 3840, 3000, 2100));
+            Assert.Equal((255, 255, 255), Color(large, 3840, 100, 1800));
         }, fonts));
         Assert.Equal((0, 0, 255), At(100, 900));
         Assert.Equal((255, 255, 255), At(900, 900));
         Assert.InRange(Dark(pixels), 2000, 40_000);
 
-        (int Blue, int Green, int Red) At(int x, int y) => (pixels[(y * Side + x) * 4], pixels[(y * Side + x) * 4 + 1], pixels[(y * Side + x) * 4 + 2]);
+        (int Blue, int Green, int Red) At(int x, int y) => Color(pixels, Side, x, y);
+    }
+
+    private static (int Blue, int Green, int Red) Color(byte[] pixels, int width, int x, int y) =>
+        (pixels[(y * width + x) * 4], pixels[(y * width + x) * 4 + 1], pixels[(y * width + x) * 4 + 2]);
+
+    private static readonly PagePart Whole = new(0, 0, 0, Side, Side, Side, Side, 0);
+
+    [Fact]
+    public async Task A_protected_document_needs_its_password()
+    {
+        var pixels = new byte[Side * Side * 4];
+        var document = Document(0, "1 0 0 rg 0 0 100 100 re f", "/Type1 /BaseFont /Helvetica", password: "open sesame");
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Password, talk.Open(null).Failure);
+            Assert.Equal(PageFailure.Password, talk.Open("open barley").Failure);
+            Assert.NotNull(talk.Open("open sesame").Pages);
+            Assert.Null(talk.Draw(Whole, pixels));
+        }));
+        Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
+        Assert.Equal((255, 255, 255), Color(pixels, Side, 900, 100));
+    }
+
+    /// <summary>The square is in the lower left quarter of the page as it is.</summary>
+    [Theory]
+    [InlineData(0, 250, 750)]
+    [InlineData(1, 250, 250)]
+    [InlineData(2, 750, 250)]
+    [InlineData(3, 750, 750)]
+    public async Task Turns_a_page(byte turns, int x, int y)
+    {
+        var pixels = new byte[Side * Side * 4];
+        Assert.True(await Talk(ContainerKind.Strict, Document(0, "1 0 0 rg 0 0 100 100 re f", "/Type1 /BaseFont /Helvetica"), talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Null(talk.Draw(Whole with { Turns = turns }, pixels));
+        }));
+        foreach (var (atX, atY) in ((int, int)[])[(250, 250), (750, 250), (250, 750), (750, 750)])
+            Assert.Equal(atX == x && atY == y ? (0, 0, 255) : (255, 255, 255), Color(pixels, Side, atX, atY));
+    }
+
+    [Fact]
+    public async Task Draws_a_part_from_its_corner()
+    {
+        const int half = Side / 2;
+        var (left, right) = (new byte[half * half * 4], new byte[half * half * 4]);
+        Assert.True(await Talk(ContainerKind.Strict, Document(0, "1 0 0 rg 0 0 100 100 re f", "/Type1 /BaseFont /Helvetica"), talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Null(talk.Draw(new(0, 0, half, half, half, Side, Side, 0), left));
+            Assert.Null(talk.Draw(new(0, half, half, half, half, Side, Side, 0), right));
+        }));
+        foreach (var (x, y) in ((int, int)[])[(5, 5), (half - 5, half - 5)])
+        {
+            Assert.Equal((0, 0, 255), Color(left, half, x, y));
+            Assert.Equal((255, 255, 255), Color(right, half, x, y));
+        }
+    }
+
+    /// <summary>A second page whose content ends far behind its start, so that a part of it can be refused alone.</summary>
+    [Fact]
+    public async Task A_page_with_bytes_that_cannot_be_read_is_not_drawn()
+    {
+        const int block = 64 * 1024;
+        var second = "%" + new string('x', 100_000) + "\n1 0 0 rg 0 0 100 100 re f";
+        var document = Document(0, "0 g", "/Type1 /BaseFont /Helvetica", second);
+        var text = Encoding.Latin1.GetString(document);
+        var gone = text.IndexOf("1 0 0 rg", StringComparison.Ordinal) / block;
+        Assert.NotEqual(gone, text.IndexOf("6 0 obj", StringComparison.Ordinal) / block);
+        var there = false;
+        var pixels = new byte[Side * Side * 4];
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Equal(PageFailure.Page, talk.Draw(Whole with { Page = 1 }, pixels));
+            there = true;
+            // Nothing is kept of the failed attempt.
+            Assert.Null(talk.Draw(Whole with { Page = 1 }, pixels));
+        }, refuse: (at, _) => !there && at == gone * (long)block));
+        Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
+    }
+
+    /// <summary>PDFium repairs a file whose table it cannot read, which would hide that something is missing.</summary>
+    [Fact]
+    public async Task A_document_with_bytes_that_cannot_be_read_does_not_open()
+    {
+        const int block = 64 * 1024;
+        var document = Document(300_000);
+        var refused = false;
+        var pixels = new byte[Side * Side * 4];
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Damaged, talk.Open(null).Failure);
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Null(talk.Draw(Whole, pixels));
+        }, refuse: (at, _) =>
+        {
+            if (refused || at != (document.Length - 1) / block * block) return false;
+            return refused = true;
+        }));
+        Assert.True(refused);
+        Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
+    }
+
+    [Fact]
+    public async Task A_page_with_a_font_that_cannot_be_read_is_not_drawn()
+    {
+        var file = (OperatingSystem.IsWindows() ? @"C:\Windows\Fonts\verdana.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        Assert.SkipUnless(File.Exists(file), "There is no font to try it with.");
+        var fonts = new OneFont(File.ReadAllBytes(file), 0) { Gone = true };
+        var pixels = new byte[Side * Side * 4];
+        Assert.True(await Talk(ContainerKind.Strict, Document(0, "/TrueType /BaseFont /Unheard,Bold"), talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Equal(PageFailure.Page, talk.Draw(Whole, pixels));
+            fonts.Gone = false;
+            Assert.Null(talk.Draw(Whole, pixels));
+        }, fonts));
+        Assert.InRange(Dark(pixels), 2000, 40_000);
     }
 
     /// <summary>How many points are dark where the word is.</summary>
@@ -124,6 +303,7 @@ public sealed class PageTests(ITestOutputHelper log)
     {
         public readonly List<string> Asked = [];
         public int Taken;
+        public bool Gone;
 
         public (int Length, int Start)? Find(WantedFont wanted)
         {
@@ -133,6 +313,7 @@ public sealed class PageTests(ITestOutputHelper log)
 
         public bool Read(int at, Span<byte> target)
         {
+            if (Gone) return false;
             file.AsSpan(at, target.Length).CopyTo(target);
             Taken += target.Length;
             return true;
@@ -245,7 +426,6 @@ public sealed class PageTests(ITestOutputHelper log)
     [InlineData("03 90010000 00 00000000 00000000 01 41 04 FFFFFFFF 01000000")]
     [InlineData("03 90010000 00 00000000 00000000 01 41 04 00000000 FFFFFFFF")]
     [InlineData("06")]
-    [InlineData("02 0000000000000000 01001000")]
     [InlineData("01 04")]
     [InlineData("01 05")]
     [InlineData("00 00000000 00004842 00004842")]
@@ -253,12 +433,48 @@ public sealed class PageTests(ITestOutputHelper log)
     [InlineData("00 01000000 0000C07F 00004842")]
     [InlineData("00 01000000 000048C2 00004842")]
     [InlineData("00 01000000 00004842 0000807F")]
+    // One more than the most points of a side.
+    [InlineData("00 01000000 8196184B 00004842")]
+    [InlineData("00 01000000 00004842 8196184B")]
     [InlineData("01 00")]
     public void What_does_not_follow_the_format_ends_the_talk(string answer)
     {
         using var output = new MemoryStream(Convert.FromHexString(answer.Replace(" ", "")));
         var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true, new OneFont(new byte[8], 0));
         Assert.Throws<WrongPageAnswerException>(() => talk.Open(null));
+    }
+
+    // A document and a font that are larger than what one request may ask for.
+    [Theory]
+    [InlineData("02 0000000000000000 00001000", true)]
+    [InlineData("02 0000000000000000 01001000", false)]
+    [InlineData("03 90010000 00 00000000 00000000 01 41 04 00000000 00001000", true)]
+    [InlineData("03 90010000 00 00000000 00000000 01 41 04 00000000 01001000", false)]
+    public void One_request_asks_for_at_most_so_many_bytes(string request, bool allowed)
+    {
+        // A page of the most points of a side follows.
+        using var output = new MemoryStream(Convert.FromHexString((request + "00 40420F00 8096184B 8096184B").Replace(" ", "")));
+        var talk = new PageTalk(new MemoryStream(), output, 2 * PageTalk.MostBytes, (_, _) => true, new OneFont(new byte[2 * PageTalk.MostBytes], 0));
+        if (allowed) Assert.Equal((new(PageTalk.MostPages, PageTalk.MostPoints, PageTalk.MostPoints), default), talk.Open(null));
+        else Assert.Throws<WrongPageAnswerException>(() => talk.Open(null));
+    }
+
+    [Theory]
+    [InlineData("01 05")]
+    [InlineData("05 01 05")]
+    public void A_reader_that_stops_unasked_ends_the_talk(string answer)
+    {
+        using var output = new MemoryStream(Convert.FromHexString(answer.Replace(" ", "")));
+        var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true);
+        Assert.Throws<WrongPageAnswerException>(() => talk.Draw(new(0, 0, 0, 1, 1, 1, 1, 0), new byte[4]));
+    }
+
+    [Fact]
+    public void A_reader_may_stop_when_it_is_asked_to()
+    {
+        using var output = new MemoryStream([5, 1, 5]);
+        var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true);
+        Assert.Equal(PageFailure.Stopped, talk.Draw(new(0, 0, 0, 1, 1, 1, 1, 0), new byte[4], new CancellationToken(true)));
     }
 
     [Theory]
@@ -281,7 +497,7 @@ public sealed class PageTests(ITestOutputHelper log)
         for (var i = 0; i < 300_000; i++) content.Append($"{i % 200} {i / 200 % 200} 30 30 re f\n");
         var pixels = new byte[Side * Side * 4];
         var part = new PagePart(0, 0, 0, Side, Side, Side, Side, 0);
-        var next = new byte[Side * Side * 4];
+        var (next, again) = (new byte[Side * Side * 4], new byte[Side * Side * 4]);
         Assert.True(await Talk(kind, Document(0, content.ToString(), "/Type1 /BaseFont /Helvetica", "1 0 0 rg 0 0 100 100 re f"), talk =>
         {
             Assert.NotNull(talk.Open(null).Pages);
@@ -294,6 +510,9 @@ public sealed class PageTests(ITestOutputHelper log)
             clock.Restart();
             Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, stop.Token));
             log.WriteLine($"{kind}: whole {whole.TotalMilliseconds:0.0} ms, stopped after {clock.Elapsed.TotalMilliseconds:0.0} ms");
+            // The page that was stopped is drawn again, all of it.
+            Assert.Null(talk.Draw(part, again));
+            Assert.True(pixels.AsSpan().SequenceEqual(again), "The page looks different after it was stopped.");
             // Another page, whose data has not been read yet: the reader must ask for it again.
             Assert.Null(talk.Draw(part with { Page = 1 }, next));
         }));
@@ -314,6 +533,6 @@ public sealed class PageTests(ITestOutputHelper log)
     [Fact]
     public async Task Refuses_what_is_no_document()
     {
-        await Talk(ContainerKind.Strict, Encoding.ASCII.GetBytes("nothing"), talk => Assert.Equal(PageFailure.Damaged, talk.Open(null).Failure));
+        Assert.True(await Talk(ContainerKind.Strict, Encoding.ASCII.GetBytes("nothing"), talk => Assert.Equal(PageFailure.Damaged, talk.Open(null).Failure)));
     }
 }

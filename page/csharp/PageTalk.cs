@@ -109,7 +109,9 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
                 case Say.Answer:
                     return null;
                 case Say.Failure:
-                    return (PageFailure)Take(1)[0] is var failure && Enum.IsDefined(failure) ? failure : throw new WrongPageAnswerException();
+                    var failure = (PageFailure)Take(1)[0];
+                    // A reader stops only when it was told to.
+                    return Enum.IsDefined(failure) && (failure != PageFailure.Stopped || stopped) ? failure : throw new WrongPageAnswerException();
                 case Say.BytesPlease:
                     var place = Take(12);
                     Give(BinaryPrimitives.ReadInt64LittleEndian(place), BinaryPrimitives.ReadInt32LittleEndian(place[8..]));

@@ -9,6 +9,12 @@ internal sealed class PageReader : IDisposable
     private const double SureEnough = 0.5, SureOfDirection = 0.8;
     private const int LinesToTry = 6;
 
+    /// <summary>One processor stays free, so that the window of the caller keeps moving.</summary>
+    private static readonly int Threads = Math.Clamp(Environment.ProcessorCount - 1, 1, 8);
+
+    /// <summary>For our own loops over pixels, which keep to the same number as the networks.</summary>
+    internal static readonly ParallelOptions Parallelism = new() { MaxDegreeOfParallelism = Threads };
+
     private readonly InferenceSession _finding, _reading;
     private readonly LineFinder _finder;
     private readonly LineReader _reader;
@@ -22,8 +28,7 @@ internal sealed class PageReader : IDisposable
         OrtEnv.Instance().DisableTelemetryEvents();
         using var options = new SessionOptions
         {
-            // One processor stays free, so that the window of the caller keeps moving.
-            IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount - 1, 1, 8),
+            IntraOpNumThreads = Threads,
             EnableCpuMemArena = false,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
         };

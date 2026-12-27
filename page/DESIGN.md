@@ -11,7 +11,8 @@ PDFium reads every PDF inside the program that shows it, with all rights of the 
 - **One reader for each document**, so that documents cannot reach each other. The program starts one when it starts itself, and keeps one spare.
 - **Fonts that are not in the file** are asked for over the same pipe. `WindowsFonts` finds them as Windows does and sends only what PDFium takes of them. PDFium must not look for them itself: in the strict container that took more than a second.
 - `without-windows` stands in for gdi32 and user32, which PDFium asks for when it is loaded and which do not load in the container.
-- **Drawing stops when the page is no longer wanted.** Every 10 ms the reader asks whether to go on, so nothing is ever sent to it without a question. Reading a page before it is drawn does not stop.
+- **Drawing stops when the page is no longer wanted.** Every 10 ms the reader asks whether to go on, so nothing is ever sent to it without a question. Reading a page before it is drawn does not stop. A reader that stops without having been told to does not follow the format.
+- **Nothing that lacks something is shown.** PDFium goes on when bytes of the document or of a font do not come. The reader then answers 1 damaged for open and 4 for draw, and closes what it had opened or loaded. After such a failure, or after a stop that left something unread, it loads the document anew before the next page, because PDFium keeps in the document what it made without it.
 
 ## The talk so far
 
