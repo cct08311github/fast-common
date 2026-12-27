@@ -145,6 +145,13 @@ pub struct List {
     selected: Option<(usize, u64)>,
     /// By id.
     press: Press<u64>,
+    /// The item the button last went down on.
+    pressed: Option<u64>,
+    /// Changed data put another item under the selection, and it has been neither
+    /// drawn nor chosen since.
+    unseen: bool,
+    /// Whether it has been painted, so that there is a picture to be behind.
+    painted: bool,
     /// Where the mouse was last seen over the window.
     pointer: Option<(f32, f32)>,
     bar: Scrollbar,
@@ -171,6 +178,9 @@ impl List {
             count: 0,
             selected: None,
             press: Press::default(),
+            pressed: None,
+            unseen: false,
+            painted: false,
             pointer: None,
             bar: Scrollbar::default(),
         }
@@ -245,8 +255,26 @@ impl List {
         self.bar.view() <= 0.0 || self.revealing(index) == self.bar.offset()
     }
 
+    /// Scrolls a row into sight. Before the list has a size, there is nowhere to.
     fn reveal(&mut self, index: usize) {
-        self.bar.scroll_to(self.revealing(index));
+        if self.bar.view() > 0.0 {
+            self.bar.scroll_to(self.revealing(index));
+        }
+    }
+
+    /// The same, and with the first item of a section its title, as far as both fit.
+    /// Not for the mouse: a row must not move from under it.
+    fn reveal_titled(&mut self, index: usize, items: &dyn Items) {
+        let mut from = index;
+        while from > 0 && !items.enabled(from - 1) && items.row(from - 1).heading {
+            from -= 1;
+        }
+        // What is above the first item of all can be reached in no other way.
+        if index > 0 && index < self.page() && self.scan(items, index - 1, true).is_none() {
+            from = 0;
+        }
+        self.reveal(from);
+        self.reveal(index);
     }
 
     /// The scroll position, in DIPs from the top of the first row.
@@ -287,6 +315,9 @@ impl List {
         let kept = was.and_then(|(_, id)| items.position(id)).filter(|&i| i < self.count && items.enabled(i));
         let found = kept.or_else(|| self.nearest(items, was.map_or(top, |s| s.0)));
         self.selected = found.map(|i| (i, items.id(i)));
+        let changed = self.selected_id() != was.map(|s| s.1);
+        // Without a painting yet, a first selection replaces nothing anyone saw.
+        self.unseen |= changed && (was.is_some() || self.painted);
         if let Some(i) = found.filter(|_| shown) {
             self.reveal(i);
         }
@@ -295,22 +326,21 @@ impl List {
 
     fn release(&mut self) {
         self.press = Press::default();
+        self.pressed = None;
+        self.bar.event(&Event::CaptureLost);
         if let Some(b) = &mut self.action {
             b.release();
         }
     }
 
-    /// Updates if the data no longer match what is held. True if that left another item
-    /// selected than before.
-    fn follow(&mut self, items: &dyn Items) -> bool {
+    /// Updates if the data no longer match what is held.
+    fn follow(&mut self, items: &dyn Items) {
         let count = items.count();
         let gone = |(i, id): (usize, u64)| i >= count || items.id(i) != id || !items.enabled(i);
         if count == self.count && !self.selected.is_some_and(gone) {
-            return false;
+            return;
         }
-        let was = self.selected.map(|s| s.1);
         self.update(items);
-        was != self.selected.map(|s| s.1)
     }
 
     /// The index of the selected item, as of the last update, event or painting.
@@ -326,12 +356,24 @@ impl List {
     /// Selects an item and scrolls it into sight; one that is not there is ignored.
     pub fn select(&mut self, index: usize, items: &dyn Items) {
         self.follow(items);
-        if index < self.count && items.enabled(index) {
+        if self.choose(index, items) {
+            self.reveal_titled(index, items);
+        }
+    }
+
+    /// Selects without scrolling; false for one that is not there.
+    fn choose(&mut self, index: usize, items: &dyn Items) -> bool {
+        let there = index < self.count && items.enabled(index);
+        if there {
             self.selected = Some((index, items.id(index)));
-            // The title above the first one can be reached in no other way.
-            if index > 0 && index < self.page() && self.scan(items, index - 1, true).is_none() {
-                self.reveal(0);
-            }
+        }
+        there
+    }
+
+    /// Selects what the mouse is on.
+    fn pick(&mut self, index: usize, items: &dyn Items) {
+        if self.choose(index, items) {
+            self.unseen = false;
             self.reveal(index);
         }
     }
@@ -452,10 +494,11 @@ impl List {
         };
         // At an end, stay, but bring the selection back into sight.
         let Some(to) = to.filter(|&to| to != at) else {
-            self.reveal(at);
+            self.reveal_titled(at, items);
             return None;
         };
         self.select(to, items);
+        self.unseen = false;
         Some(ListAction::Selected(to, self.selected?.1))
     }
 
@@ -464,9 +507,7 @@ impl List {
         if !event.is_finite() {
             return None;
         }
-        // What was selected when the person last saw the list.
-        let before = self.selected_id();
-        let replaced = self.follow(items);
+        self.follow(items);
         match *event {
             Event::Move(x, y) | Event::Down(x, y) | Event::DoubleClick(x, y) | Event::Up(x, y) => {
                 self.pointer = Some((x, y));
@@ -487,7 +528,7 @@ impl List {
                     self.focus = Focus::Keyboard;
                 }
                 // Never open an item that has not been shown as the selected one.
-                if replaced && key == Key::Enter {
+                if self.unseen && key == Key::Enter {
                     return None;
                 }
                 let action = self.key(key, items);
@@ -511,18 +552,22 @@ impl List {
             }
             _ => {}
         }
+        // A double click opens only what the press before it was on; where another item
+        // has taken that place in between, this is one more press.
+        let first = self.pressed;
+        if let Event::Down(x, y) | Event::DoubleClick(x, y) = *event {
+            self.pressed = self.item_at(x, y, items).map(|i| items.id(i));
+        }
         let was_dragging = self.bar.dragging();
         self.bar.event(event);
         if was_dragging || self.bar.dragging() {
             self.press = Press::default();
             return None;
         }
-        // Only the item the first click selected is opened; where another has taken its
-        // place in between, this is one more press.
         if let Event::DoubleClick(x, y) = *event {
             let hit = self.item_at(x, y, items).map(|i| (i, items.id(i)));
-            if let Some((index, id)) = hit.filter(|h| Some(h.1) == before) {
-                self.select(index, items);
+            if let Some((index, id)) = hit.filter(|h| Some(h.1) == first) {
+                self.pick(index, items);
                 return Some(ListAction::Activated(index, id));
             }
         }
@@ -531,13 +576,14 @@ impl List {
         self.press = press;
         let id = clicked?;
         let index = items.position(id).filter(|&i| i < self.count && items.enabled(i))?;
-        self.select(index, items);
+        self.pick(index, items);
         Some(ListAction::Selected(index, id))
     }
 
     /// Draws the rows on screen, or the guidance of an empty list.
     pub fn paint(&mut self, p: &mut Painter, items: &dyn Items) {
         self.follow(items);
+        (self.unseen, self.painted) = (false, true);
         let t = p.theme;
         p.fill(self.rect, 0.0, t.surface);
         p.clip(self.rect, |p| {

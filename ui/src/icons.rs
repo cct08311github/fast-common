@@ -166,7 +166,10 @@ mod tests {
                 assert!(stroke.len() >= 2, "{icon:?}");
                 assert!(stroke.iter().all(|p| (0.0..=SIZE).contains(&p.0) && (0.0..=SIZE).contains(&p.1)), "{icon:?}");
             }
-            assert!(icon.circles().iter().all(|c| c.0 - c.2 >= 0.0 && c.0 + c.2 <= SIZE && c.1 - c.2 >= 0.0));
+            assert!(icon
+                .circles()
+                .iter()
+                .all(|c| c.0 - c.2 >= 0.0 && c.0 + c.2 <= SIZE && c.1 - c.2 >= 0.0 && c.1 + c.2 <= SIZE));
         }
     }
 
