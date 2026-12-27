@@ -1,6 +1,3 @@
-using System.Buffers.Binary;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Xml;
 
 namespace Fast.Read;
@@ -53,25 +50,31 @@ internal static class Xml
 
 /// <summary>
 /// Which parts of an <c>mc:AlternateContent</c> are read: the first choice whose namespaces are known, otherwise the
-/// fallback. Asked for every element before anything else looks at it.
+/// fallback. Asked for every element before anything else looks at it. One instance for each part.
 /// </summary>
 /// <param name="unread">
-/// Told, at the end of an AlternateContent with a choice that was passed over because it is not known, what such choices
-/// required and the sum of what they held, so that a difference in them is not lost.
+/// Told, at the end of an AlternateContent, each namespace not known here that a passed over choice required and that
+/// was not told before; empty for a choice that names none.
 /// </param>
 internal sealed class Alternatives(Action<string> unread, params string[] known)
 {
     private const string Space = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    private const string Folder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
 
     private sealed class Content
     {
         public required int Depth;
         public bool Taken, Fallback;
-        public PassedOver? Unknown;
+        /// <summary>What to tell of, in the order it came.</summary>
+        public OrderedDictionary<string, bool>? Unknown;
+        /// <summary>What the passed over choices hold: the folder of the file, and anything else.</summary>
+        public bool Folder, More;
     }
 
     private readonly Stack<Content> _open = new();
-    private PassedOver? _summed;
+    // The strings come from the name table of the reader, so the reference is enough and a long one is not hashed again.
+    private readonly HashSet<string> _told = new(ReferenceEqualityComparer.Instance);
+    private Content? _passing;
     private int _skipBelow = -1;
 
     /// <summary>For the main part of a workbook, where the folder of the file alone is nothing to tell of.</summary>
@@ -84,7 +87,7 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
         {
             if (reader.Depth > _skipBelow)
             {
-                _summed?.Node(reader);
+                if (IgnoresFolder && _passing is not null) Look(reader, _passing);
                 return true;
             }
             // The end of the element that was left out.
@@ -102,9 +105,11 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
         {
             case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(new() { Depth = reader.Depth }); break;
             case "AlternateContent" when !start:
-                if (!_open.TryPop(out var done) || done.Unknown is not { } passed) break;
-                using (passed)
-                    if (!IgnoresFolder || done.Taken || !passed.OnlyFolder) unread(passed.Note());
+                if (!_open.TryPop(out var done) || done.Unknown is null) break;
+                // Left out, it does not count as told: the same namespace elsewhere is told of.
+                if (IgnoresFolder && !done.Taken && done.Folder && !done.More) break;
+                foreach (var space in done.Unknown.Keys)
+                    if (_told.Add(space)) unread(space);
                 break;
             case "Choice" or "Fallback" when start:
                 var content = _open.Peek();
@@ -113,10 +118,10 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
                 if (content.Fallback) throw RefusedException.Damaged;
                 content.Fallback |= fallback;
                 var read = !content.Taken && (fallback || Known(reader));
-                PassedOver? unknown = null;
-                if (!read && !content.Taken && !fallback) (unknown = content.Unknown ??= new()).Choice(reader);
+                var unknown = !read && !content.Taken && !fallback;
+                if (unknown) Note(reader, content.Unknown ??= new(ReferenceEqualityComparer.Instance));
                 content.Taken |= read;
-                if (!read && !reader.IsEmptyElement) (_skipBelow, _summed) = (reader.Depth, unknown);
+                if (!read && !reader.IsEmptyElement) (_skipBelow, _passing) = (reader.Depth, unknown ? content : null);
                 break;
         }
         return true;
@@ -124,88 +129,37 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
 
     private static string[] Required(XmlReader reader) => (reader.GetAttribute("Requires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
-    /// <summary>The namespaces a choice requires; a prefix that is not declared stands for itself.</summary>
-    private static string[] Spaces(XmlReader reader) => [.. Required(reader).Select(n => reader.LookupNamespace(n) ?? n)];
-
     private bool Known(XmlReader reader) =>
         Required(reader) is { Length: > 0 } names && names.All(n => reader.LookupNamespace(n) is { } space && known.Contains(space));
 
-    /// <summary>The choices of one AlternateContent that are passed over because they are not known.</summary>
-    private sealed class PassedOver : IDisposable
+    /// <summary>The namespaces of a choice that are not known; a prefix that is not declared stands for itself.</summary>
+    private void Note(XmlReader reader, OrderedDictionary<string, bool> unknown)
     {
-        private const string Folder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
-
-        // Fed node by node: what is passed over can be as large as a part.
-        private readonly IncrementalHash _sum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        private readonly OrderedDictionary<string, bool> _required = [];
-        private bool _folder, _more;
-
-        public bool OnlyFolder => _folder && !_more;
-
-        // Every record starts with its kind, and every text and list with its length, so that no two contents give the same bytes.
-        public void Choice(XmlReader reader)
+        var names = Required(reader);
+        if (names.Length == 0) unknown.TryAdd(string.Empty, true);
+        foreach (var name in names)
         {
-            var spaces = Spaces(reader);
-            foreach (var space in spaces) _required.TryAdd(space, true);
-            Number(1);
-            List(spaces);
+            var space = reader.LookupNamespace(name);
+            if (space is null) unknown.TryAdd(reader.NameTable.Add(name), true);
+            else if (!known.Contains(space)) unknown.TryAdd(space, true);
         }
+    }
 
-        public void Node(XmlReader reader)
-        {
-            var element = reader.NodeType == XmlNodeType.Element;
-            if (element && reader.IsEmptyElement && reader.Is("absPath", Folder)) _folder = true;
-            else if (reader.NodeType is not (XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace)) _more = true;
-            Number(2);
-            Number((int)reader.NodeType);
-            Name(reader);
-            if (!element) return;
-            Number(reader.IsEmptyElement ? 1 : 0);
-            Number(reader.AttributeCount);
-            for (var i = 0; i < reader.AttributeCount; i++)
-            {
-                reader.MoveToAttribute(i);
-                Name(reader);
-            }
-            reader.MoveToElement();
-            // Its prefixes may be declared outside of what is summed here.
-            if (reader.Is("Choice", Space)) List(Spaces(reader));
-        }
+    private static void Look(XmlReader reader, Content content)
+    {
+        if (reader.NodeType is XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace) return;
+        if (reader.NodeType == XmlNodeType.Element && reader.IsEmptyElement && reader.Is("absPath", Folder) && OnlyUrl(reader)) content.Folder = true;
+        else content.More = true;
+    }
 
-        public string Note()
-        {
-            var sum = Convert.ToHexStringLower(_sum.GetHashAndReset());
-            return _required.Count > 0 ? $"{string.Join(' ', _required.Keys)} {sum}" : sum;
-        }
-
-        public void Dispose() => _sum.Dispose();
-
-        private void Name(XmlReader reader)
-        {
-            Text(reader.Name);
-            Text(reader.NamespaceURI);
-            Text(reader.Value);
-        }
-
-        private void List(string[] texts)
-        {
-            Number(texts.Length);
-            foreach (var text in texts) Text(text);
-        }
-
-        private void Number(int value)
-        {
-            Span<byte> bytes = stackalloc byte[4];
-            BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
-            _sum.AppendData(bytes);
-        }
-
-        /// <summary>As it is in memory, so that no copy of a long text is made.</summary>
-        private void Text(string text)
-        {
-            Number(text.Length);
-            _sum.AppendData(MemoryMarshal.AsBytes(text.AsSpan()));
-        }
+    /// <summary>Whether an element has no attribute besides <c>url</c> and declarations of namespaces.</summary>
+    private static bool OnlyUrl(XmlReader reader)
+    {
+        var only = true;
+        while (only && reader.MoveToNextAttribute())
+            only = reader.NamespaceURI == "http://www.w3.org/2000/xmlns/" || (reader.NamespaceURI.Length == 0 && reader.LocalName == "url");
+        reader.MoveToElement();
+        return only;
     }
 }
 

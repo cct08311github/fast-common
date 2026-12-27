@@ -71,6 +71,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var names = new List<string>();
         StringBuilder? defined = null;
         var root = true;
+        // At most each namespace of the part once, so no larger than the part itself and without a limit of its own.
         var unknown = new List<string>();
         // Excel names the folder of the file in a choice without a fallback; it changes with every move and is no content.
         var forms = new Alternatives(unknown.Add) { IgnoresFolder = true };

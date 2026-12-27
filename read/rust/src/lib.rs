@@ -62,7 +62,11 @@ numbers!(SectionKind {
     1 Body, 2 Header, 3 Footer, 4 Footnotes, 5 Endnotes, 6 Comments, 7 TextBox, 8 Sheet, 9 Slide, 10 SlideNotes
 });
 numbers!(LineEnd { 0 None, 1 Lf, 2 CrLf, 3 Cr });
-numbers!(NoteKind { 1 Outside, 2 Macros, 3 Embedded, 4 Joined, 5 Name, 6 Formula, 7 UnknownForm });
+numbers!(
+    /// `UnknownForm` names, once for each part and namespace, a form the reader does not know. With one of it two
+    /// documents are never to be called equal: it says neither where the form stands nor what is in it.
+    NoteKind { 1 Outside, 2 Macros, 3 Embedded, 4 Joined, 5 Name, 6 Formula, 7 UnknownForm }
+);
 numbers!(CellKind { 0 Empty, 1 Number, 2 Text, 3 Truth, 4 Error, 5 Date });
 numbers!(
     /// Why a document is not read.

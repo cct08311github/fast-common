@@ -20,7 +20,13 @@ class Check(unittest.TestCase):
         shutil.copytree(HERE, self.place, ignore=shutil.ignore_patterns("__pycache__"))
 
     def check(self, *options):
-        return subprocess.run([sys.executable, *options, "check.py"], cwd=self.place, capture_output=True).returncode
+        done = subprocess.run([sys.executable, *options, "check.py"], cwd=self.place, capture_output=True, text=True)
+        return done.returncode, done.stderr
+
+    def refused(self, message, *options):
+        code, said = self.check(*options)
+        self.assertEqual(code, 1, said)
+        self.assertIn(message, said)
 
     def line(self, changed):
         file = self.place / "folding.txt"
@@ -35,40 +41,40 @@ class Check(unittest.TestCase):
         file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
 
     def test_unchanged(self):
-        self.assertEqual(self.check(), 0)
-        self.assertEqual(self.check("-O"), 0)
+        self.assertEqual(self.check()[0], 0)
+        self.assertEqual(self.check("-O")[0], 0)
 
     def test_changed_code_point(self):
         self.line(CLASS.replace("FF01", "FF00"))
-        self.assertNotEqual(self.check(), 0)
+        self.refused("the SHA-256 is wrong")
 
     def test_changed_code_point_optimised(self):
         self.line(CLASS.replace("FF01", "FF00"))
-        self.assertNotEqual(self.check("-O"), 0)
+        self.refused("the SHA-256 is wrong", "-O")
 
     def test_two_spaces(self):
         self.line(CLASS.replace(" ", "  ", 1))
-        self.assertNotEqual(self.check(), 0)
+        self.refused("is no data line")
 
     def test_tab(self):
         self.line(CLASS.replace(" ", "\t", 1))
-        self.assertNotEqual(self.check(), 0)
+        self.refused("is no data line")
 
     def test_prefix_of_hex(self):
         self.line(CLASS.replace("0021", "0x21"))
-        self.assertNotEqual(self.check(), 0)
+        self.refused("is no data line")
 
     def test_lower_case(self):
         self.line(CLASS.lower())
-        self.assertNotEqual(self.check(), 0)
+        self.refused("is no data line")
 
     def test_no_cases_of_version_names(self):
         self.names(lambda cases: cases.clear())
-        self.assertNotEqual(self.check(), 0)
+        self.refused("there are no version name cases")
 
     def test_case_without_b(self):
         self.names(lambda cases: cases[0].pop("b"))
-        self.assertNotEqual(self.check(), 0)
+        self.refused("b is missing or no text")
 
     def test_swapped_pair_with_another_answer(self):
         def again(cases):
@@ -77,7 +83,7 @@ class Check(unittest.TestCase):
             cases.append({**first, "id": "again", "a": first["b"], "b": first["a"], "expect": other})
 
         self.names(again)
-        self.assertNotEqual(self.check(), 0)
+        self.refused("the two names are in another case already")
 
 
 if __name__ == "__main__":

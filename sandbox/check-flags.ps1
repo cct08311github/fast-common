@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Looks at finished programs and libraries written in Rust, because Cargo's settings files can replace flags too.
 # -DotNet is for programs that .NET compiled ahead of time: they use the C runtime that is part of Windows.
 param([Parameter(Mandatory)][string[]]$File, [switch]$DotNet)
@@ -35,11 +36,13 @@ foreach ($path in $File) {
         }
         if (-not $cet) { $missing += 'CETCOMPAT' }
 
+        # Both tables of libraries: how long an entry is, and where in it the address of the name stands.
         $imports = @()
-        $table = $header.ImportTableDirectory.RelativeVirtualAddress
-        if ($table) {
-            for ($at = Find-Offset $pe $table; ; $at += 20) {
-                $name = [BitConverter]::ToUInt32($bytes, $at + 12)
+        foreach ($kind in @($header.ImportTableDirectory, 20, 12), @($header.DelayImportTableDirectory, 32, 4)) {
+            $directory, $length, $named = $kind
+            if (-not $directory.RelativeVirtualAddress) { continue }
+            for ($at = Find-Offset $pe $directory.RelativeVirtualAddress; ; $at += $length) {
+                $name = [BitConverter]::ToUInt32($bytes, $at + $named)
                 if (-not $name) { break }
                 $start = Find-Offset $pe $name
                 $end = [Array]::IndexOf($bytes, [byte]0, [int]$start)
@@ -54,9 +57,13 @@ foreach ($path in $File) {
         if ($config) {
             # The structure starts with its own size; DependentLoadFlags is the two bytes at 0x4E.
             $at = Find-Offset $pe $config
-            if ([BitConverter]::ToUInt32($bytes, $at) -lt 0x50 -or [BitConverter]::ToUInt16($bytes, $at + 0x4E) -ne 0x800) {
+            $size = [BitConverter]::ToUInt32($bytes, $at)
+            if ($size -lt 0x50 -or [BitConverter]::ToUInt16($bytes, $at + 0x4E) -ne 0x800) {
                 $missing += 'DependentLoadFlags 0x800'
             }
+            # The bit in the header only says what was asked of the linker; the table says that it was done. 0x100 is
+            # CF_INSTRUMENTED, 0x400 FUNCTION_TABLE_PRESENT.
+            if ($size -lt 0x94 -or ([BitConverter]::ToUInt32($bytes, $at + 0x90) -band 0x500) -ne 0x500) { $missing += 'GuardFlags' }
         } elseif ($imports -notmatch '^(KERNEL32|ntdll)\.dll$') {
             $missing += 'DependentLoadFlags 0x800 (no load config)'
         }

@@ -10,16 +10,8 @@ public sealed class OfficeTests
         Assert.Equal("ready 1", lines[0]);
         Assert.StartsWith("document " + kind, lines[1]);
         Assert.Equal("end 1 None", lines[^1]);
-        return Unsummed(lines[2..^1].Where(l => !l.StartsWith("part ")));
+        return lines[2..^1].Where(l => !l.StartsWith("part "));
     }
-
-    /// <summary>Without the sums of unknown forms, whose shape is checked.</summary>
-    private static IEnumerable<string> Unsummed(IEnumerable<string> lines) => lines.Select(l =>
-    {
-        if (!l.StartsWith("UnknownForm ")) return l;
-        Assert.Matches("^UnknownForm (.* )?[0-9a-f]{64}$", l);
-        return l[..^64].TrimEnd();
-    });
 
     [Fact]
     public void Word_paragraphs()
@@ -146,15 +138,15 @@ public sealed class OfficeTests
         const string word = "<w:p><w:r><w:t>a</w:t></w:r>" + Unknowns + "<w:r><w:t>b</w:t></w:r></w:p>";
         // Without a choice nothing was passed over.
         const string quiet = "<mc:AlternateContent/><mc:AlternateContent></mc:AlternateContent><mc:AlternateContent><mc:Fallback/></mc:AlternateContent>";
-        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "p0.0.0 ab"], Content(Make.Word(word + quiet), "Word"));
-        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "tr1 c"],
+        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x", "UnknownForm urn:y", "UnknownForm gone", "UnknownForm ", "p0.0.0 ab"], Content(Make.Word(word + quiet), "Word"));
+        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x", "UnknownForm urn:y", "UnknownForm gone", "UnknownForm ", "tr1 c"],
             Content(Make.Word($"<w:tbl><w:tr><w:tc>{Unknowns}<w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"), "Word"));
 
         var slide = Make.Slide("sld", Unknowns.Replace("<mc:AlternateContent xmlns:x", "<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:x"));
         var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
             ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
             ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")), ("ppt/slides/slide1.xml", slide));
-        Assert.Equal(["Slide 0 1", "UnknownForm urn:x urn:y gone"], Content(file, "Slides"));
+        Assert.Equal(["Slide 0 1", "UnknownForm urn:x", "UnknownForm urn:y", "UnknownForm gone", "UnknownForm "], Content(file, "Slides"));
     }
 
     [Theory]
@@ -348,7 +340,7 @@ public sealed class OfficeTests
             styles: Forms(Style(9), Style(10)) + Forms(Style(9)), links: "r9 connections connections.xml",
             more: [("xl/connections.xml", Make.Sheet("connections", Forms("<connection name='a' url='b'/>"))),
                 ("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml")), ("xl/comments1.xml", comments)]);
-        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:x", "UnknownForm urn:x", "UnknownForm urn:x", "formats 0.00%", "Sheet 0 一", "row 1 0 1:Text0 f0 'fallback' = ~",
+        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:x", "formats 0.00%", "Sheet 0 一", "row 1 0 1:Text0 f0 'fallback' = ~",
             "Comments 0 一", "UnknownForm urn:x", "p0.0.0 <Reference:A1>yes", "Sheet 2 二", "UnknownForm urn:x"], Content(file, "Workbook"));
     }
 
@@ -402,54 +394,65 @@ public sealed class OfficeTests
 
     private const string Mc = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'";
 
-    /// <summary>The one note of kind 7 of a docx with this in its body; x and y are declared around the AlternateContent.</summary>
-    private static string Noted(string choices, string y = "urn:y") => Assert.Single(
-        Blocks.Of(Make.Word($"<w:p xmlns:x='urn:x' xmlns:y='{y}'><mc:AlternateContent>{choices}</mc:AlternateContent></w:p>")), l => l.StartsWith("UnknownForm "));
+    /// <summary>The notes of kind 7 of a docx with this in its body; x and y are declared around it.</summary>
+    private static string[] Noted(string body) => [.. Blocks.Of(Make.Word($"<w:sdt xmlns:x='urn:x' xmlns:y='urn:y'>{body}</w:sdt>")).Where(l => l.StartsWith("UnknownForm"))];
 
-    private static string Choice(string content, string requires = "x") => $"<mc:Choice Requires='{requires}'>{content}</mc:Choice>";
+    private static string Alternate(string choices) => $"<mc:AlternateContent>{choices}</mc:AlternateContent>";
 
-    [Fact]
-    public void The_sum_of_unknown_forms_has_a_fixed_form() => Assert.Equal("UnknownForm urn:x f859b72cf060e45405c469295d95472f42ae9b24c8c96f406fdc1c9c423c2dd6",
-        Noted(Choice("<x:a x:b='1'>text</x:a> <x:c/>") + "<mc:Fallback/>"));
+    private static string Choice(string requires, string content = "") => $"<mc:Choice Requires='{requires}'>{content}</mc:Choice>";
 
     [Fact]
-    public void Choices_without_a_namespace_give_the_sum_alone() => Assert.Matches("^UnknownForm [0-9a-f]{64}$", Noted("<mc:Choice/>"));
-
-    [Theory]
-    [InlineData("<y:a b='1'/>", "<y:a b='2'/>")]
-    [InlineData("<y:a b='1'/>", "<y:a c='1'/>")]
-    [InlineData("<y:a/>", "<y:b/>")]
-    [InlineData("<y:a/>", "<y:a></y:a>")]
-    [InlineData("<y:a>xy</y:a><y:b/>", "<y:a>x</y:a><y:b>y</y:b>")]
-    [InlineData("<y:a b='cd'/>", "<y:a bc='d'/>")]
-    [InlineData("<y:a xmlns:z='urn:1'/>", "<y:a xmlns:z='urn:2'/>")]
-    [InlineData("<y:a>t</y:a>", "<y:a><![CDATA[t]]></y:a>")]
-    public void Different_unknown_forms_give_different_sums(string one, string other)
+    public void Each_unknown_namespace_is_noted_once_in_a_part()
     {
-        Assert.Equal(Noted(Choice(one)), Noted(Choice(one)));
-        Assert.NotEqual(Noted(Choice(one)), Noted(Choice(other)));
+        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:y"], Noted(Alternate(Choice("x") + Choice("y"))));
+        Assert.Equal(["UnknownForm urn:x"], Noted(Alternate(Choice("x x x") + Choice("x", "<y:a/>")) + Alternate(Choice("x", "<y:b/>"))));
+        // In the order of the first time, and nothing of what the choices hold.
+        Assert.Equal(["UnknownForm urn:y", "UnknownForm urn:x"], Noted(Alternate(Choice("y")) + Alternate(Choice("x y", Alternate(Choice("new"))))));
     }
 
     [Fact]
-    public void The_sum_has_the_namespaces_and_the_choices()
+    public void A_choice_without_a_namespace_is_noted_with_no_name() =>
+        Assert.Equal(["UnknownForm "], Noted(Alternate("<mc:Choice/>") + Alternate(Choice("")) + Alternate(Choice(" "))));
+
+    [Fact]
+    public void A_prefix_that_is_not_declared_stands_for_itself() =>
+        Assert.Equal(["UnknownForm gone", "UnknownForm urn:x"], Noted(Alternate(Choice("gone")) + Alternate(Choice("gone x"))));
+
+    [Fact]
+    public void Of_a_choice_only_what_is_not_known_is_noted() =>
+        Assert.Equal(["UnknownForm urn:x"], Noted(Alternate(Choice("wps x wps") + "<mc:Fallback/>")));
+
+    [Fact]
+    public void A_namespace_declared_again_is_the_same_one() =>
+        Assert.Equal(["UnknownForm urn:again"], Noted(string.Concat(new[] { "a", "b", "a" }.Select(p => $"<w:sdt xmlns:{p}='urn:again'>{Alternate(Choice(p))}</w:sdt>"))
+            + Alternate($"<mc:Choice xmlns:c='urn:again' Requires='c'/>")));
+
+    [Fact]
+    public void A_long_namespace_is_noted_once_and_fast()
     {
-        // A prefix that stands for something else, at an element and in what a choice requires, also one inside.
-        Assert.NotEqual(Noted(Choice("<y:a/>")), Noted(Choice("<y:a/>"), y: "urn:other"));
-        const string inner = "<mc:AlternateContent><mc:Choice Requires='y'/></mc:AlternateContent>";
-        Assert.NotEqual(Noted(Choice(inner)), Noted(Choice(inner), y: "urn:other"));
-        // Content that moves from one choice to the next.
-        Assert.NotEqual(Noted(Choice("<y:a/>") + Choice("")), Noted(Choice("") + Choice("<y:a/>")));
+        // As long as a text of an answer can be.
+        var space = "urn:" + new string('a', Limits.TextLength - 4);
+        var forms = string.Concat(Enumerable.Range(0, 200_000).Select(_ => Alternate(Choice("z"))));
+        var document = Make.Word($"<w:sdt xmlns:z='{space}'>{forms}</w:sdt>");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var lines = Blocks.Of(document);
+        Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        Assert.Equal([$"UnknownForm {space}"], lines.Where(l => l.StartsWith("UnknownForm")));
+        Assert.Equal("end 1 None", lines[^1]);
     }
 
     [Fact]
-    public void Text_in_unknown_forms_does_not_look_the_same()
+    public void An_empty_name_does_not_take_the_next_one() =>
+        Assert.Contains("Name m = 1", Content(Make.Workbook("<sheetData/>", names: "<definedName name='n'/><definedName name='m'>1</definedName>"), "Workbook"));
+
+    [Fact]
+    public void What_an_unknown_form_holds_is_not_told_apart_so_it_is_always_noted()
     {
         static string P(string text) => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>";
-        static byte[] Word(string choice, string fallback) => Make.Word($"<mc:AlternateContent><mc:Choice Requires='new'>{choice}</mc:Choice>{fallback}</mc:AlternateContent>");
-        var fallback = $"<mc:Fallback>{P("same")}</mc:Fallback>";
-        Differ(Word(P("one"), fallback), Word(P("two"), fallback));
-        Differ(Word(P("one"), ""), Word(P("two"), ""));
-        Differ(Make.Workbook($"<sheetData>{Forms("<row r='1'><c><v>1</v></c></row>")}</sheetData>"), Make.Workbook($"<sheetData>{Forms("<row r='1'><c><v>2</v></c></row>")}</sheetData>"));
+        static string Word(string choice, string fallback) => $"<mc:AlternateContent><mc:Choice Requires='new'>{choice}</mc:Choice>{fallback}</mc:AlternateContent>";
+        foreach (var fallback in new[] { $"<mc:Fallback>{P("same")}</mc:Fallback>", "" })
+            foreach (var text in new[] { "one", "two" })
+                Assert.Contains("UnknownForm urn:new", Blocks.Of(Make.Word(Word(P(text), fallback))));
     }
 
     [Theory]
@@ -519,10 +522,20 @@ public sealed class OfficeTests
     [InlineData("<p:absPath url='a' {0}/>text", "")]
     [InlineData("<p:absPath url='a' {0}>b</p:absPath>", "")]
     [InlineData("<absPath url='a'/>", "")]
+    [InlineData("<p:absPath url='a' other='1' {0}/>", "")]
+    [InlineData("<p:absPath p:url='a' {0}/>", "")]
     [InlineData("", "")]
     [InlineData("<p:absPath url='a' {0}/>", "<mc:Fallback/>")]
     public void Anything_beside_the_folder_is_noted(string content, string fallback) =>
         Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, Path), fallback), "Workbook"));
+
+    [Fact]
+    public void The_folder_that_is_left_out_does_not_count_as_told()
+    {
+        var folder = Forms($"<p:absPath url='a' {Path}/>");
+        var lines = Content(Make.Workbook("<sheetData/>", before: folder + Forms("<definedNames/>") + folder), "Workbook");
+        Assert.Single(lines, "UnknownForm urn:x");
+    }
 
     [Fact]
     public void The_folder_is_noted_outside_of_the_main_part_of_a_workbook() =>

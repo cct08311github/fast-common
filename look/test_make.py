@@ -22,7 +22,8 @@ class Make(unittest.TestCase):
         file = self.place / "look.json"
         look = json.loads(file.read_text("utf-8"))
         change(look)
-        file.write_text(json.dumps(look, ensure_ascii=False), "utf-8")
+        # Escaped, so that half of a surrogate pair can be written too.
+        file.write_text(json.dumps(look), "utf-8")
 
     def make(self, *options):
         return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True).returncode
@@ -59,6 +60,9 @@ class Make(unittest.TestCase):
 
     def test_format_character(self):
         self.refused("a \u202e b")
+
+    def test_half_of_a_surrogate_pair(self):
+        self.refused("a \ud800 b")
 
     def test_empty_value(self):
         before = self.made()
