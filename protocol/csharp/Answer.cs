@@ -32,6 +32,13 @@ public sealed record Answer(Code Code, string Message = "", JsonObject? Result =
         return Format.ToText(fields);
     }
 
+    /// <summary>
+    /// The answer of a program that was started with the request. Null also for <see cref="Code.NoAnswer"/>: the
+    /// program then says that the open one, to which it passed the request on, gave none.
+    /// </summary>
+    internal static Answer? ReadFromStarted(ReadOnlySpan<byte> text, string requestId) =>
+        Read(text, requestId) is { } answer && answer.Code != Code.NoAnswer ? answer : null;
+
     /// <summary>Null when it is not a proper answer to that request.</summary>
     public static Answer? Read(ReadOnlySpan<byte> text, string requestId)
     {

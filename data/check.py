@@ -1,5 +1,9 @@
 """Checks that folding.txt is whole, that the cases beside it hold and that version-names.json is whole.
 
+Of both JSON files it also checks that no key stands twice, that version is a positive whole number and that the top
+level has no unknown key; of version-names.json, that expect gives a text for same, possible and different. 說明 and
+rules there are for people and are not looked at.
+
 It does not judge names by the rules; each tool that has them does that with these cases. See README.md in this folder.
 """
 import hashlib
@@ -26,6 +30,13 @@ def load(name):
         return found
 
     return json.loads((HERE / name).read_text("utf-8"), object_pairs_hook=once)
+
+
+def top_level(name, data, keys):
+    version = data.get("version")
+    need(type(version) is int and version > 0, f"{name}: version is not a positive whole number")
+    unknown = sorted(set(data) - {"version", *keys})
+    need(not unknown, f"{name} has unknown keys: {ascii(unknown)}")
 
 
 text = (HERE / "folding.txt").read_bytes().decode("utf-8")
@@ -57,6 +68,7 @@ for kind in ("equal", "unequal"):
         # Outside the Basic Multilingual Plane nothing is folded, so whole characters do here as well.
         same = [folded.get(ord(c), ord(c)) for c in a] == [folded.get(ord(c), ord(c)) for c in b]
         need(same == (kind == "equal"), f"{kind}: {a!r} {b!r}")
+top_level("folding-cases.json", cases, ("equal", "unequal"))
 
 ids, pairs = set(), set()
 top = load("version-names.json")
@@ -73,4 +85,9 @@ for case in names:
     need(pair not in pairs, f"case {name}: the two names are in another case already")
     ids.add(name)
     pairs.add(pair)
+top_level("version-names.json", top, ("說明", "expect", "cases", "rules"))
+expect = top.get("expect")
+need(isinstance(expect, dict) and sorted(expect) == ["different", "possible", "same"]
+     and all(isinstance(text, str) for text in expect.values()),
+     "version-names.json: expect does not give a text for same, possible and different")
 print("fine")

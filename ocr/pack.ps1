@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
 param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'

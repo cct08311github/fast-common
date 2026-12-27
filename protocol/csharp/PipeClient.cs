@@ -25,7 +25,10 @@ public enum Delivery
     /// <summary>Nothing was sent, for another reason, such as a program file that cannot be started.</summary>
     NotSent,
 
-    /// <summary>The request was sent, but no proper answer came. It must not be sent again.</summary>
+    /// <summary>
+    /// The request was sent, but no proper answer came, neither from the program nor, when a started one passed the
+    /// request on, from the open one. It must not be sent again.
+    /// </summary>
     NoAnswer,
 }
 
@@ -60,7 +63,7 @@ public static partial class PipeClient
         if (Identity.OfThisProgram().Raised) return new(Delivery.NotAllowed);
         var (started, output) = await Run(file, "--request", text);
         if (!started) return new(Delivery.NotSent);
-        return output is not null && Answer.Read(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
+        return output is not null && Answer.ReadFromStarted(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
     }
 
     /// <summary>Which actions a program offers, for a version that is known to support the question. Null when it does not say.</summary>

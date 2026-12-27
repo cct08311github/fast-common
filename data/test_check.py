@@ -197,6 +197,40 @@ class Check(unittest.TestCase):
             with self.subTest(message):
                 self.rewritten("version-names.json", content, message)
 
+    def top(self, name, change, message):
+        file = self.place / name
+        whole = file.read_text("utf-8")
+        data = json.loads(whole)
+        change(data)
+        file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        self.refused(message)
+        file.write_text(whole, "utf-8")
+
+    def test_version_that_is_no_positive_whole_number(self):
+        for name in ("folding-cases.json", "version-names.json"):
+            message = f"{name}: version is not a positive whole number"
+            with self.subTest(name, version="missing"):
+                self.top(name, lambda data: data.pop("version"), message)
+            for version in (0, -1, 1.0, "1", True, None):
+                with self.subTest(name, version=version):
+                    self.top(name, lambda data: data.update(version=version), message)
+
+    def test_unknown_key_at_the_top(self):
+        for name, key in (("folding-cases.json", "equals"), ("folding-cases.json", "rules"),
+                          ("version-names.json", "case")):
+            with self.subTest(name, key=key):
+                self.top(name, lambda data: data.update({key: []}), f"{name} has unknown keys: ['{key}']")
+
+    def test_expect_of_another_shape(self):
+        message = "version-names.json: expect does not give a text for same, possible and different"
+        for what, change in (("missing", lambda data: data.pop("expect")),
+                             ("no object", lambda data: data.update(expect=["same", "possible", "different"])),
+                             ("one less", lambda data: data["expect"].pop("possible")),
+                             ("one more", lambda data: data["expect"].update(perhaps="x")),
+                             ("no text", lambda data: data["expect"].update(same=1))):
+            with self.subTest(what):
+                self.top("version-names.json", change, message)
+
     def test_id_used_twice(self):
         self.names(lambda cases: cases.append({**cases[0], "a": "x.sql", "b": "y.sql"}))
         self.refused("the id is used twice")

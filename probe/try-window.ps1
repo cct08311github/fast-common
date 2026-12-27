@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # For the automatic checks: opens the window, does what can be done without a person, and takes a picture of it.
 param([string]$Picture = 'artifacts/window.png')
 $ErrorActionPreference = 'Stop'

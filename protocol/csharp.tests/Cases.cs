@@ -45,6 +45,15 @@ public sealed class Cases
     }
 
     [Fact]
+    public void CodeNineOfAStartedProgramIsNoAnswer()
+    {
+        static Code? Read(Code code) => Answer.ReadFromStarted(new Answer(code).ToText("q1"), "q1")?.Code;
+        Assert.Null(Read(Code.NoAnswer));
+        foreach (var code in new[] { Code.Taken, Code.Busy, Code.CheckFailed, (Code)10 }) Assert.Equal(code, Read(code));
+        Assert.NotNull(Answer.Read(new Answer(Code.NoAnswer).ToText("q1"), "q1"));
+    }
+
+    [Fact]
     public void Answers()
     {
         foreach (var one in Read("answers"))

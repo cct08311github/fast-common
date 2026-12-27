@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Build the Windows x64 CPU runtime from the same upstream revision as the managed package.
 param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'

@@ -175,7 +175,7 @@ public sealed class PipeTests
             // The answer is complete while the program goes on.
             Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
             // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
-            Assert.Equal(Code.NoAnswer, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
+            Assert.Equal(new Reply(Delivery.NoAnswer), await PipeClient.StartWith(file, new(new StatusAction(Files))));
             Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
             // Started again although it is open: the second process passes the request on.
             Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
@@ -219,6 +219,15 @@ public sealed class PipeTests
         {
             await process.StandardInput.BaseStream.WriteAsync(big.ToText().Text!, stop);
             process.StandardInput.Close();
+            // However long the start takes, the time for writing the answer has begun once the pipe answers. Asking
+            // through the pipe does not read what the program printed, so that pipe stays full.
+            var waited = Stopwatch.StartNew();
+            while ((await PipeClient.Ask(program, file, Word with { Id = "poll" })).Delivery != Delivery.Answered)
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(30), "Its pipe does not answer.");
+                await Task.Delay(50, stop);
+            }
+            // Longer than it may wait for the answer to be read.
             await Task.Delay(6000, stop);
             Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word with { Id = "end" })).Delivery);
             await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);

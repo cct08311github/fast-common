@@ -78,6 +78,13 @@ impl Answer {
         };
         Some(Self { code, message, result })
     }
+
+    /// The answer of a program that was started with the request. None also for NO_ANSWER: the program then says that
+    /// the open one, to which it passed the request on, gave none.
+    #[cfg(any(windows, test))]
+    pub(crate) fn read_from_started(text: &[u8], request_id: &str) -> Option<Self> {
+        Self::read(text, request_id).filter(|answer| answer.code != Code::NO_ANSWER)
+    }
 }
 
 /// A text of another program as it may be shown, such as the name of something found: at most 1,000 characters, and a
@@ -89,4 +96,19 @@ pub fn shown(text: &str) -> String {
             || matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{206F}')
     };
     text.chars().take(MOST).map(|c| if steers(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Answer, Code};
+
+    #[test]
+    fn code_9_of_a_started_program_is_no_answer() {
+        let read = |code: Code| Answer::read_from_started(&Answer::from(code).to_text("q1"), "q1").map(|a| a.code);
+        assert_eq!(read(Code::NO_ANSWER), None);
+        for code in [Code::TAKEN, Code::BUSY, Code::CHECK_FAILED, Code(10)] {
+            assert_eq!(read(code), Some(code));
+        }
+        assert!(Answer::read(&Answer::from(Code::NO_ANSWER).to_text("q1"), "q1").is_some());
+    }
 }

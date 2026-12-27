@@ -70,7 +70,7 @@ The receiver checks in this order and answers with the first thing that is wrong
 | 6 | cancelled by the user. Kept for later: in this version nobody waits for the user before answering |
 | 7 | busy, or timed out |
 | 8 | the file or item that is meant does not match or does not exist |
-| 9 | passed on, but no answer came: it may have been taken over or not. The user is told just that, and nothing is sent again by itself |
+| 9 | passed on, but no answer came: it may have been taken over or not. The user is told just that, and nothing is sent again by itself. For whoever started the program it is the same as no answer |
 
 An unknown code is a failure like any other. The numbers are given out here and never used again for something else.
 

@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Inspect the linked DLL without executing any of its code.
 using namespace System.Reflection.PortableExecutable
 param([Parameter(Mandatory)][string]$Library)

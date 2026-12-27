@@ -31,7 +31,8 @@ pub enum Failed {
     Invalid(Code),
     /// Nothing was sent, for another reason, such as a program file that cannot be started.
     NotSent(io::Error),
-    /// The request was sent, but no proper answer came. It must not be sent again.
+    /// The request was sent, but no proper answer came, neither from the program nor, when a started one passed the
+    /// request on, from the open one. It must not be sent again.
     NoAnswer,
 }
 
@@ -51,7 +52,7 @@ pub fn start_with(file: &Path, request: &Request) -> Result<Answer, Failed> {
     }
     // From here on it may have arrived.
     let answer = output(file, "--request", Some(text), START).map_err(Failed::NotSent)?;
-    answer.and_then(|text| Answer::read(&text, &request.id)).ok_or(Failed::NoAnswer)
+    answer.and_then(|text| Answer::read_from_started(&text, &request.id)).ok_or(Failed::NoAnswer)
 }
 
 /// Which actions a program offers, for a version that is known to support the question.

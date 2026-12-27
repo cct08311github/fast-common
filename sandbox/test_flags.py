@@ -74,7 +74,7 @@ COMPILER = {"said": f"rustc {PINNED} (made-up 2026-01-01)", "code": 0}
 def clean_environment():
     """Without what own-flags.ps1 refuses, which a computer that builds may have."""
     return {name: value for name, value in os.environ.items()
-            if not re.match("(?i)(CARGO_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
+            if not re.match("(?i)(CARGO_|CMAKE_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
                             "((HOST|TARGET)_)?(CC|CXX|AR|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_|$))", name)}
 
 
@@ -205,7 +205,8 @@ PROGRAMS = {
     "api-set-dotnet": (program(imports=("api-ms-win-crt-runtime-l1-1-0.dll",)), True, None),
     **{f"{library}{'-dotnet' if dotnet else ''}": (program(imports=(f"{library}.dll",)), dotnet,
                                                   RUNTIME.format(f"{library}.dll"))
-       for library in ("msvcr120", "concrt140", "vcomp140", "ucrtbased", "vccorlib140", "vcamp140", "mfc140", "mfcm140", "atl100")
+       for library in ("msvcr120", "concrt140", "vcomp140", "ucrtbased", "vccorlib140", "vcamp140", "mfc140", "mfcm140", "atl100",
+                       "libomp140.x86_64")
        for dotnet in (False, True)},
     "of-windows": (program(imports=("msvcrt.dll", "atl.dll", "msvcp_win.dll")), False, None),
     "of-windows-dotnet": (program(imports=("msvcrt.dll", "atl.dll", "msvcp_win.dll")), True, None),
@@ -275,7 +276,7 @@ VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC
              "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_",
              "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "HOST_CC", "HOST_CXXFLAGS", "TARGET_AR",
              "TARGET_CFLAGS", "CC_x86_64-pc-windows-msvc", "CFLAGS_x86_64_pc_windows_msvc",
-             "TARGET_LDFLAGS_x86_64-pc-windows-msvc")
+             "TARGET_LDFLAGS_x86_64-pc-windows-msvc", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR", "CMAKE_BUILD_TYPE")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
          "without_windows.dll", "other.dll", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
          "deps/fast_sandbox.dll.lib", "deps/fast_sandbox_other.dll", "deps/without_com-0123456789abcdef.lib",
@@ -373,7 +374,7 @@ class OwnFlags(unittest.TestCase):
         case("from-above", start="up")
         case("from-beside", start="up/repo-other")
         case("no-own-file", own=False)
-        case("alike-variables", env={"ARCH": "x", "CCACHE_DIR": "x"})
+        case("alike-variables", env={"ARCH": "x", "CCACHE_DIR": "x", "CMAKEX": "x"})
         case("relative-home", ["up/repo/sub/kept/config.toml"], "up/repo/sub", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)

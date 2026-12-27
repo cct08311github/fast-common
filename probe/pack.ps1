@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Builds the program folder and the zip file of the probe.
 param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'

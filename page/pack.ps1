@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 # Builds FastPage and puts everything that it needs next to it.
 param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'

@@ -48,13 +48,22 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
     let mut command = Command::new(peer());
     let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
     child.0.stdin.take().unwrap().write_all(&big.to_text().unwrap()).unwrap();
+    // However long the start takes, the time for writing the answer has begun once the pipe answers. Asking through
+    // the pipe does not read what the program printed, so that pipe stays full.
+    let poll = Request { id: "poll".into(), ..request(r"C:\a.pdf") };
+    while ask(Program::FastVault, &peer(), &poll).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(30), "its pipe does not answer");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Longer than it may wait for the answer to be read.
     std::thread::sleep(Duration::from_secs(6));
+    let asked = Instant::now();
     assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["way"], "pipe");
     let status = loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
-        assert!(start.elapsed() < Duration::from_secs(16), "it does not end");
+        assert!(asked.elapsed() < Duration::from_secs(10), "it does not end");
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
@@ -81,7 +90,8 @@ fn a_program_is_started_once_and_then_asked() {
     // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
     let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
     let status = Request { id: "r3".into(), action: Action::Status(files) };
-    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::NO_ANSWER);
+    let result = start_with(&peer(), &status);
+    assert!(matches!(result, Err(Failed::NoAnswer)), "{result:?}");
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.
