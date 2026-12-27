@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
+using System.Text;
 using System.Text.Json.Nodes;
 using Xunit;
 using FileInformation = Fast.Protocol.PipeClient.FileInformation;
@@ -20,9 +21,9 @@ public sealed class PipeTests
     {
         public bool Offers(string action) => action is "word" or "status" or "batch";
 
-        public ValueTask<Answer> Take(RequestAction action) => action switch
+        public ValueTask<Answer> Take(Request request) => request.Action switch
         {
-            WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path })),
+            WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path, ["id"] = request.Id })),
             BatchAction => throw new NotSupportedException(),
             _ => new(new Answer(Code.Busy)),
         };
@@ -37,6 +38,7 @@ public sealed class PipeTests
         var (delivery, answer) = await PipeClient.Ask(program, ThisFile, Word);
         Assert.Equal((Delivery.Answered, Code.Taken), (delivery, answer!.Code));
         Assert.Equal(Files[0].Path, answer.Result!["path"]!.GetValue<string>());
+        Assert.Equal(Word.Id, answer.Result["id"]!.GetValue<string>());
     }
 
     /// <summary>A caller of our own making.</summary>
@@ -157,22 +159,51 @@ public sealed class PipeTests
         OnlyOnWindows();
         var file = Environment.GetEnvironmentVariable(variable);
         Assert.SkipWhen(file is null, $"{variable} names the program to start.");
-        static string Way(Reply reply)
+        static (string Way, string Id) Came(Reply reply)
         {
             Assert.Equal((Delivery.Answered, Code.Taken), (reply.Delivery, reply.Answer!.Code));
-            return reply.Answer.Result!["way"]!.GetValue<string>();
+            return (reply.Answer.Result!["way"]!.GetValue<string>(), reply.Answer.Result["id"]!.GetValue<string>());
         }
-        Assert.Equal(["word"], await PipeClient.CapabilitiesOf(program, file));
+        Assert.Equal(["word", "status"], await PipeClient.CapabilitiesOf(program, file));
         Assert.Null(await PipeClient.CapabilitiesOf(FastProgram.FastHub, file));
         // The answer is complete while the program goes on.
-        Assert.Equal("start", Way(await PipeClient.StartWith(file, Word)));
-        Assert.Equal("pipe", Way(await PipeClient.Ask(program, file, Word)));
+        Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
+        Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
         // Started again although it is open: the second process passes the request on.
-        Assert.Equal("pipe", Way(await PipeClient.StartWith(file, Word)));
+        Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
         Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
+        // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
+        var clock = Stopwatch.StartNew();
+        Assert.Equal(Code.Busy, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
+        Assert.InRange(clock.ElapsedMilliseconds, 0, 3000);
         // Standard input must be a pipe.
         using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
         await other.WaitForExitAsync(TestContext.Current.CancellationToken);
         Assert.Equal(2, other.ExitCode);
+    }
+
+    [Theory]
+    [InlineData("FAST_PEER_CSHARP", "")]
+    [InlineData("FAST_PEER_CSHARP", """{"version":1,"request_id":"r1",""")]
+    [InlineData("FAST_PEER_RUST", "")]
+    [InlineData("FAST_PEER_RUST", """{"version":1,"request_id":"r1",""")]
+    public async Task InputThatDoesNotEndIsGivenUp(string variable, string sent)
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
+        var stop = TestContext.Current.CancellationToken;
+        var clock = Stopwatch.StartNew();
+        using var process = Process.Start(new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            // Held open until the program has ended.
+            await process.StandardInput.BaseStream.WriteAsync(Encoding.UTF8.GetBytes(sent), stop);
+            await process.StandardInput.BaseStream.FlushAsync(stop);
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+            Assert.InRange(clock.ElapsedMilliseconds, 4500, 10_000);
+            Assert.Equal((2, ""), (process.ExitCode, await process.StandardOutput.ReadToEndAsync(stop)));
+        }
+        finally { if (!process.HasExited) process.Kill(); }
     }
 }

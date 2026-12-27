@@ -27,10 +27,12 @@ impl Receiver for Echo {
         matches!(action, "word" | "status")
     }
 
-    fn take(&self, action: Action) -> Answer {
-        match action {
+    fn take(&self, request: Request) -> Answer {
+        match request.action {
             Action::Word(files) => {
-                Answer::with([("path".to_owned(), files.files[0].path.clone().into())].into_iter().collect())
+                let result =
+                    [("path".to_owned(), files.files[0].path.clone().into()), ("id".to_owned(), request.id.into())];
+                Answer::with(result.into_iter().collect())
             }
             _ => Code::BUSY.into(),
         }
@@ -50,6 +52,7 @@ fn works(program: Program) {
     let answer = ask(program, &this_file(), &request()).unwrap();
     assert_eq!(answer.code, Code::TAKEN);
     assert_eq!(answer.result["path"], r"C:\報告\一.pdf");
+    assert_eq!(answer.result["id"], "r1");
 }
 
 fn name(program: Program) -> String {

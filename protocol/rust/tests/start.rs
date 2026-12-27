@@ -1,4 +1,5 @@
 #![cfg(windows)]
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -18,23 +19,60 @@ fn request(path: &str) -> Request {
 #[test]
 fn a_program_is_started_once_and_then_asked() {
     let request = request(r"C:\報告\一.pdf");
+    let under = |id: &str| Request { id: id.into(), ..request.clone() };
     assert!(matches!(ask(Program::FastVault, &peer(), &request), Err(Failed::NotRunning)));
     // The answer is complete while the program goes on.
     let start = Instant::now();
-    let answer = start_with(&peer(), &request).unwrap();
+    let answer = start_with(&peer(), &under("start-1")).unwrap();
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!((answer.code, &answer.result["way"]), (Code::TAKEN, &"start".into()));
-    assert_eq!(ask(Program::FastVault, &peer(), &request).unwrap().result["way"], "pipe");
+    assert_eq!(answer.result["id"], "start-1");
+    let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
+    assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.
-    assert_eq!(start_with(&peer(), &request).unwrap().result["way"], "pipe");
+    let answer = start_with(&peer(), &under("again-3")).unwrap();
+    assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"again-3".into()));
     // What it does not offer is refused in the same way.
     let find = Request { id: "r2".into(), action: Action::Find(Find { text: None, folder: None }) };
     assert_eq!(start_with(&peer(), &find).unwrap().code, Code::ACTION);
+    // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
+    let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
+    let status = Request { id: "r3".into(), action: Action::Status(files) };
+    let start = Instant::now();
+    assert_eq!(start_with(&peer(), &status).unwrap().code, Code::BUSY);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
+fn input_that_does_not_end_is_given_up() {
+    for sent in [&b""[..], br#"{"version":1,"request_id":"r1","#] {
+        let start = Instant::now();
+        let mut command = Command::new(peer());
+        let mut child = command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // Held open until the program has ended.
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(sent).unwrap();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill().unwrap();
+                panic!("it does not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(start.elapsed() > Duration::from_millis(4500), "{:?}", start.elapsed());
+        let mut printed = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+        assert_eq!((status.code(), printed), (Some(2), Vec::new()));
+        drop(input);
+    }
 }
 
 #[test]
 fn bad_starts() {
-    assert_eq!(capabilities_of(Program::FastVault, &peer()), Some(vec!["word".to_owned()]));
+    assert_eq!(capabilities_of(Program::FastVault, &peer()), Some(vec!["word".to_owned(), "status".to_owned()]));
     assert_eq!(capabilities_of(Program::FastPdf, &peer()), None);
     let relative = PathBuf::from("peer.exe");
     assert!(matches!(start_with(&relative, &request(r"C:\a.pdf")), Err(Failed::NotSent(_))));

@@ -64,7 +64,8 @@ pub fn capabilities_of(program: Program, file: &Path) -> Option<Vec<String>> {
     actions.iter().map(|action| action.as_str().map(str::to_owned)).collect()
 }
 
-fn limit(request: &Request) -> Duration {
+/// For the exchange through the pipe, which is shorter for what is asked while someone waits.
+pub(super) fn limit(request: &Request) -> Duration {
     match request.action {
         crate::Action::Status(_) | crate::Action::Search(_) => Duration::from_secs(1),
         _ => EXCHANGE,

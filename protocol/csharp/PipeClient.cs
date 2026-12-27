@@ -46,8 +46,11 @@ public static partial class PipeClient
     {
         var (text, code) = request.ToText();
         if (text is null) return new(Delivery.Invalid, new(code));
-        return await PassOn(program, file, text, request.Id, request.Action is StatusAction or SearchAction ? Quick : Exchange, Exchange);
+        return await PassOn(program, file, text, request.Id, LimitOf(request), Exchange);
     }
+
+    /// <summary>For the exchange through the pipe, which is shorter for what is asked while someone waits.</summary>
+    internal static TimeSpan LimitOf(Request request) => request.Action is StatusAction or SearchAction ? Quick : Exchange;
 
     /// <summary>Starts a program that is not open and gives it the request.</summary>
     public static async Task<Reply> StartWith(string file, Request request)

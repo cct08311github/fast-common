@@ -12,8 +12,11 @@ public interface IReceiver
     /// <summary>Whether this action is taken at the moment.</summary>
     bool Offers(string action);
 
-    /// <summary>Hands the action to the window and answers at once; questions to the user come afterwards.</summary>
-    ValueTask<Answer> Take(RequestAction action);
+    /// <summary>
+    /// Hands the action to the window and answers at once; questions to the user come afterwards. The whole request is
+    /// given, so that one that comes again can be told from another with the same id. The answer gets its id here.
+    /// </summary>
+    ValueTask<Answer> Take(Request request);
 }
 
 /// <summary>The receiving end of the pipe (section 7). Listens until it is disposed.</summary>
@@ -109,7 +112,7 @@ public sealed partial class PipeServer : IDisposable
         // Windows knows the caller only after something has been read. Nothing has been done with it yet.
         if (Identity.OfCaller(pipe.SafePipeHandle) != integrity) return;
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Request.Read(text, receiver.Offers);
-        var answer = request is null ? new Answer(code) : await receiver.Take(request.Action);
+        var answer = request is null ? new Answer(code) : await receiver.Take(request);
         await pipe.Send(answer.ToText(id), stop);
     }
 

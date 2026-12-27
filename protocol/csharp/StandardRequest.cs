@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -9,16 +10,15 @@ namespace Fast.Protocol;
 [SupportedOSPlatform("windows")]
 public sealed partial class StandardRequest
 {
-    private readonly string _id;
     private readonly FileStream _output;
 
-    private StandardRequest(RequestAction action, string id, FileStream output) => (Action, _id, _output) = (action, id, output);
+    private StandardRequest(Request request, FileStream output) => (Request, _output) = (request, output);
 
     /// <summary>For the window of this program, which was not open yet.</summary>
-    public RequestAction Action { get; }
+    public Request Request { get; }
 
     /// <summary>Gives the answer that the caller waits for. Then the window is shown.</summary>
-    public void Reply(Answer answer) => Write(_output, answer.ToText(_id));
+    public void Reply(Answer answer) => Write(_output, answer.ToText(Request.Id));
 
     /// <summary>
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
@@ -27,15 +27,21 @@ public sealed partial class StandardRequest
     public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered)
     {
         const int notAsked = 2, inputNumber = -10, outputNumber = -11, pipe = 3;
+        var clock = Stopwatch.StartNew();
         var (input, output) = (Take(inputNumber), Take(outputNumber));
         if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
-        byte[]? text;
-        try
+        var most = offered("capture") ? Format.MostWithCapture : Format.Most;
+        // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
+        // the stream under it could hang: when the time is up, both are left behind and there is only to end.
+        var reading = Task.Run(async () =>
         {
             using var stream = new FileStream(input, FileAccess.Read, 0);
-            text = stream.ReceiveAll(offered("capture") ? Format.MostWithCapture : Format.Most, CancellationToken.None).GetAwaiter().GetResult();
-        }
-        catch (IOException) { return (null, notAsked); }
+            return await stream.ReceiveAll(most, CancellationToken.None);
+        });
+        var left = PipeClient.Exchange - clock.Elapsed;
+        byte[]? text;
+        try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is IOException or TimeoutException) { return (null, notAsked); }
         var answers = new FileStream(output, FileAccess.Write, 0);
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Protocol.Request.Read(text, offered);
         if (request is null)
@@ -43,8 +49,8 @@ public sealed partial class StandardRequest
             Write(answers, new Answer(code).ToText(id));
             return (null, 0);
         }
-        var passed = Task.Run(() => PipeClient.PassOn(program, Environment.ProcessPath!, text!, id, PipeClient.Exchange, TimeSpan.FromSeconds(2))).GetAwaiter().GetResult();
-        if (passed.Delivery == Delivery.NotRunning) return (new(request.Action, id, answers), 0);
+        var passed = Task.Run(() => PipeClient.PassOn(program, Environment.ProcessPath!, text!, id, PipeClient.LimitOf(request), TimeSpan.FromSeconds(2))).GetAwaiter().GetResult();
+        if (passed.Delivery == Delivery.NotRunning) return (new(request, answers), 0);
         Write(answers, (passed.Answer ?? new(Code.Busy)).ToText(id));
         return (null, 0);
     }

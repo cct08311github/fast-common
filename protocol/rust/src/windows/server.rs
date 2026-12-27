@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Pipes::{
 use super::channel::{Channel, Event, Until};
 use super::identity::{integrity_of_caller, Identity, Local};
 use super::{ok, owned, wide, EXCHANGE};
-use crate::{Action, Answer, Program, Request, MOST, MOST_WITH_CAPTURE};
+use crate::{Answer, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// Connections at a time.
 const PLACES: u32 = 4;
@@ -29,8 +29,9 @@ const PLACES: u32 = 4;
 pub trait Receiver: Send + Sync + 'static {
     /// Whether this action is taken at the moment.
     fn offers(&self, action: &str) -> bool;
-    /// Hands the action to the window and answers at once; questions to the user come afterwards.
-    fn take(&self, action: Action) -> Answer;
+    /// Hands the action to the window and answers at once; questions to the user come afterwards. The whole request
+    /// is given, so that one that comes again can be told from another with the same id. The answer gets its id here.
+    fn take(&self, request: Request) -> Answer;
 }
 
 /// Listens until it is dropped.
@@ -128,7 +129,10 @@ fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: U
         Some(text) => Request::read(&text, offered),
     };
     let answer = match request {
-        Ok(request) => receiver.take(request.action).to_text(&request.id),
+        Ok(request) => {
+            let id = request.id.clone();
+            receiver.take(request).to_text(&id)
+        }
         Err(refusal) => Answer::from(refusal.code).to_text(&refusal.id),
     };
     channel.send(&answer, until)

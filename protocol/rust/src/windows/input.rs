@@ -3,7 +3,8 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
 use std::ptr::null_mut;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
@@ -11,16 +12,18 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, SetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 
-use super::client::{pass_on, Failed};
+use super::client::{limit, pass_on, Failed};
 use super::{ok, owned, raw, EXCHANGE};
-use crate::{Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
+use crate::{Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// What came through standard input.
+// Made once in the life of a program, so the room that the request takes does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Incoming {
     /// There is nothing left to do. End with this exit code.
     Done(i32),
     /// This program was not open yet. Give the answer, then show the window.
-    Mine(Action, Reply),
+    Mine(Request, Reply),
 }
 
 /// The answer that the caller waits for.
@@ -39,6 +42,7 @@ impl Reply {
 
 /// Reads the request and, when this program is already open, passes it on.
 pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming {
+    let start = Instant::now();
     let (Ok(input), Ok(output)) = (standard(STD_INPUT_HANDLE), standard(STD_OUTPUT_HANDLE)) else {
         return Incoming::Done(2);
     };
@@ -48,10 +52,19 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     }
     let reply = |id: String| Reply { id, output: File::from(output) };
     let most = if offered("capture") { MOST_WITH_CAPTURE } else { MOST };
-    let mut text = Vec::new();
-    if File::from(input).take(most as u64 + 1).read_to_end(&mut text).is_err() {
+    // A caller that does not close its end must not keep this program. The read cannot be called off, so it gets a
+    // thread, which is left behind when the time is up: then there is only to end.
+    let (done, read) = mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = File::from(input).take(most as u64 + 1).read_to_end(&mut text);
+        _ = done.send(read.map(|_| text));
+    });
+    let Ok(Ok(text)) = read.recv_timeout(EXCHANGE.saturating_sub(start.elapsed())) else {
         return Incoming::Done(2);
-    }
+    };
+    // It has nothing left to do, and is gone before this program goes on as the window.
+    _ = reading.join();
     let request = match Request::read(&text, offered) {
         Ok(request) => request,
         Err(refusal) => {
@@ -61,9 +74,12 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     };
     let passed = std::env::current_exe()
         .map_err(Failed::NotSent)
-        .and_then(|file| pass_on(program, &file, &text, &request.id, EXCHANGE, Duration::from_secs(2)));
+        .and_then(|file| pass_on(program, &file, &text, &request.id, limit(&request), Duration::from_secs(2)));
     match passed {
-        Err(Failed::NotRunning) => Incoming::Mine(request.action, reply(request.id)),
+        Err(Failed::NotRunning) => {
+            let reply = reply(request.id.clone());
+            Incoming::Mine(request, reply)
+        }
         Ok(answer) => {
             reply(request.id).send(&answer);
             Incoming::Done(0)
