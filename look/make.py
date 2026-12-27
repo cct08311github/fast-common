@@ -24,7 +24,7 @@ def contrast(a, b):
 
 def plain(text):
     """Texts go as they are between quotes and into comments of one line."""
-    return type(text) is str and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text)
+    return type(text) is str and text != "" and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in text)
 
 
 def malformed(look):
@@ -33,13 +33,18 @@ def malformed(look):
             if not re.fullmatch("[a-z][a-z0-9_]*", name):
                 yield f"{name!r} is not a name"
             if not all(map(plain, [text] + (values if group in ("fonts", "keys") else []))):
-                yield f"{name!r} has a quote, a backslash or a control character, or no text"
+                yield f"{name!r} has a quote, a backslash, a control or format character, or no text"
     for name, (light, dark, _) in look["colors"].items():
         if not all(re.fullmatch("[0-9A-F]{6}", color) for color in (light, dark)):
             yield f"{name} is not two colors of six hex digits"
     for name, (size, _) in look["sizes"].items():
         if type(size) is not int:
             yield f"{name} is not a whole number"
+    for pairs in look["contrast"].values():
+        for front, backs in pairs:
+            for name in (front, *backs):
+                if name not in look["colors"]:
+                    yield f"contrast names {name!r}, which is no color"
 
 
 def too_weak(look):

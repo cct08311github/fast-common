@@ -20,7 +20,7 @@ There are two ways for the same text.
 An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The answer may be remembered together with the path, size and time of the program file. What is not listed in `actions` is not offered to the user.
 
 - **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
-- **Time**: 5 s for the whole exchange through the pipe, for the caller as for the receiver, which then ends the connection whatever has come, so that nobody can hold it; 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
+- **Time**: 5 s for the whole exchange through the pipe, for the caller as for the receiver, which then ends the connection whatever has come, so that no caller can hold it by sending or reading slowly; what the receiver itself does between the two should be short, as it keeps the place until then; 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
 - **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe, and lets that process take the front as every caller does (section 7). When that pipe cannot be used for 2 s, it answers with code 7 and opens no second window.
 
 ## 2. The text
@@ -75,7 +75,7 @@ An unknown code is a failure like any other. The numbers are given out here and 
 
 ## 5. Actions
 
-Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1; **a column counts Unicode code points**, not UTF-16 units.
+Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1, `total` from 0, all up to 2^53−1; whether there is such a place is for the receiver to see; **a column counts Unicode code points**, not UTF-16 units.
 
 A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` has 16 and `file_id` 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. Both come from **one** call of `GetFileInformationByHandleEx` with `FileIdInfo` on a handle of the file, and from no other function, because older ones give shorter numbers that do not agree with these:
 
@@ -117,7 +117,7 @@ All zeros or all `f` mean "not known", the same as leaving them out. Two files a
 
 **The panel of `show_results`** belongs to the search window of the caller, which sends `hide_results` when that window goes away. FastNotes also closes it by itself as soon as the window in front belongs neither to it nor to the program that asked, so that no notes stay on the screen when the caller has crashed. Locking closes it too.
 
-**`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. `width` and `height` are at least 1. The number of bytes must be exactly width × height × 3, so there is never any `=`; the product is worked out so that it cannot overflow, before memory is reserved for it. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
+**`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. `width` and `height` are at least 1. The number of bytes must be exactly width × height × 3, so there is never any `=`; the product is worked out so that it cannot overflow, and no memory is reserved by what `width` and `height` say. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
 
 **`capture` while the notes are locked**: what comes is encrypted for the inbox at once and nothing of it is shown. It is never written to a disk unencrypted, also not for a moment or into a log. A FastNotes that cannot do that answers with code 7 and keeps nothing; the caller then says that it was not taken over.
 

@@ -62,6 +62,10 @@ class Check(unittest.TestCase):
         self.line(CLASS.lower())
         self.assertNotEqual(self.check(), 0)
 
+    def test_no_cases_of_version_names(self):
+        self.names(lambda cases: cases.clear())
+        self.assertNotEqual(self.check(), 0)
+
     def test_case_without_b(self):
         self.names(lambda cases: cases[0].pop("b"))
         self.assertNotEqual(self.check(), 0)

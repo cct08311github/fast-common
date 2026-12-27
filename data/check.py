@@ -41,7 +41,9 @@ for kind in ("equal", "unequal"):
         need(same == (kind == "equal"), f"{kind}: {a!r} {b!r}")
 
 ids, pairs = set(), set()
-for case in json.loads((HERE / "version-names.json").read_text("utf-8"))["cases"]:
+names = json.loads((HERE / "version-names.json").read_text("utf-8"))["cases"]
+need(names, "there are no version name cases")
+for case in names:
     for key in ("id", "a", "b", "expect", "why"):
         need(isinstance(case.get(key), str) and case[key], f"case {case.get('id')}: {key} is missing or no text")
     name, pair = case["id"], frozenset((case["a"], case["b"]))

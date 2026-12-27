@@ -54,6 +54,33 @@ class Make(unittest.TestCase):
     def test_line_break(self):
         self.refused("a\nb")
 
+    def test_empty_text(self):
+        self.refused("")
+
+    def test_format_character(self):
+        self.refused("a \u202e b")
+
+    def test_empty_value(self):
+        before = self.made()
+        self.change(lambda look: look["keys"][next(iter(look["keys"]))].__setitem__(0, ""))
+        self.assertEqual(self.make(), 1)
+        self.assertEqual(self.made(), before)
+
+    def test_contrast_with_an_unknown_color(self):
+        before = self.made()
+        for place in (0, 1):
+            with self.subTest(place):
+                def change(look):
+                    pair = next(iter(look["contrast"].values()))[0]
+                    pair[place] = "no_such" if place == 0 else ["no_such"]
+
+                shutil.copy(HERE / "look.json", self.place)
+                self.change(change)
+                done = subprocess.run([sys.executable, "make.py"], cwd=self.place, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("'no_such', which is no color", done.stdout)
+                self.assertEqual(self.made(), before)
+
     def test_signs_of_xml_are_escaped(self):
         def change(look):
             look["colors"]["ink"][2] = look["sizes"]["text"][1] = "a < b & c"

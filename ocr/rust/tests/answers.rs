@@ -59,3 +59,96 @@ fn sizes() {
         assert_eq!(head(width, height), None);
     }
 }
+
+// The table of SPEC.md, section 1, for a picture of 400 × 100: far is 1,000.
+
+/// A line by its x, y, width, height, angle and sure, and by the text, start and end of each character.
+type Sent<'a> = ([f64; 6], Vec<(&'a [u8], f64, f64)>);
+
+const SOME: [f64; 6] = [-1.5, 2.0, 300.0, 20.0, 0.25, 0.75];
+
+fn sent((values, characters): &Sent) -> Vec<u8> {
+    let mut answer = vec![1];
+    answer.extend(1u32.to_le_bytes());
+    answer.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    answer.extend((characters.len() as u32).to_le_bytes());
+    for (text, start, end) in characters {
+        answer.push(text.len().try_into().unwrap());
+        answer.extend(*text);
+        answer.extend(start.to_le_bytes());
+        answer.extend(end.to_le_bytes());
+    }
+    answer
+}
+
+fn refused(answer: &[u8]) {
+    assert_eq!(lines(answer, 400, 100), Err(Wrong));
+}
+
+#[test]
+fn every_value_has_its_range() {
+    let with = |place: usize, v: f64| {
+        let mut line: Sent = (SOME, vec![(b"a", 0.0, 1.0)]);
+        match place {
+            0..6 => line.0[place] = v,
+            6 => line.1[0] = (b"a", v, 1000.0),
+            _ => line.1[0] = (b"a", 10.0, v),
+        }
+        sent(&line)
+    };
+    let ranges = [
+        (-1000.0, 1000.0),
+        (-1000.0, 1000.0),
+        (0.0, 1000.0),
+        (0.0, 1000.0),
+        (-7.0, 7.0),
+        (0.0, 1.0),
+        (0.0, 1000.0),
+        (10.0, 1000.0),
+    ];
+    for (place, (least, most)) in ranges.into_iter().enumerate() {
+        let (least, most): (f64, f64) = (least, most);
+        for value in [least, least.next_up(), most.next_down(), most] {
+            assert_eq!(lines(&with(place, value), 400, 100).map(|l| l.len()), Ok(1), "{place} {value}");
+        }
+        for value in [least.next_down(), most.next_up(), f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+            assert_eq!(lines(&with(place, value), 400, 100), Err(Wrong), "{place} {value}");
+        }
+    }
+}
+
+#[test]
+fn a_character_is_1_to_255_bytes_of_utf_8() {
+    let longest = [b'a'; 255];
+    let answer = sent(&(SOME, vec![(&longest, 0.0, 1.0)]));
+    assert_eq!(lines(&answer, 400, 100).unwrap()[0].text().as_bytes(), longest);
+    refused(&sent(&(SOME, vec![(b"", 0.0, 1.0)])));
+    let mut answer = sent(&(SOME, vec![(b"a", 0.0, 1.0)]));
+    // The byte of the text: after version, lines, six values, characters and length.
+    answer[1 + 4 + 6 * 8 + 4 + 1] = 0xff;
+    refused(&answer);
+}
+
+#[test]
+fn no_more_lines_or_characters_than_allowed_or_than_were_sent() {
+    // Zeros are a line that is in every range and has no characters.
+    let many = |claimed: u32, sent: usize| {
+        let mut answer = vec![0; 1 + 4 + sent * (6 * 8 + 4)];
+        answer[0] = 1;
+        answer[1..5].copy_from_slice(&claimed.to_le_bytes());
+        answer
+    };
+    assert_eq!(lines(&many(3000, 3000), 400, 100).map(|l| l.len()), Ok(3000));
+    refused(&many(3001, 3001));
+    refused(&many(3001, 1));
+    refused(&many(3000, 2999));
+
+    let of = |characters: usize| sent(&(SOME, vec![(b"a".as_slice(), 0.0, 1.0); characters]));
+    assert_eq!(lines(&of(10_000), 400, 100).unwrap()[0].characters.len(), 10_000);
+    refused(&of(10_001));
+    for claimed in [2, 10_000, 10_001, u32::MAX] {
+        let mut answer = of(1);
+        answer[1 + 4 + 6 * 8..][..4].copy_from_slice(&claimed.to_le_bytes());
+        refused(&answer);
+    }
+}
