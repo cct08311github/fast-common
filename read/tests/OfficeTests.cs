@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using Xunit;
 namespace Fast.Read.Tests;
 
@@ -326,6 +327,81 @@ public sealed class OfficeTests
     public void Refused_parts(string part, string reason) =>
         Assert.Equal($"refused {reason}", Blocks.Of(Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument word/document.xml")), ("word/document.xml", part)))[^2]);
 
+    /// <summary>A part of every kind that is read, each by its path.</summary>
+    private static byte[] EveryPart(string kind)
+    {
+        var word = Make.Word("", ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml", "r2 header header1.xml", "r3 footer footer1.xml",
+                "r4 footnotes footnotes.xml", "r5 endnotes endnotes.xml", "r6 comments comments.xml")),
+            ("word/styles.xml", Make.WordPart("styles", "")), ("word/header1.xml", Make.WordPart("hdr", "")), ("word/footer1.xml", Make.WordPart("ftr", "")),
+            ("word/footnotes.xml", Make.WordPart("footnotes", "")), ("word/endnotes.xml", Make.WordPart("endnotes", "")),
+            ("word/comments.xml", Make.WordPart("comments", "")));
+        if (kind == "Word") return word;
+        if (kind == "Workbook")
+        {
+            return Make.Workbook("<sheetData/>", links: "r9 connections connections.xml", more:
+                [("xl/connections.xml", Make.Sheet("connections", "")), ("xl/comments1.xml", Make.Sheet("comments", "")),
+                ("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml"))]);
+        }
+        return Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")),
+            ("ppt/slides/slide1.xml", Make.Slide("sld", "")),
+            ("ppt/slides/_rels/slide1.xml.rels", Make.Links("r1 notesSlide ../notes/n1.xml", "r2 comments ../comments/c1.xml")),
+            ("ppt/notes/n1.xml", Make.Slide("notes", "")), ("ppt/comments/c1.xml", Make.Slide("cmLst", "")));
+    }
+
+    private static byte[] Changed(byte[] file, string part, Func<string, string> change)
+    {
+        using var zip = new ZipArchive(new MemoryStream(file));
+        var parts = zip.Entries.Select(entry =>
+        {
+            using var reader = new StreamReader(entry.Open());
+            var content = reader.ReadToEnd();
+            return (entry.FullName, entry.FullName == part ? change(content) : content);
+        }).ToArray();
+        Assert.Contains(parts, p => p.FullName == part);
+        return Make.Zip(parts);
+    }
+
+    [Theory]
+    [InlineData("Word", "_rels/.rels")]
+    [InlineData("Word", "word/_rels/document.xml.rels")]
+    [InlineData("Word", "word/styles.xml")]
+    [InlineData("Word", "word/document.xml")]
+    [InlineData("Word", "word/header1.xml")]
+    [InlineData("Word", "word/footer1.xml")]
+    [InlineData("Word", "word/footnotes.xml")]
+    [InlineData("Word", "word/endnotes.xml")]
+    [InlineData("Word", "word/comments.xml")]
+    [InlineData("Workbook", "xl/workbook.xml")]
+    [InlineData("Workbook", "xl/styles.xml")]
+    [InlineData("Workbook", "xl/sharedStrings.xml")]
+    [InlineData("Workbook", "xl/worksheets/sheet1.xml")]
+    [InlineData("Workbook", "xl/comments1.xml")]
+    [InlineData("Workbook", "xl/connections.xml")]
+    [InlineData("Slides", "ppt/presentation.xml")]
+    [InlineData("Slides", "ppt/slides/slide1.xml")]
+    [InlineData("Slides", "ppt/notes/n1.xml")]
+    [InlineData("Slides", "ppt/comments/c1.xml")]
+    public void Each_part_begins_with_the_element_of_its_kind(string kind, string part)
+    {
+        Assert.DoesNotContain(Blocks.Of(EveryPart(kind)), line => line.StartsWith("refused"));
+        // Another namespace, as in the strict form, and another name.
+        static string Space(string content)
+        {
+            var at = content.IndexOf("='http", StringComparison.Ordinal);
+            return content.Insert(content.IndexOf('\'', at + 2), "/strict");
+        }
+        static string Name(string content)
+        {
+            var (open, close) = (content.IndexOfAny([' ', '/', '>']), content.LastIndexOf("</", StringComparison.Ordinal));
+            var named = content.Insert(content.LastIndexOf('>'), close < 0 ? "" : "x");
+            return named.Insert(open, "x");
+        }
+        foreach (var change in (Func<string, string>[])[Space, Name])
+            Assert.Contains("refused Unknown", Blocks.Of(Changed(EveryPart(kind), part, change)));
+    }
+
     [Fact]
     public void Too_deep() =>
         Assert.Contains("refused TooLarge", Blocks.Of(Make.Word(string.Concat(Enumerable.Repeat("<w:sdt>", 300)) + string.Concat(Enumerable.Repeat("</w:sdt>", 300)))));
@@ -356,6 +432,9 @@ public sealed class OfficeTests
     [InlineData("<row><c><f t='array' aca='&#160;'/></c></row>")]
     [InlineData("<row><c><f t='a b'/></c></row>")]
     [InlineData("<row><c><t>x</t></c></row>")]
+    [InlineData("<row><c t='s'><is><t>0</t></is></c></row>")]
+    [InlineData("<row><c><is><t>0</t></is></c></row>")]
+    [InlineData("<row><c t='str'><is><t>0</t></is></c></row>")]
     [InlineData("<row><c t='inlineStr'><is/><t/></c></row>")]
     [InlineData("<row><c t='inlineStr'><is><is/></is></c></row>")]
     [InlineData("<row><c t='inlineStr'><v>a</v><is/></c></row>")]

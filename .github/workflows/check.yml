@@ -106,7 +106,7 @@ jobs:
           persist-credentials: false
       - id: identity
         env:
-          INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/check-runtime.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
+          INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/check-runtime.ps1', 'sandbox/own-flags.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
         run: |
           if (-not $env:ImageVersion -or $env:INPUTS -notmatch '^[0-9a-f]{64}$') { throw 'Missing build inputs.' }
           $inputs = [Text.Encoding]::UTF8.GetBytes("$env:GITHUB_REF $env:ImageVersion $env:INPUTS")

@@ -46,6 +46,8 @@ $models = "$Output/rapidocr-3.10.1.zip"
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
 if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
 if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
+# Without what an earlier version has unpacked there.
+if (Test-Path -LiteralPath "$Output/rapidocr") { Remove-Item -LiteralPath "$Output/rapidocr" -Recurse -Force }
 Expand-Archive $models "$Output/rapidocr" -Force
 Copy-Item "$Output/rapidocr/rapidocr/models/PP-OCRv6_det_small.onnx", "$Output/rapidocr/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
 

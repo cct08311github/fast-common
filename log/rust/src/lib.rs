@@ -21,6 +21,8 @@ use line::{Line, Stamp};
 
 /// A larger file is put aside when the program starts.
 const PUT_ASIDE: u64 = 128 * 1024;
+/// With a file that is still larger once it is open, one that could not be put aside, a run notes no errors.
+const TOO_LARGE: u64 = 1024 * 1024;
 /// How many errors one run may note. Crashes always are.
 const MOST_ERRORS: u32 = 200;
 /// How many different errors are counted, instead of noted each time.
@@ -204,6 +206,8 @@ impl Log {
         }
         let mut open = OpenOptions::new();
         let file = open_real(open.append(true).create(true), &path)?;
+        // As if the run had noted all that it may: the first error gets the line that says so.
+        let noted = if file.metadata().is_ok_and(|about| about.len() > TOO_LARGE) { MOST_ERRORS } else { 0 };
         let log = Log {
             file,
             running: open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok(),
@@ -211,7 +215,7 @@ impl Log {
             #[cfg(windows)]
             image: windows::Image::of_program(),
             // Room for all of it now: `error` is also called when no memory is left.
-            seen: Mutex::new((Vec::with_capacity(MOST_COUNTED), 0)),
+            seen: Mutex::new((Vec::with_capacity(MOST_COUNTED), noted)),
         };
         Ok(log.begin())
     }

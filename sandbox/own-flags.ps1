@@ -4,7 +4,8 @@
 # RUSTUP_TOOLCHAIN goes before rust-toolchain.toml. The variables for C and C++ are read by the CMake of
 # ocr/build-runtime.ps1 and by the cc crate, also with HOST_ or TARGET_ in front or the name of a target behind.
 # The cc crate has settings of its own that start with CRATE_CC_.
-# CMake also takes defaults from variables of its own, such as for the toolchain, the generator and the build type.
+# CMake also takes defaults from variables of its own, such as for the toolchain, the generator and the build type, and
+# the programs and flags for resources (RC) and assembly (ASM, also of a dialect). ml64 reads ML.
 # The settings file of this repository must be there and be read: the build must start in the repository or below it.
 # Nor may Cargo have another settings file: one can turn off what [profile.release] says, and the finished files would
 # not show it.
@@ -16,7 +17,7 @@
 param([string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
-    $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*)$' -or
+    $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*|RC|RCFLAGS|ML|ASMFLAGS|ASM([_-].+)?)$' -or
     $_.Name -match '^((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_.+)?$'
 } | ForEach-Object Name | Sort-Object
 if ($set) { throw "Unset $($set -join ', ') first." }

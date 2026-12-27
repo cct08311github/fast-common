@@ -7,6 +7,7 @@ Each script starts one pwsh for all of its cases, as starting it is slow. Withou
 import json
 import os
 import re
+import posixpath
 import shutil
 import struct
 import subprocess
@@ -85,7 +86,7 @@ COMPILER = {"said": told(), "code": 0}
 def clean_environment():
     """Without what own-flags.ps1 refuses, which a computer that builds may have."""
     return {name: value for name, value in os.environ.items()
-            if not re.match("(?i)(CARGO_|CMAKE_|CRATE_CC_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
+            if not re.match("(?i)(CARGO_|CMAKE_|CRATE_CC_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|RC(FLAGS)?$|ML$|ASMFLAGS$|ASM($|[_-])|"
                             "((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_|$))", name)}
 
 
@@ -288,7 +289,8 @@ VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC
              "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "HOST_CC", "HOST_CXXFLAGS", "TARGET_AR",
              "TARGET_CFLAGS", "CC_x86_64-pc-windows-msvc", "CFLAGS_x86_64_pc_windows_msvc",
              "TARGET_LDFLAGS_x86_64-pc-windows-msvc", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR", "CMAKE_BUILD_TYPE",
-             "ARFLAGS", "HOST_ARFLAGS", "TARGET_ARFLAGS", "ARFLAGS_x86_64-pc-windows-msvc", "CRATE_CC_NO_DEFAULTS")
+             "ARFLAGS", "HOST_ARFLAGS", "TARGET_ARFLAGS", "ARFLAGS_x86_64-pc-windows-msvc", "CRATE_CC_NO_DEFAULTS",
+             "RC", "RCFLAGS", "ASM", "ASMFLAGS", "ASM_MASM", "ASM_NASMFLAGS", "ASM-ATT", "ML")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
          "without_windows.dll", "other.dll", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
          "deps/fast_sandbox.dll.lib", "deps/fast_sandbox_other.dll", "deps/without_com-0123456789abcdef.lib",
@@ -353,20 +355,23 @@ class Output(unittest.TestCase):
 # Stands in for everything that a pack.ps1 takes from outside, and notes at each publish which finished names are there.
 # With Fail the publish of the folder of that name fails.
 PACK = r"""
-param([string]$Script, [string]$Log, [string]$Fail)
+param([string]$Script, [string]$Log, [string]$Fail, [string]$Runtime)
 # The stand-in of the driver is for own-flags.ps1 alone, and Compress-Archive asks for more than it knows.
 Remove-Item Function:Test-Path
 # A warning would be printed among the results; what it warns of, the test sees for itself.
 $global:WarningPreference = $WarningPreference = 'SilentlyContinue'
 $global:log = $Log
 $global:fail = $Fail
-function global:cargo { $global:LASTEXITCODE = 0 }
+function global:cargo {
+    Add-Content -LiteralPath $global:log "cargo|$($args -join ' ')"
+    $global:LASTEXITCODE = 0
+}
 function global:dotnet {
     $from = Split-Path $args[1] -Leaf
     $to = $args[[array]::IndexOf($args, '-o') + 1]
     $there = 'FastOcr', 'FastPage', 'FastProbe', 'FastProbe.zip' |
         Where-Object { Microsoft.PowerShell.Management\Test-Path -LiteralPath "artifacts/$_" }
-    Add-Content -LiteralPath $global:log "$to|$($there -join ',')"
+    Add-Content -LiteralPath $global:log "dotnet|$to|$($there -join ',')"
     New-Item "$to/licenses" -ItemType Directory -Force | Out-Null
     foreach ($name in 'FastOcr.exe', 'FastPage.exe', 'FastProbe.exe', 'pdfium.dll') { Set-Content "$to/$name" $from }
     $global:LASTEXITCODE = [int]((Split-Path $to -Leaf) -eq $global:fail)
@@ -383,14 +388,24 @@ function global:Expand-Archive($Path, $To) {
 function global:Invoke-WebRequest { throw 'Nothing is downloaded here.' }
 # The sums that the scripts expect of the downloads; any two other files are alike.
 function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algorithm) {
-    $sum = switch (Split-Path "$Path$LiteralPath" -Leaf) {
+    $leaf = Split-Path "$Path$LiteralPath" -Leaf
+    # The PDFium beside the licences has a folder of its own.
+    if ($leaf -eq 'pdfium.dll' -and (Split-Path (Split-Path "$Path$LiteralPath") -Leaf) -eq 'bin') { $leaf = 'licensed' }
+    $sum = if ($global:fail -eq "sum of $leaf") { 'other' } else { switch ($leaf) {
         'rapidocr-3.10.1.zip' { '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d' }
         'pdfium-8230.tgz' { '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa' }
-        default { 'same' }
-    }
+        default { 'a' * 64 }
+    } }
     [pscustomobject]@{ Path = "$Path$LiteralPath"; Hash = $sum }
 }
-& $Script
+if ($Runtime) { & $Script -RuntimeSha256 $Runtime } else { & $Script }
+"""
+# Stands in for a script that pack.ps1 calls: notes the call, and fails if this one is to.
+STUB = r"""
+$name = [IO.Path]::GetFileNameWithoutExtension($PSCommandPath)
+$said = @($args | ForEach-Object { $_ -join ',' })
+Add-Content -LiteralPath $global:log "$name|$($said -join ' ')"
+if ($global:fail -in $name, "$name $(Split-Path $said[-1] -Leaf)") { throw "$name refuses." }
 """
 # The licences that probe/pack.ps1 takes from the packages.
 PACKAGED = ("skiasharp.nativeassets.win32/3.119.4/LICENSE.txt",
@@ -399,11 +414,51 @@ PACKAGED = ("skiasharp.nativeassets.win32/3.119.4/LICENSE.txt",
             "microsoft.dotnet.ilcompiler/10.0.16/THIRD-PARTY-NOTICES.TXT")
 
 
-class Pack(unittest.TestCase):
-    """The pack.ps1 files run in made up repositories, in which the other scripts do nothing."""
+def ocr_calls(runtime):
+    return ["own-flags -Builds fast_sandbox,without_com", runtime, "check-reader artifacts/ort/onnxruntime.dll",
+            "cargo build --locked --release -p fast-sandbox -p without-com",
+            "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastOcr.part",
+            "check-flags -DotNet -File artifacts/FastOcr.part/FastOcr.exe"]
 
-    # The folder that fails, for each of them the last one that is published.
-    SCRIPTS = {"ocr": "FastOcr.part", "page": "FastPage.part", "probe": "reader"}
+
+class Pack(unittest.TestCase):
+    """The pack.ps1 files run in made up repositories, in which the other scripts only note that they were called."""
+
+    # What each run calls, in this order.
+    CALLS = {
+        "page": ["own-flags -Builds without_com,without_windows",
+                 "cargo build --locked --release -p without-com -p without-windows",
+                 "check-flags -File target/release/without_windows.dll", "dotnet artifacts/FastPage.part",
+                 "check-flags -DotNet -File artifacts/FastPage.part/FastPage.exe"],
+        "probe": ["own-flags -Builds fast_sandbox,without_com",
+                  "cargo build --locked --release -p fast-sandbox -p without-com",
+                  "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastProbe.part/FastProbe",
+                  "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/FastProbe.exe",
+                  "dotnet artifacts/FastProbe.part/FastProbe/reader",
+                  "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/FastProbe.Reader.exe"],
+        "ocr": ocr_calls("build-runtime -Output artifacts"),
+        # With the sum of a runtime that was built before.
+        "ocr-given": ocr_calls("check-runtime artifacts/ort/onnxruntime.dll"),
+    }
+
+    # What is made to fail, and what is said then.
+    FAILURES = {
+        "page": {"FastPage.part": "The build of FastPage failed", "own-flags": "own-flags refuses",
+                 "check-flags without_windows.dll": "check-flags refuses", "check-flags FastPage.exe": "check-flags refuses",
+                 "sum of pdfium-8230.tgz": "does not have the expected checksum",
+                 "sum of licensed": "The licences belong to another PDFium"},
+        "probe": {"reader": "The build of reader failed", "own-flags": "own-flags refuses",
+                  "check-flags fast_sandbox.dll": "check-flags refuses", "check-flags FastProbe.exe": "check-flags refuses",
+                  "check-flags FastProbe.Reader.exe": "check-flags refuses"},
+        "ocr": {"FastOcr.part": "The build of FastOcr failed", "own-flags": "own-flags refuses",
+                "build-runtime": "build-runtime refuses", "check-reader": "check-reader refuses",
+                "check-flags fast_sandbox.dll": "check-flags refuses", "check-flags FastOcr.exe": "check-flags refuses",
+                "sum of rapidocr-3.10.1.zip": "does not have the expected checksum"},
+        "ocr-given": {"check-runtime": "check-runtime refuses"},
+    }
+
+    # ocr/pack.ps1 asks Visual Studio by the path of a program, which can be made up only outside of Windows.
+    NO_OCR = "vswhere.exe cannot be made up on Windows"
 
     @classmethod
     def setUpClass(cls):
@@ -411,11 +466,12 @@ class Pack(unittest.TestCase):
         cls.folder = folder
         (folder / "pack.ps1").write_text(PACK, "utf-8")
         cases = []
-        for tool, last in cls.SCRIPTS.items():
-            # ocr/pack.ps1 asks Visual Studio by the path of a program, which can be made up only outside of Windows.
+        for kind in cls.CALLS:
+            tool = kind.split("-")[0]
             if tool == "ocr" and os.name == "nt":
                 continue
-            for name, fail in ((tool, ""), (f"{tool}-fails", last)):
+            for number, fail in enumerate(("", *cls.FAILURES[kind])):
+                name = f"{kind}-{number}" if fail else kind
                 repository = folder / name
 
                 def put(path, content="made up", at=repository):
@@ -424,7 +480,7 @@ class Pack(unittest.TestCase):
 
                 for script in ("sandbox/own-flags.ps1", "sandbox/check-flags.ps1", "sandbox/check-reader.ps1",
                                "ocr/check-runtime.ps1", "ocr/build-runtime.ps1"):
-                    put(script, "")
+                    put(script, STUB)
                 (repository / tool).mkdir(exist_ok=True)
                 shutil.copy(HERE.parent / tool / "pack.ps1", repository / tool)
                 put("ocr/licenses/README.txt")
@@ -434,7 +490,9 @@ class Pack(unittest.TestCase):
                 put("target/release/without_windows.dll")
                 for file in ("ort/onnxruntime.dll", "rapidocr-3.10.1.zip", "pdfium-8230.tgz"):
                     put(f"artifacts/{file}")
-                # What an earlier run has left under the finished names and beside them.
+                # What an earlier run has unpacked, and left under the finished names and beside them.
+                for file in ("pdfium/licenses/stale.txt", "rapidocr/stale.txt"):
+                    put(f"artifacts/{file}")
                 for file in ("FastOcr", "FastOcr.part", "FastPage", "FastPage.part", "FastProbe", "FastProbe.part"):
                     if file.lower().startswith(f"fast{tool}"):
                         put(f"artifacts/{file}/old.txt")
@@ -449,49 +507,77 @@ class Pack(unittest.TestCase):
                 runtime.chmod(0o755)
                 cases.append({"name": name, "script": str(folder / "pack.ps1"), "cwd": str(repository), "real": True,
                               "arguments": {"Script": str(repository / tool / "pack.ps1"),
-                                            "Log": str(repository / "published.txt"), "Fail": fail},
+                                            "Log": str(repository / "calls.txt"), "Fail": fail,
+                                            "Runtime": "a" * 64 if kind == "ocr-given" else ""},
                               "env": {"ProgramFiles(x86)": str(repository / "vs"),
                                       "NUGET_PACKAGES": str(repository / "packages")}, "compiler": COMPILER})
         cls.results = run(folder, cases)
 
-    def published(self, name):
-        return [line.split("|") for line in (self.folder / name / "published.txt").read_text("utf-8").splitlines()]
+    def calls(self, name):
+        """The calls of a run, with the paths as seen from its repository."""
+        repository = (self.folder / name).as_posix() + "/"
+
+        def short(word):
+            word = word.replace("\\", "/").replace(repository, "")
+            return posixpath.normpath(word) if "/" in word else word
+
+        calls = []
+        for line in (self.folder / name / "calls.txt").read_text("utf-8").splitlines():
+            program, said, *there = line.split("|")
+            # Nothing has a finished name while something is still being built.
+            self.assertIn(there, ([], [""]), line)
+            calls.append(f"{program} {' '.join(map(short, said.split(' ')))}")
+        return calls
 
     def made(self, name):
         """What is in artifacts under a finished name or beside one."""
         return sorted(path.name for path in (self.folder / name / "artifacts").glob("Fast*"))
 
-    def test_the_names_come_last(self):
-        for tool in self.SCRIPTS:
-            if tool not in self.results:
-                continue
-            with self.subTest(tool):
-                result = self.results[tool]
-                self.assertTrue(result["passed"], result["said"])
-                for to, there in self.published(tool):
-                    self.assertIn(".part", to)
-                    self.assertEqual(there, "", to)
-        self.assertEqual(self.made("page"), ["FastPage"])
-        self.assertEqual(self.made("probe"), ["FastProbe", "FastProbe.zip"])
-        for folder in ("page/artifacts/FastPage", "probe/artifacts/FastProbe"):
-            self.assertFalse((self.folder / folder / "old.txt").exists(), folder)
+    def succeeds(self, kind, made):
+        result = self.results[kind]
+        self.assertTrue(result["passed"], result["said"])
+        self.assertEqual(self.calls(kind), self.CALLS[kind])
+        self.assertEqual(self.made(kind), made)
+        self.assertFalse((self.folder / kind / "artifacts" / made[0] / "old.txt").exists())
+
+    def fails(self, kind):
+        for number, (fail, said) in enumerate(self.FAILURES[kind].items(), 1):
+            with self.subTest(fail):
+                name = f"{kind}-{number}"
+                self.assertFalse(self.results[name]["passed"], self.results[name]["said"])
+                self.assertIn(said, self.results[name]["said"])
+                self.assertEqual(self.made(name), [])
+
+    def test_page(self):
+        self.succeeds("page", ["FastPage"])
+        licenses = self.folder / "page" / "artifacts" / "FastPage" / "licenses" / "pdfium"
+        self.assertEqual(sorted(path.name for path in licenses.iterdir()), ["LICENSE"])
+
+    def test_probe(self):
+        self.succeeds("probe", ["FastProbe", "FastProbe.zip"])
         with zipfile.ZipFile(self.folder / "probe" / "artifacts" / "FastProbe.zip") as packed:
             names = [name.replace("\\", "/") for name in packed.namelist()]
         self.assertIn("FastProbe/FastProbe.exe", names)
         self.assertEqual({name.split("/")[0] for name in names}, {"FastProbe"})
-        if "ocr" in self.results:
-            self.assertEqual(self.made("ocr"), ["FastOcr"])
-            self.assertTrue((self.folder / "ocr" / "artifacts" / "FastOcr" / "msvcp140.dll").is_file())
 
-    def test_a_run_that_fails_leaves_nothing(self):
-        for tool in self.SCRIPTS:
-            name = f"{tool}-fails"
-            if name not in self.results:
-                continue
-            with self.subTest(tool):
-                self.assertFalse(self.results[name]["passed"], self.results[name]["said"])
-                self.assertIn("The build of", self.results[name]["said"])
-                self.assertEqual(self.made(name), [])
+    @unittest.skipIf(os.name == "nt", NO_OCR)
+    def test_ocr(self):
+        for kind in ("ocr", "ocr-given"):
+            with self.subTest(kind):
+                self.succeeds(kind, ["FastOcr"])
+                self.assertTrue((self.folder / kind / "artifacts" / "FastOcr" / "msvcp140.dll").is_file())
+                self.assertFalse((self.folder / kind / "artifacts" / "rapidocr" / "stale.txt").exists())
+
+    def test_a_page_run_that_fails_leaves_nothing(self):
+        self.fails("page")
+
+    def test_a_probe_run_that_fails_leaves_nothing(self):
+        self.fails("probe")
+
+    @unittest.skipIf(os.name == "nt", NO_OCR)
+    def test_an_ocr_run_that_fails_leaves_nothing(self):
+        for kind in ("ocr", "ocr-given"):
+            self.fails(kind)
 
 
 class OwnFlags(unittest.TestCase):
@@ -534,7 +620,7 @@ class OwnFlags(unittest.TestCase):
         case("from-above", start="up")
         case("from-beside", start="up/repo-other")
         case("no-own-file", own=False)
-        case("alike-variables", env={"ARCH": "x", "CCACHE_DIR": "x", "CMAKEX": "x"})
+        case("alike-variables", env={"ARCH": "x", "CCACHE_DIR": "x", "CMAKEX": "x", "ASMX": "x", "RCX": "x", "MLX": "x"})
         case("relative-home", ["up/repo/sub/kept/config.toml"], "up/repo/sub", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)

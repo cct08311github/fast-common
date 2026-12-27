@@ -19,11 +19,12 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     {
         var links = Links.Of(package, main, limits);
         if (links.Only(package, "styles") is { } styles) ReadStyles(styles);
-        Story(SectionKind.Body, main);
-        foreach (var (kind, section) in ((string, SectionKind)[])
-            [("header", SectionKind.Header), ("footer", SectionKind.Footer), ("footnotes", SectionKind.Footnotes), ("endnotes", SectionKind.Endnotes), ("comments", SectionKind.Comments)])
+        Story(SectionKind.Body, main, "document");
+        foreach (var (kind, section, element) in ((string, SectionKind, string)[])
+            [("header", SectionKind.Header, "hdr"), ("footer", SectionKind.Footer, "ftr"), ("footnotes", SectionKind.Footnotes, "footnotes"),
+                ("endnotes", SectionKind.Endnotes, "endnotes"), ("comments", SectionKind.Comments, "comments")])
         {
-            foreach (var (_, part) in links.Inside(package, kind)) Story(section, part);
+            foreach (var (_, part) in links.Inside(package, kind)) Story(section, part, element);
         }
     }
 
@@ -46,7 +47,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
             if (!styles.TryAdd(id, said) && styles[id] != said) throw RefusedException.Damaged;
         }
 
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("styles", W), reader =>
         {
             if (forms.Skips(reader) || reader.NamespaceURI != W) return;
             if (reader.LocalName == "tblStylePr") inPart = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
@@ -78,21 +79,14 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     private static byte Level(XmlReader reader) => Xml.Number(reader.GetAttribute("val", W), 9) is >= 0 and < 9 and var level ? (byte)(level + 1) : (byte)0;
 
     /// <summary>One part with paragraphs and tables.</summary>
-    private void Story(SectionKind kind, string part)
+    private void Story(SectionKind kind, string part, string element)
     {
         answer.Section(kind, part);
         var links = Links.Of(package, part, limits);
         var forms = Forms();
         var story = new Story(answer, _styles, links, kind, part);
-        var (root, understood) = (true, false);
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is(element, W), reader =>
         {
-            if (root && reader.NodeType == XmlNodeType.Element)
-            {
-                understood = reader.NamespaceURI == W;
-                root = false;
-            }
-            if (!understood && !root) throw new RefusedException(Refusal.Unknown);
             if (!forms.Skips(reader)) story.Take(reader);
         });
     }

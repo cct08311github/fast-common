@@ -78,6 +78,31 @@ fn the_file_does_not_grow_without_end() {
 }
 
 #[test]
+fn a_file_that_stays_too_large_gets_no_more_errors() {
+    for (size, full) in [(TOO_LARGE, false), (TOO_LARGE + 1, true)] {
+        let folder = folder();
+        let logs = folder.join("Logs");
+        // Another program has it open, and a folder stands where it would be put aside: it stays on every system.
+        let other = Log::open(&folder, "1").unwrap();
+        fs::create_dir_all(logs.join("errors.previous.log/in-the-way")).unwrap();
+        fs::OpenOptions::new().write(true).open(logs.join("errors.log")).unwrap().set_len(size).unwrap();
+        let log = Log::open(&folder, "1").unwrap();
+        for at in 0..3 {
+            log.error("Draw", 1.into(), "a.rs", at);
+        }
+        log.crash(|line| line.word("stage", "Panic"));
+        drop(other);
+        let text = fs::read(logs.join("errors.log")).unwrap();
+        let added: Vec<_> =
+            std::str::from_utf8(&text[size as usize..]).unwrap().lines().map(|line| &line[25..]).collect();
+        let kinds: Vec<_> = added.iter().map(|line| line.split(' ').nth(1).unwrap()).collect();
+        let expected: &[&str] =
+            if full { &["kind=full", "kind=crash"] } else { &["kind=error", "kind=error", "kind=error", "kind=crash"] };
+        assert_eq!(kinds, expected);
+    }
+}
+
+#[test]
 fn a_run_without_an_end_is_noted_by_the_next() {
     let folder = folder();
     drop(Log::open(&folder, "1").unwrap());

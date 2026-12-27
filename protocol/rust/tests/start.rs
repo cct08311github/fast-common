@@ -26,6 +26,19 @@ impl Drop for Running {
     }
 }
 
+/// A copy of the program, removed also when an assertion fails.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        // It may still be ending.
+        let start = Instant::now();
+        while std::fs::remove_file(&self.0).is_err() && self.0.exists() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 /// The program that has become the window, for which there is no handle here. It ends on the request "end".
 struct Window;
 
@@ -110,10 +123,10 @@ fn a_program_is_started_once_and_then_asked() {
     // The number keeps a file that an earlier run has left, and that is still held, out of the way.
     let copy = peer().with_file_name(format!("peer-copy-{}.exe", std::process::id()));
     _ = std::fs::remove_file(&copy);
-    std::fs::copy(peer(), &copy).unwrap();
-    assert_eq!(start_with(&copy, &under("copy-4")).unwrap().code, Code::BUSY);
-    // It may still be ending.
-    _ = std::fs::remove_file(&copy);
+    let copy = Removed(copy);
+    std::fs::copy(peer(), &copy.0).unwrap();
+    assert_eq!(start_with(&copy.0, &under("copy-4")).unwrap().code, Code::BUSY);
+    drop(copy);
     // What it does not offer is refused in the same way.
     let find = Request { id: "r2".into(), action: Action::Find(Find { text: None, folder: None }) };
     assert_eq!(start_with(&peer(), &find).unwrap().code, Code::ACTION);

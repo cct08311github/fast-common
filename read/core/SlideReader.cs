@@ -7,6 +7,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
 {
     private const string P = "http://schemas.openxmlformats.org/presentationml/2006/main";
     private const string A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    /// <summary>That of the comments since 2021.</summary>
+    private const string P2018 = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 
     private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main");
 
@@ -15,15 +17,9 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         // The caller (Document.cs) has sent the document block already, so notes can go out as they come.
         var links = Links.Of(package, main, limits);
         var order = new List<string>();
-        var root = true;
         var forms = Forms();
-        Xml.Read(package, main, limits, reader =>
+        Xml.Read(package, main, limits, root => root.Is("presentation", P), reader =>
         {
-            if (root && reader.NodeType == XmlNodeType.Element)
-            {
-                if (!reader.Is("presentation", P)) throw new RefusedException(Refusal.Unknown);
-                root = false;
-            }
             if (forms.Skips(reader) || reader.NodeType != XmlNodeType.Element) return;
             if (reader.Is("sldId", P) && reader.GetAttribute("id", Xml.Office) is { } id) order.Add(id);
         });
@@ -43,7 +39,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         answer.Section(SectionKind.Comments, name);
         var (inText, runs) = (false, new Runs());
         var forms = Forms();
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("cmLst", P) || root.Is("cmLst", P2018), reader =>
         {
             if (forms.Skips(reader)) return;
             // Comments are a plain text, or since 2021 paragraphs as on a slide.
@@ -64,13 +60,12 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         List<Run>? cell = null;
         var (inText, first, depth, begun, title) = (false, false, (byte)0, false, false);
         string? target = null;
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is(kind == SectionKind.Slide ? "sld" : "notes", P), reader =>
         {
             var start = reader.NodeType == XmlNodeType.Element;
             if (!begun && start)
             {
                 begun = true;
-                if (!reader.Is(kind == SectionKind.Slide ? "sld" : "notes", P)) throw new RefusedException(Refusal.Unknown);
                 answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
             }
             if (forms.Skips(reader)) return;

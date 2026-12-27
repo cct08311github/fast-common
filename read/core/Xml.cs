@@ -20,16 +20,26 @@ internal static class Xml
     };
 
     /// <summary>Hands every element, text and end of the part to <paramref name="use"/>, and turns bad XML into a refusal.</summary>
-    public static void Read(Package package, string part, Limits limits, Action<XmlReader> use)
+    /// <param name="root">
+    /// Whether the first element is that of the kind of the part. Another one, also in the strict form, would be read
+    /// as an empty part.
+    /// </param>
+    public static void Read(Package package, string part, Limits limits, Func<XmlReader, bool> root, Action<XmlReader> use)
     {
         try
         {
             var settings = Settings.Clone();
             settings.MaxCharactersInDocument = limits.Part;
             using var reader = XmlReader.Create(package.Open(part), settings);
+            var rooted = false;
             while (reader.Read())
             {
                 if (reader.Depth > Limits.Depth) throw new RefusedException(Refusal.TooLarge);
+                if (!rooted && reader.NodeType == XmlNodeType.Element)
+                {
+                    rooted = true;
+                    if (!root(reader)) throw new RefusedException(Refusal.Unknown);
+                }
                 use(reader);
             }
         }
@@ -205,7 +215,7 @@ internal sealed class Links
     {
         const string space = "http://schemas.openxmlformats.org/package/2006/relationships";
         var links = new Links();
-        Xml.Read(package, file, limits, reader =>
+        Xml.Read(package, file, limits, root => root.Is("Relationships", space), reader =>
         {
             if (reader.NodeType != XmlNodeType.Element || !reader.Is("Relationship", space)) return;
             if (reader.GetAttribute("Id") is not { } id || reader.GetAttribute("Target") is not { } target) return;

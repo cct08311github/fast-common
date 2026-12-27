@@ -27,6 +27,8 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 $pdfium = "$Output/pdfium-8230.tgz"
 if (-not (Test-Path $pdfium)) { Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz' -OutFile $pdfium }
 if ((Get-FileHash $pdfium -Algorithm SHA256).Hash -ne '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa') { Remove-Item $pdfium; throw 'The download with the licences does not have the expected checksum.' }
+# Without what an earlier version has unpacked there, such as a licence that no longer belongs to it.
+if (Test-Path -LiteralPath "$Output/pdfium") { Remove-Item -LiteralPath "$Output/pdfium" -Recurse -Force }
 New-Item "$Output/pdfium" -ItemType Directory -Force | Out-Null
 tar -xf $pdfium -C "$Output/pdfium"
 if ($LASTEXITCODE -ne 0) { throw 'The licences cannot be unpacked.' }

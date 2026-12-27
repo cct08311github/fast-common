@@ -53,7 +53,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         if (Links.Of(package, main, limits).Only(package, "connections") is not { } part) return;
         var name = "";
         var forms = Forms();
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("connections", S), reader =>
         {
             if (forms.Skips(reader)) return;
             if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
@@ -68,19 +68,13 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var sheets = new List<(string, string, SectionMarks)>();
         var names = new List<string>();
         StringBuilder? defined = null;
-        var root = true;
         var position = new Place();
         // At most each namespace of the part once, so no larger than the part itself and without a limit of its own.
         var unknown = new List<string>();
         // Excel names the folder of the file in a choice without a fallback; it changes with every move and is no content.
         var forms = new Alternatives(unknown.Add) { IgnoresFolder = true };
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("workbook", S), reader =>
         {
-            if (root && reader.NodeType == XmlNodeType.Element)
-            {
-                if (!reader.Is("workbook", S)) throw new RefusedException(Refusal.Unknown);
-                root = false;
-            }
             NoElementInText(reader, defined is not null);
             if (forms.Skips(reader)) return;
             position.Note(reader, forms);
@@ -109,7 +103,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var used = new List<int>();
         var position = new Place();
         var forms = Forms();
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("styleSheet", S), reader =>
         {
             if (forms.Skips(reader)) return;
             position.Note(reader, forms);
@@ -146,7 +140,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var text = new TextOfItem();
         var full = false;
         var forms = Forms();
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("sst", S), reader =>
         {
             NoElementInText(reader, text.InText);
             if (full || forms.Skips(reader)) return;
@@ -170,7 +164,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var text = new TextOfItem();
         var (cell, position) = ("", new Place());
         var forms = Forms();
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("comments", S), reader =>
         {
             NoElementInText(reader, text.InText);
             if (forms.Skips(reader)) return;
@@ -228,7 +222,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             row.Add(MakeCell(column, taken && !hasValue ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column });
         }
 
-        Xml.Read(package, part, limits, reader =>
+        Xml.Read(package, part, limits, root => root.Is("worksheet", S), reader =>
         {
             NoElementInText(reader, into is not null || inner.InText);
             if (forms.Skips(reader)) return;
@@ -307,7 +301,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 default:
                     if (inCell && start && reader.LocalName == "is")
                     {
-                        if (hasIs) throw RefusedException.Damaged;
+                        // In a cell of another kind it would pass for the stored value, such as the index of a shared text.
+                        if (hasIs || kind != "inlineStr") throw RefusedException.Damaged;
                         hasIs = true;
                     }
                     if (inCell && inner.Take(reader, "is", position.Depth))
