@@ -4,9 +4,10 @@ $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastPage"
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
+# Not while publishing: for one system it needs packages that a lock file does not have.
 dotnet restore "$PSScriptRoot/reader" --locked-mode
 if ($LASTEXITCODE -ne 0) { throw 'The packages are not the ones in the lock file.' }
-dotnet publish "$PSScriptRoot/reader" --no-restore -c Release -r win-x64 -o $folder
+dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 
 # The package has PDFium, but not its licences and those of what is compiled into it.

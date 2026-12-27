@@ -6,9 +6,10 @@ $folder = "$Output/FastProbe"
 cargo build --locked --release -p fast-sandbox -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 foreach ($part in @{ project = 'app'; to = $folder }, @{ project = 'reader'; to = "$folder/reader" }) {
+    # Not while publishing: for one system it needs packages that a lock file does not have.
     dotnet restore "$root/probe/$($part.project)" --locked-mode
     if ($LASTEXITCODE -ne 0) { throw 'The packages are not the ones in the lock file.' }
-    dotnet publish "$root/probe/$($part.project)" --no-restore -c Release -r win-x64 -o $part.to
+    dotnet publish "$root/probe/$($part.project)" -c Release -r win-x64 -o $part.to
     if ($LASTEXITCODE -ne 0) { throw "The build of $($part.project) failed." }
 }
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME/.nuget/packages" }
