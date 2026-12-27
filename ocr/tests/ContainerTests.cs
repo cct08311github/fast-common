@@ -142,12 +142,17 @@ public sealed class ContainerTests(ITestOutputHelper log)
             }
             // The whole copy starts, so what fails below is not that the container cannot read it.
             Assert.Equal(0u, (await Run(copy, name, kind, [])).Code);
-            var network = Path.Combine(copy, "PP-OCRv6_rec_small.onnx");
-            Assert.True(File.Exists(network));
-            File.Delete(network);
-            var outcome = await Run(copy, name, kind, []);
-            Assert.Equal(3u, outcome.Code);
-            Assert.Empty(outcome.Output);
+            // Each network in turn, with the other one there.
+            foreach (var one in new[] { "det", "rec" })
+            {
+                var network = Path.Combine(copy, $"PP-OCRv6_{one}_small.onnx");
+                Assert.True(File.Exists(network));
+                File.Move(network, network + ".away");
+                var outcome = await Run(copy, name, kind, []);
+                Assert.True(outcome.Code == 3, $"{one}: exit {outcome.Code:X}");
+                Assert.Empty(outcome.Output);
+                File.Move(network + ".away", network);
+            }
         }
         finally
         {

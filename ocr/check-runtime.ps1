@@ -26,7 +26,7 @@ try {
             if ([BitConverter]::ToUInt32($entries, 8 * $i) -eq 24) { throw 'Unexpected DLL manifest.' }
         }
     }
-    $package = ([xml](Get-Content "$PSScriptRoot/core/Fast.Ocr.Core.csproj" -Raw)).Project.ItemGroup.PackageReference |
+    $package = ([xml](Get-Content -LiteralPath "$PSScriptRoot/core/Fast.Ocr.Core.csproj" -Raw)).Project.ItemGroup.PackageReference |
         Where-Object { $_.Include -eq 'Microsoft.ML.OnnxRuntime' }
     $version = (Get-Item -LiteralPath $Library).VersionInfo.FileVersionRaw.ToString(3)
     if ($version -ne $package.Version) { throw 'Unexpected native runtime version.' }

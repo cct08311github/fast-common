@@ -64,10 +64,12 @@ foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHas
     $ErrorActionPreference = 'Continue'
     try {
         # An error that does not stop the script fails the case as well, and is said behind the rest.
+        $global:LASTEXITCODE = 0
         $out = @(& $case.script @arguments 2>&1)
         $errors = @($out | Where-Object { $_ -is [Management.Automation.ErrorRecord] })
         $rest = @($out | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
-        $results[$case.name] = @{ passed = -not $errors; said = "$($rest + $errors)" }
+        # So does ending with another code than 0, as with "exit 1".
+        $results[$case.name] = @{ passed = -not $errors -and $global:LASTEXITCODE -eq 0; said = "$($rest + $errors)" }
     }
     catch { $results[$case.name] = @{ passed = $false; said = "$_" } }
     finally { $ErrorActionPreference = 'Stop' }
@@ -278,13 +280,15 @@ PROGRAMS = {
 
 
 class Driver(unittest.TestCase):
-    def test_errors_that_do_not_stop_and_what_goes_to_the_console(self):
+    def test_what_fails_a_case_without_stopping_it_and_what_goes_to_the_console(self):
         folder = fresh("driver")
         (folder / "error.ps1").write_text("Write-Error 'x'\n'done'", "utf-8")
         (folder / "host.ps1").write_text("Write-Host 'shown'\n'done'", "utf-8")
+        (folder / "exit.ps1").write_text("'done'; exit 1", "utf-8")
         results = run(folder, [{"name": name, "script": str(folder / f"{name}.ps1"), "arguments": {}, "cwd": str(folder),
-                                "env": {}, "real": True, "compiler": COMPILER} for name in ("error", "host")])
-        self.assertEqual(results, {"error": {"passed": False, "said": "done x"}, "host": {"passed": True, "said": "done"}})
+                                "env": {}, "real": True, "compiler": COMPILER} for name in ("error", "host", "exit")])
+        self.assertEqual(results, {"error": {"passed": False, "said": "done x"}, "host": {"passed": True, "said": "done"},
+                                   "exit": {"passed": False, "said": "done"}})
 
 
 class CheckFlags(unittest.TestCase):
@@ -409,7 +413,7 @@ class Output(unittest.TestCase):
 # Stands in for everything that a pack.ps1 takes from outside, and notes at each publish which finished names are there.
 # With Fail the publish of the folder of that name fails.
 PACK = r"""
-param([string]$Script, [string]$Log, [string]$Fail, [string]$Runtime)
+param([string]$Script, [string]$Log, [string]$Fail, [string]$Runtime, [string]$Output)
 # The stand-in of the driver is for own-flags.ps1 alone, and Compress-Archive asks for more than it knows.
 Remove-Item Function:Test-Path -ErrorAction Ignore
 # A warning would be printed among the results; what it warns of, the test sees for itself.
@@ -440,28 +444,35 @@ function global:dotnet {
     New-Item $to -ItemType Directory -Force | Out-Null
     foreach ($file in $files) {
         New-Item (Split-Path "$to/$file") -ItemType Directory -Force | Out-Null
-        Set-Content "$to/$file" "$file of $project"
+        Set-Content -LiteralPath "$to/$file" "$file of $project"
     }
     $global:LASTEXITCODE = [int]((Split-Path $to -Leaf) -eq $global:fail)
 }
 function global:tar {
     Add-Content -LiteralPath $global:log "tar|$args"
     New-Item "$($args[-1])/bin", "$($args[-1])/licenses" -ItemType Directory -Force | Out-Null
-    foreach ($file in 'bin/pdfium.dll', 'licenses/LICENSE') { Set-Content "$($args[-1])/$file" "$file of the archive" }
+    foreach ($file in 'bin/pdfium.dll', 'licenses/LICENSE') { Set-Content -LiteralPath "$($args[-1])/$file" "$file of the archive" }
     $global:LASTEXITCODE = [int]($global:fail -eq 'tar')
 }
-function global:Expand-Archive($Path, $To) {
-    Add-Content -LiteralPath $global:log "unpack|$Path $To"
+# Those for cmdlets take no more than they declare, and a path only by a name that reads it as it is written.
+function global:Expand-Archive {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([string]$LiteralPath, [string]$DestinationPath, [switch]$Force)
+    Add-Content -LiteralPath $global:log "unpack|$LiteralPath $DestinationPath"
     if ($global:fail -eq 'unpack') {
-        New-Item "$To/rapidocr" -ItemType Directory -Force | Out-Null
-        Set-Content "$To/rapidocr/part.onnx" 'part of'
+        New-Item "$DestinationPath/rapidocr" -ItemType Directory -Force | Out-Null
+        Set-Content -LiteralPath "$DestinationPath/rapidocr/part.onnx" 'part of'
         throw 'The archive cannot be read.'
     }
-    New-Item "$To/rapidocr/models" -ItemType Directory -Force | Out-Null
-    foreach ($kind in 'det', 'rec') { Set-Content "$To/rapidocr/models/PP-OCRv6_${kind}_small.onnx" "the $kind network" }
+    New-Item "$DestinationPath/rapidocr/models" -ItemType Directory -Force | Out-Null
+    foreach ($kind in 'det', 'rec') {
+        Set-Content -LiteralPath "$DestinationPath/rapidocr/models/PP-OCRv6_${kind}_small.onnx" "the $kind network"
+    }
 }
 # A run that is to have everything already is stopped by the calls that are expected of it.
-function global:Invoke-WebRequest($Uri, $OutFile) {
+function global:Invoke-WebRequest {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([Parameter(Position = 0)][string]$Uri, [string]$OutFile)
     Add-Content -LiteralPath $global:log "download|$Uri $OutFile"
     if ($global:fail -eq 'download') {
         # It breaks off with a part of the file there.
@@ -471,9 +482,11 @@ function global:Invoke-WebRequest($Uri, $OutFile) {
     Set-Content -LiteralPath $OutFile 'downloaded'
 }
 # The sums that the scripts expect of the downloads; any two other files are alike.
-function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algorithm) {
+function global:Get-FileHash {
+    [CmdletBinding(PositionalBinding = $false)]
+    param([string]$LiteralPath, [string]$Algorithm)
     if ($Algorithm -and $Algorithm -ne 'SHA256') { throw "Get-FileHash was asked for $Algorithm." }
-    $file = "$Path$LiteralPath" -replace '\\', '/'
+    $file = $LiteralPath -replace '\\', '/'
     $leaf = Split-Path $file -Leaf
     Add-Content -LiteralPath $global:log "sum|$file"
     if ($global:fail -eq "no sum of $file") { throw "No sum of $file." }
@@ -484,21 +497,34 @@ function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algo
         default { 'a' * 64 }
     } }
     # In capitals, as the real one gives them.
-    [pscustomobject]@{ Path = "$Path$LiteralPath"; Hash = $sum.ToUpperInvariant() }
+    [pscustomobject]@{ Path = $LiteralPath; Hash = $sum.ToUpperInvariant() }
 }
 # What lists the finished folder at the end.
-if ($Fail -eq 'listing') { function global:Get-ChildItem { throw 'Nothing is listed.' } }
+if ($Fail -eq 'listing') {
+    function global:Get-ChildItem {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([string[]]$LiteralPath, [switch]$File, [switch]$Force)
+        # The files of a finished folder are listed only as the last step.
+        if ($File -and "$LiteralPath" -match 'Fast(Ocr|Page)$') { throw 'Nothing is listed.' }
+        Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters
+    }
+}
 # All runs share one pwsh, so what one of them has put there goes again.
 else { Remove-Item Function:Get-ChildItem -ErrorAction Ignore }
 # What breaks off with a part of the zip file written; otherwise the real one packs.
 if ($Fail -eq 'compress') {
-    function global:Compress-Archive($Path, $To, [switch]$Force) {
-        Set-Content -LiteralPath $To 'part of'
+    function global:Compress-Archive {
+        [CmdletBinding(PositionalBinding = $false)]
+        param([string]$LiteralPath, [string]$DestinationPath, [switch]$Force)
+        Set-Content -LiteralPath $DestinationPath 'part of'
         throw 'The folder cannot be packed.'
     }
 }
 else { Remove-Item Function:Compress-Archive -ErrorAction Ignore }
-if ($Runtime) { & $Script -RuntimeSha256 $Runtime } else { & $Script }
+$with = @{}
+if ($Runtime) { $with.RuntimeSha256 = $Runtime }
+if ($Output) { $with.Output = $Output }
+& $Script @with
 """
 # Stands in for a script that pack.ps1 calls: notes the call, and fails if this one is to.
 STUB = r"""
@@ -648,7 +674,8 @@ class Pack(unittest.TestCase):
                 continue
             late = {f"{kind}-late": cls.LATE[kind][0]} if kind in cls.LATE else {}
             failures = {f"{kind}-{number}": fail for number, fail in enumerate(cls.FAILURES[kind], 1)}
-            for name, fail in {kind: "", **failures, **late}.items():
+            # A run in a folder whose name reads as a pattern, with an output folder given by its whole path.
+            for name, fail in {kind: "", f"{kind}-[1]": "", **failures, **late}.items():
                 repository = folder / name
 
                 def put(path, content="made up", at=repository):
@@ -695,7 +722,8 @@ class Pack(unittest.TestCase):
                 cases.append({"name": name, "script": str(folder / "pack.ps1"), "cwd": str(repository), "real": True,
                               "arguments": {"Script": str(repository / tool / "pack.ps1"),
                                             "Log": str(repository / "calls.txt"), "Fail": fail,
-                                            "Runtime": "a" * 64 if kind == "ocr-given" else ""},
+                                            "Runtime": "a" * 64 if kind == "ocr-given" else "",
+                                            "Output": str(repository / "artifacts") if name.endswith("[1]") else ""},
                               "env": {"ProgramFiles(x86)": str(repository / "vs"),
                                       "NUGET_PACKAGES": str(repository / "packages")}, "compiler": COMPILER})
         cls.results = run(folder, cases)
@@ -725,16 +753,17 @@ class Pack(unittest.TestCase):
         for file, text in texts.items():
             self.assertEqual((folder / file).read_text("utf-8").strip(), text, file)
 
-    def succeeds(self, kind, made):
-        result = self.results[kind]
+    def succeeds(self, kind, made, name=None):
+        name = name or kind
+        result = self.results[name]
         self.assertTrue(result["passed"], result["said"])
-        self.assertEqual(self.calls(kind), self.CALLS[kind])
-        self.assertEqual(self.made(kind), made)
+        self.assertEqual(self.calls(name), self.CALLS[kind])
+        self.assertEqual(self.made(name), made)
         tool = kind.split("-")[0]
-        self.assertEqual(self.files(self.folder / kind / "artifacts" / made[0]), sorted(self.HOLDS[tool]))
+        self.assertEqual(self.files(self.folder / name / "artifacts" / made[0]), sorted(self.HOLDS[tool]))
         if tool in self.ARCHIVES:
-            self.assertFalse((self.folder / kind / "artifacts" / f"{self.ARCHIVES[tool]}.part").exists())
-        self.folders_of_the_person_stay(kind)
+            self.assertFalse((self.folder / name / "artifacts" / f"{self.ARCHIVES[tool]}.part").exists())
+        self.folders_of_the_person_stay(name)
 
     def folders_of_the_person_stay(self, name):
         for file in ("pdfium/licenses/stale.txt", "rapidocr/stale.txt"):
@@ -798,6 +827,15 @@ class Pack(unittest.TestCase):
                     **{f"{dll}.dll": f"text of {dll}.dll"
                        for dll in ("vcruntime140", "vcruntime140_1", "msvcp140", "msvcp140_1")}})
         self.stays("ocr")
+
+    def test_paths_that_read_as_patterns(self):
+        for kind in self.CALLS:
+            tool = kind.split("-")[0]
+            if tool == "ocr" and os.name == "nt":
+                continue
+            with self.subTest(kind):
+                made = ["FastProbe", "FastProbe.zip"] if tool == "probe" else [f"Fast{tool.title()}"]
+                self.succeeds(kind, made, f"{kind}-[1]")
 
     def downloads(self, kind, made):
         """A run without the archive: it is kept when it is what was expected, and removed when it is not."""

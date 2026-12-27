@@ -20,7 +20,7 @@ trap {
 }
 foreach ($old in $discard) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
-$root = (Resolve-Path "$PSScriptRoot/..").Path
+$root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 cargo build --locked --release -p fast-sandbox -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$root/target/release/fast_sandbox.dll"
@@ -30,19 +30,21 @@ foreach ($part in @{ project = 'app'; to = $built; program = 'FastProbe.exe' }, 
     & "$root/sandbox/check-flags.ps1" -DotNet -File "$($part.to)/$($part.program)"
 }
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME/.nuget/packages" }
-$licenses = Get-Content "$root/probe/licenses.txt" -Raw -Encoding utf8
+$licenses = Get-Content -LiteralPath "$root/probe/licenses.txt" -Raw -Encoding utf8
 foreach ($file in 'skiasharp.nativeassets.win32/3.119.4/LICENSE.txt', 'skiasharp.nativeassets.win32/3.119.4/THIRD-PARTY-NOTICES.txt',
     'harfbuzzsharp/8.3.1.3/LICENSE.txt', 'avalonia.angle.windows.natives/2.1.27548.20260419/LICENSE', 'microsoft.dotnet.ilcompiler/10.0.16/THIRD-PARTY-NOTICES.TXT') {
-    $licenses += "`n===== $file =====`n`n" + (Get-Content "$packages/$file" -Raw -Encoding utf8)
+    $licenses += "`n===== $file =====`n`n" + (Get-Content -LiteralPath "$packages/$file" -Raw -Encoding utf8)
 }
-Set-Content "$built/licenses.txt" $licenses -Encoding utf8
-Remove-Item "$built/*.pdb", "$built/reader/*.pdb" -ErrorAction Ignore
-Compress-Archive $built $partZip -Force
+Set-Content -LiteralPath "$built/licenses.txt" $licenses -Encoding utf8
+Get-ChildItem -LiteralPath $built, "$built/reader" | Where-Object Name -like '*.pdb' | Remove-Item -ErrorAction Ignore
+# -DestinationPath reads [ ] as a pattern even so, and a relative one not rightly once escaped.
+$to = [WildcardPattern]::Escape($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($partZip))
+Compress-Archive -LiteralPath $built -DestinationPath $to -Force
 Rename-Item -LiteralPath $partZip -NewName FastProbe.zip
 Move-Item -LiteralPath $built -Destination $folder
 # Both are finished now, and stay whatever fails from here on.
 $discard = @($staging)
 Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction Ignore
 if (Test-Path -LiteralPath $staging) { Write-Warning "$staging could not be removed; delete it." }
-Get-ChildItem $folder -File -Recurse | Format-Table Name, Length
-Get-FileHash $zip | Format-List Path, Hash
+Get-ChildItem -LiteralPath $folder -File -Recurse | Format-Table Name, Length
+Get-FileHash -LiteralPath $zip | Format-List Path, Hash

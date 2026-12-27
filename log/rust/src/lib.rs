@@ -206,8 +206,9 @@ impl Log {
         }
         let mut open = OpenOptions::new();
         let file = open_real(open.append(true).create(true), &path)?;
-        // As if the run had noted all that it may: the first error gets the line that says so.
-        let noted = if file.metadata().is_ok_and(|about| about.len() > TOO_LARGE) { MOST_ERRORS } else { 0 };
+        // As if the run had noted all that it may: the first error gets the line that says so. A file whose size cannot
+        // be read counts as too large.
+        let noted = if file.metadata().is_ok_and(|about| about.len() <= TOO_LARGE) { 0 } else { MOST_ERRORS };
         let log = Log {
             file,
             running: open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok(),

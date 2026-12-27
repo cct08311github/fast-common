@@ -44,8 +44,8 @@ New-Item -ItemType Directory -Force -Path $root | Out-Null
 Get-PinnedSource $source 'microsoft/onnxruntime' 'fab30a46491a40f5e4c968b80e8a59acbbb91b53' # 1.32.0
 # Upstream's mp11 FetchContent declaration names a tag but does not check its archive hash.
 Get-PinnedSource $mp11 'boostorg/mp11' '0a0b5fb001ce0233ae3a6f99d849c0649e5a7361' # boost-1.82.0
-$version = (Get-Content "$source/VERSION_NUMBER" -Raw).Trim()
-$package = ([xml](Get-Content "$PSScriptRoot/core/Fast.Ocr.Core.csproj" -Raw)).Project.ItemGroup.PackageReference |
+$version = (Get-Content -LiteralPath "$source/VERSION_NUMBER" -Raw).Trim()
+$package = ([xml](Get-Content -LiteralPath "$PSScriptRoot/core/Fast.Ocr.Core.csproj" -Raw)).Project.ItemGroup.PackageReference |
     Where-Object { $_.Include -eq 'Microsoft.ML.OnnxRuntime' }
 if (-not $package -or $package.Version -ne $version) { throw 'ONNX Runtime and the C# package must be the same version.' }
 

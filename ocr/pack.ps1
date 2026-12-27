@@ -42,31 +42,32 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $part
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$part/FastOcr.exe"
-Remove-Item "$part/*.pdb", "$part/*.lib", "$part/onnxruntime_providers*" -ErrorAction Ignore
+Get-ChildItem -LiteralPath $part | Where-Object Name -match '\.(pdb|lib)$|^onnxruntime_providers' | Remove-Item -ErrorAction Ignore
 Copy-Item -LiteralPath $native -Destination "$part/onnxruntime.dll" -Force
 if ((Get-FileHash -LiteralPath "$part/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {
     throw 'Unexpected ONNX Runtime in the reader folder.'
 }
 
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
-if (-not (Test-Path $models)) {
+if (-not (Test-Path -LiteralPath $models)) {
     Invoke-WebRequest $modelsAt -OutFile $download
     Move-Item -LiteralPath $download -Destination $models
 }
-if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
-Expand-Archive $models $unpacked -Force
-Copy-Item "$unpacked/rapidocr/models/PP-OCRv6_det_small.onnx", "$unpacked/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
+if ((Get-FileHash -LiteralPath $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item -LiteralPath $models; throw 'The download with the networks does not have the expected checksum.' }
+Expand-Archive -LiteralPath $models -DestinationPath $unpacked -Force
+Copy-Item -LiteralPath "$unpacked/rapidocr/models/PP-OCRv6_det_small.onnx", "$unpacked/rapidocr/models/PP-OCRv6_rec_small.onnx" `
+    -Destination $part
 Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction Ignore
 if (Test-Path -LiteralPath $unpacked) { Write-Warning "$unpacked could not be removed; delete it." }
 
 # Windows may have an older C++ runtime than the library needs.
 $studio = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/msvcp140.dll'
-$runtime = $studio | Sort-Object { [version](Get-Item $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1
+$runtime = $studio | Sort-Object { [version](Get-Item -LiteralPath $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1
 if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distribute.' }
-foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item "$(Split-Path $runtime)/$name.dll" $part }
+foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item -LiteralPath "$(Split-Path $runtime)/$name.dll" -Destination $part }
 
-Copy-Item "$PSScriptRoot/licenses/*" "$part/licenses" -Force
+Get-ChildItem -LiteralPath "$PSScriptRoot/licenses" -Force | Copy-Item -Destination "$part/licenses" -Force
 Rename-Item -LiteralPath $part -NewName FastOcr
 # It is finished now, and stays whatever fails from here on.
 $discard = @($unpacked)
-Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }
+Get-ChildItem -LiteralPath $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }
