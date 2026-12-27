@@ -5,7 +5,6 @@
     <RootNamespace>Fast.Probe</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PublishAot>true</PublishAot>
-    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
     <ControlFlowGuard>Guard</ControlFlowGuard>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>

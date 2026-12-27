@@ -8,6 +8,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$PSScriptRoot/../target/release/without_windows.dll"
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
+& "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$folder/FastPage.exe"
 
 # The package has PDFium, but not its licences and those of what is compiled into it.
 $pdfium = "$Output/pdfium-8230.tgz"

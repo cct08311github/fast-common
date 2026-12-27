@@ -15,10 +15,14 @@ if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
 }
 # Check local builds as well as the DLL passed between CI jobs, before publishing the reader.
 & "$PSScriptRoot/../sandbox/check-reader.ps1" $native
-cargo build --locked --release -p without-com
+cargo build --locked --release -p fast-sandbox -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
+# Programs take the parts in Rust as static libraries, which have none of these flags to look at. A DLL of the same
+# build shows what Cargo used.
+& "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$PSScriptRoot/../target/release/fast_sandbox.dll"
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
+& "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$folder/FastOcr.exe"
 Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
 Copy-Item -LiteralPath $native -Destination "$folder/onnxruntime.dll" -Force
 if ((Get-FileHash -LiteralPath "$folder/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {

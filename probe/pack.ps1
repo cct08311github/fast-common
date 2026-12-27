@@ -7,9 +7,10 @@ $folder = "$Output/FastProbe"
 cargo build --locked --release -p fast-sandbox -p without-com
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$root/target/release/fast_sandbox.dll"
-foreach ($part in @{ project = 'app'; to = $folder }, @{ project = 'reader'; to = "$folder/reader" }) {
+foreach ($part in @{ project = 'app'; to = $folder; program = 'FastProbe.exe' }, @{ project = 'reader'; to = "$folder/reader"; program = 'FastProbe.Reader.exe' }) {
     dotnet publish "$root/probe/$($part.project)" -c Release -r win-x64 -p:RestoreLockedMode=true -o $part.to
     if ($LASTEXITCODE -ne 0) { throw "The build of $($part.project) failed." }
+    & "$root/sandbox/check-flags.ps1" -DotNet -File "$($part.to)/$($part.program)"
 }
 $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { "$HOME/.nuget/packages" }
 $licenses = Get-Content "$root/probe/licenses.txt" -Raw -Encoding utf8
