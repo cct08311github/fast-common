@@ -172,7 +172,8 @@ fn input_that_does_not_end_is_given_up() {
             if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "it does not end");
+            // The time counts from before the program starts, which may take long on a busy computer.
+            assert!(start.elapsed() < Duration::from_secs(15), "it does not end");
             if trickled && start.elapsed() >= next {
                 // It may have ended in the meantime.
                 _ = input.write_all(b" ");

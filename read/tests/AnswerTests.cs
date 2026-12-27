@@ -62,6 +62,7 @@ public sealed class AnswerTests
             ("no place but a formula", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1_048_577, 1)]), end]),
             ("a place right of the last column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
             ("a place without a formula", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 1)]), end]),
+            ("no formula and no row", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(0, 1)]), end]), ("no formula and no column", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 0)]), end]),
             ("a note of kind 0", [ready, text, Block(9, 0, 0, 0, 0, 0), end]), ("a note of kind 8", [ready, text, Block(9, 8, 0, 0, 0, 0), end]),
         ];
         return new(good, [.. wrong.Select(w => new Bad(w.Why, Convert.ToHexStringLower(w.Blocks.SelectMany(b => b).ToArray())))]);

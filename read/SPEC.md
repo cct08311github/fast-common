@@ -58,7 +58,7 @@ A **cell** is `u32` column from 1; `u8` kind: 0 empty, 1 number, 2 text, 3 yes o
 
 A formula with mark 2 is given **as it stands in that other cell**; its relative references are not moved. So `A1+1` taken from B1 means `A2+1` in B2. Row and column are 0 when the other cell cannot be told: it is not there, comes later, two cells before this one claim to be it, or this cell is not in the range (`ref`) that the original names. That range is one cell or two with a colon between them, top left first, in capital letters and without `$`; one that cannot be read, or in which the original itself does not stand, holds no cell. The formula is empty then, and nobody knows what this cell calculates. A cell sent before a second claim keeps the place it was given; section 2 says what that means for comparing.
 
-A cell with neither value nor formula is left out, also when it has a format; one with mark 2 has a formula, even when its text is not known, and always comes. So is a row without cells.
+A cell with neither value nor formula is left out, also when it has a format; one with mark 2 has a formula, even when its text is not known, and always comes. A row without cells is left out as well.
 
 **Kinds of section**: 1 body, 2 header, 3 footer, 4 footnotes, 5 endnotes, 6 comments, 7 text box, 8 sheet, 9 slide, 10 notes of a slide.
 

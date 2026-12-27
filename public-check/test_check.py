@@ -1,6 +1,7 @@
 """Each test makes a small repository and really runs the hook or the check in it."""
 
 import codecs
+import contextlib
 import json
 import os
 import shutil
@@ -75,6 +76,14 @@ class Repository(unittest.TestCase):
     def back(self):
         self.git("reset", "-q", "--hard", "origin/main")
 
+    @contextlib.contextmanager
+    def undone(self):
+        """The commits of one of several cases go again, also when it fails, so that the next one does not meet them."""
+        try:
+            yield
+        finally:
+            self.back()
+
     def refused(self, rule, *what, **more):
         code, said = self.push(*what, **more)
         self.assertNotEqual(code, 0, said)
@@ -131,10 +140,9 @@ class Push(Repository):
             "project-link": "https://claude" + ".ai/code/project/abc",
         }
         for rule, text in cases.items():
-            with self.subTest(rule):
+            with self.subTest(rule), self.undone():
                 self.commit({f"{rule}.txt": f"see {text} there"})
                 self.refused(f"{rule}: {rule}.txt:1")
-                self.back()
         self.commit({"b.txt": "C:\\\\Us" + "ers\\\\wang\\\\a"})
         self.refused("home-folder: b.txt:1")
 
@@ -181,17 +189,16 @@ class Push(Repository):
 
     def test_every_other_header_is_read(self):
         for header in ("x-note", "encoding", "gpgsig"):
-            with self.subTest(header):
+            with self.subTest(header), self.undone():
                 self.commit({"a.txt": header})
                 self.raw_commit(lambda raw: raw.replace(b"\n\n", f"\n{header} one\n {PERSON}\n\n".encode(), 1))
                 self.refused("email: commit")
-                self.back()
 
     def test_the_letters_of_a_signature_are_no_words(self):
         """They are chance, and a private term has no exception."""
         letters = "a" * 30 + "bAcmeQ" + "c" * 28
         for comment, fine in (("none", True), ("by Acme", False)):
-            with self.subTest(comment):
+            with self.subTest(comment), self.undone():
                 self.commit({"a.txt": comment})
                 signature = f"gpgsig -----BEGIN PGP SIGNATURE-----\n Comment: {comment}\n \n {letters}\n -----END PGP SIGNATURE-----"
                 self.raw_commit(lambda raw: raw.replace(b"\n\n", f"\n{signature}\n\n".encode(), 1))
@@ -339,10 +346,9 @@ class Push(Repository):
 
     def test_file_names(self):
         for name in ("office.pfx", "hosts.rdp", "a/.env", "private-terms.txt"):
-            with self.subTest(name):
+            with self.subTest(name), self.undone():
                 self.commit({name: "x"})
                 self.refused(f"file-name: {name}")
-                self.back()
 
     def test_a_file_name_is_read_like_text(self):
         self.commit({f"to {PERSON}.txt": "x"})
@@ -369,10 +375,9 @@ class Push(Repository):
         terms = {"FAST_PRIVATE_TERMS": "某某銀行"}
         for code in ("cp950", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"):
             for end in ("", "\r\n"):
-                with self.subTest(code, end=end):
+                with self.subTest(code, end=end), self.undone():
                     self.commit({"a.txt": f"本公司是某某銀行。{end}".encode(code)})
                     self.refused("private-term 1: a.txt:1", **terms)
-                    self.back()
 
     def test_a_mark_by_chance(self):
         """It fits as UTF-16, and what follows is something else."""
@@ -382,19 +387,17 @@ class Push(Repository):
 
     def test_an_address_in_every_encoding(self):
         for code in ("utf-16", "utf-16-le", "utf-16-be", "utf-32"):
-            with self.subTest(code):
+            with self.subTest(code), self.undone():
                 self.commit({"a.txt": f"寄給 {PERSON}\n".encode(code)})
                 self.refused("email: a.txt:1")
-                self.back()
         self.commit({"a.txt": f"a\0b {PERSON}\n"})
         self.refused("email: a.txt:1")
 
     def test_utf16_with_a_control_character(self):
         for code in ("utf-16-le", "utf-16-be"):
-            with self.subTest(code):
+            with self.subTest(code), self.undone():
                 self.commit({"a.txt": f"a\x1b\n寄給 {PERSON}".encode(code)})
                 self.refused("email: a.txt:")
-                self.back()
 
     def test_a_mark_that_does_not_fit(self):
         self.commit({"a.txt": codecs.BOM_UTF16_LE + f"{SAMPLE}\n".encode() + b"x" * (len(SAMPLE) % 2)})
@@ -580,16 +583,14 @@ class Terms(Repository):
     def test_the_file_beside_the_repository(self):
         (self.place / "private-terms.txt").write_text("# names\n\n王小明\nAcme\nBig  Bank\n", "utf-8")
         for number, text in ((1, "問王小明"), (2, "the ACME way"), (3, "big\nbank")):
-            with self.subTest(text):
+            with self.subTest(text), self.undone():
                 self.commit({"a.txt": text})
                 said = self.refused(f"private-term {number}: a.txt:1")
                 self.assertNotIn(text, said)
-                self.back()
         for text in ("someAcmeClient", "ACMEClient", "acme_client", "Acme2"):
-            with self.subTest(text):
+            with self.subTest(text), self.undone():
                 self.commit({"a.txt": text})
                 self.refused("private-term 2: a.txt:1")
-                self.back()
         self.commit({"a.txt": "acmeology ACMES tacme"})
         self.assertIn("3 private terms", self.passes())
 

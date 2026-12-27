@@ -203,8 +203,11 @@ class Check(unittest.TestCase):
         data = json.loads(whole)
         change(data)
         file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
-        self.refused(message)
-        file.write_text(whole, "utf-8")
+        try:
+            self.refused(message)
+        finally:
+            # The next of several cases begins with the whole file, also when this one failed.
+            file.write_text(whole, "utf-8")
 
     def test_version_that_is_no_positive_whole_number(self):
         for name in ("folding-cases.json", "version-names.json"):

@@ -193,6 +193,25 @@ fn is_right(answer: &[u8], purpose: Purpose) -> bool {
     whole
 }
 
+/// As `A_place_at_the_edge_of_a_sheet_is_accepted` in the tests in C#.
+#[test]
+fn a_place_at_the_edge_of_a_sheet_is_accepted() {
+    for (row, column) in [(1u32, 1u32), (1_048_576, 16_384)] {
+        // One row with one cell in the first column, which takes the formula "a" from that place.
+        let mut cells =
+            vec![1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 0, 0, 0];
+        cells.extend(row.to_le_bytes());
+        cells.extend(column.to_le_bytes());
+        let answer =
+            answer([(2, vec![1, 1, 0]), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (6, cells), (10, vec![1, 0, 0, 0, 0])]);
+        let taken = blocks(&answer, Purpose::Show, Some(0)).find_map(|block| match block.unwrap() {
+            Block::SheetRow { cells, .. } => cells[0].taken_from,
+            _ => None,
+        });
+        assert_eq!(taken, Some((row, column)));
+    }
+}
+
 /// The reader stops at the limits, but it may have been taken over.
 #[test]
 fn more_than_the_limits() {

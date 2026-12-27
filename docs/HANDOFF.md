@@ -15,7 +15,7 @@
 
 1. 用 PR #1 說明裡的提交用 ai-review 送完整的審查，這是發佈與合併到 `main` 的條件。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
 2. 使用者確認上面那個檔案後，請各工具把固定的提交換成審過的那一個。
-3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再把其他七個儲存庫的 `.githooks/pre-push` 換成新的一份：提交編號用第 1 步審完後定出的那一個，SHA-256 是那個提交裡 `public-check/check.py` 的，並把 `set -- pre-push` 改成 `set -- pre-push "$2"`。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。同時把 AGENTS.md 的審查規則換成這裡的寫法：這裡先改了，其他七個還是舊的「Fable 與 Gemini 各自審查」。
+3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再把其他七個儲存庫的 `.githooks/pre-push` 整份換成這裡的（試用 Python 的方式與參數檢查也變了，不要只改局部），再改三處：提交編號用第 1 步審完後定出的那一個，SHA-256 是那個提交裡 `public-check/check.py` 的，並把 `set -- pre-push` 改成 `set -- pre-push "$2"`。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。同時把 AGENTS.md 的審查規則換成這裡的寫法：這裡先改了，其他七個還是舊的「Fable 與 Gemini 各自審查」。
 4. 等使用者在目標電腦執行 FastProbe 的結果，再和 FastPdf 商定 `page/DESIGN.md`。
 5. 審查與檢查都通過後，請使用者同意用 merge commit 合併 PR #1 到 `main`。工具固定用某個提交，不可 squash 或 rebase。
 6. 選做：FastRead 每秒讀約 46 MB 的活頁簿內容，還可以加快。

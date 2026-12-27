@@ -8,9 +8,11 @@ import json
 import os
 import re
 import posixpath
+import shlex
 import shutil
 import struct
 import subprocess
+import tempfile
 import unittest
 import zipfile
 from pathlib import Path
@@ -105,22 +107,30 @@ def run(folder, cases, **environment):
     return json.loads(done.stdout)
 
 
+def setUpModule():
+    # A folder for this run alone, so that two runs at the same time do not meet.
+    global RUN
+    WORK.mkdir(parents=True, exist_ok=True)
+    RUN = Path(tempfile.mkdtemp(dir=WORK))
+
+
+def tearDownModule():
+    shutil.rmtree(RUN, ignore_errors=True)
+
+
 def fresh(name):
-    folder = WORK / name
-    try:
-        shutil.rmtree(folder)
-    except FileNotFoundError:
-        pass
-    folder.mkdir(parents=True)
+    folder = RUN / name
+    folder.mkdir()
     return folder
 
 
 def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=(), config=0x140, load_flags=0x800,
-            guard=0x500, machine=0x8664, cet_at=None, others=(), apart=False):
+            guard=0x500, machine=0x8664, cet_at=None, others=(), apart=False, pe32=False, listed=16):
     """The smallest PE file that has what check-flags.ps1 looks at, in one section.
 
     Debug entries of the types in others come before that of the further characteristics, each with data of 1. With
-    apart the load config is in a second section.
+    apart the load config is in a second section. With pe32 the header is that of a 32-bit program. listed is the number
+    of data directories that the header has.
     """
     at_address, at_file = 0x1000, 0x200
     section = bytearray(0x800)
@@ -150,10 +160,16 @@ def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=
         struct.pack_into("<I", into, at + 0x90, guard)
         directories[10] = (address, config)
 
-    optional = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 14, 0, 0x800, 0, 0, 0, at_address, 0x180000000,
-                           0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x4000 if apart else 0x2000, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
-                           4096, 0, 16)
-    optional += b"".join(struct.pack("<II", *one) for one in directories)
+    image = 0x4000 if apart else 0x2000
+    if pe32:
+        optional = struct.pack("<HBBIIIIIIIIIHHHHHHIIIIHHIIIIII", 0x10B, 14, 0, 0, 0x800, 0, at_address, at_address, 0,
+                               0x400000, 0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, image, 0x200, 0, 2, chars, 1 << 20, 4096,
+                               1 << 20, 4096, 0, listed)
+    else:
+        optional = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 14, 0, 0x800, 0, 0, 0, at_address, 0x180000000,
+                               0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, image, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
+                               4096, 0, listed)
+    optional += b"".join(struct.pack("<II", *one) for one in directories[:listed])
     coff = struct.pack("<HHIIIHH", machine, 2 if apart else 1, 0, 0, 0, len(optional), 0x2022)
     header = struct.pack("<8sIIIIIIHHI", b".rdata", len(section), at_address, len(section), at_file, 0, 0, 0, 0,
                          0x40000040)
@@ -173,6 +189,8 @@ def patched(at, value):
 
 # Where the address of the import table stands in the file, and that of the name of its first library.
 IMPORTS_AT, NAME_AT = 0x40 + 24 + 112 + 8, 0x200 + 0x100 + 12
+# The addresses of the debug entries and of the load config, and the number of data directories.
+DEBUG_AT, CONFIG_AT, LISTED_AT = IMPORTS_AT + 5 * 8, IMPORTS_AT + 9 * 8, 0x40 + 24 + 108
 
 
 def unended_name():
@@ -235,6 +253,13 @@ PROGRAMS = {
     "truncated": (program()[:0x300], False, "cannot be checked."),
     "imports-nowhere": (patched(IMPORTS_AT, 0x9000), False, "cannot be checked. Address 36864 is in no section."),
     "name-without-end": (unended_name(), False, "cannot be checked. A library name has no end."),
+    "pe32": (program(pe32=True), False, "cannot be checked. It is not for x64."),
+    "debug-nowhere": (patched(DEBUG_AT, 0x9000), False, "Invalid directory relative virtual address."),
+    "config-nowhere": (patched(CONFIG_AT, 0x9000), False, "cannot be checked. Address 36864 is in no section."),
+    # The header ends before the load config.
+    "short-list": (program(listed=10), False, "cannot be checked. Its header does not list all tables."),
+    # The entries are all there, but Windows does not look at those beyond the number.
+    "short-count": (patched(LISTED_AT, 10), False, "cannot be checked. Its header does not list all tables."),
 }
 
 
@@ -359,7 +384,7 @@ class Output(unittest.TestCase):
 PACK = r"""
 param([string]$Script, [string]$Log, [string]$Fail, [string]$Runtime)
 # The stand-in of the driver is for own-flags.ps1 alone, and Compress-Archive asks for more than it knows.
-Remove-Item Function:Test-Path
+Remove-Item Function:Test-Path -ErrorAction Ignore
 # A warning would be printed among the results; what it warns of, the test sees for itself.
 $global:WarningPreference = $WarningPreference = 'SilentlyContinue'
 $global:log = $Log
@@ -379,11 +404,13 @@ function global:dotnet {
     $global:LASTEXITCODE = [int]((Split-Path $to -Leaf) -eq $global:fail)
 }
 function global:tar {
+    Add-Content -LiteralPath $global:log 'tar|'
     New-Item "$($args[-1])/bin", "$($args[-1])/licenses" -ItemType Directory -Force | Out-Null
     Set-Content "$($args[-1])/bin/pdfium.dll", "$($args[-1])/licenses/LICENSE" 'made up'
     $global:LASTEXITCODE = [int]($global:fail -eq 'tar')
 }
 function global:Expand-Archive($Path, $To) {
+    Add-Content -LiteralPath $global:log 'unpack|'
     New-Item "$To/rapidocr/models" -ItemType Directory -Force | Out-Null
     foreach ($kind in 'det', 'rec') { Set-Content "$To/rapidocr/models/PP-OCRv6_${kind}_small.onnx" 'made up' }
 }
@@ -393,6 +420,7 @@ function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algo
     $leaf = Split-Path "$Path$LiteralPath" -Leaf
     # The PDFium beside the licences has a folder of its own.
     if ($leaf -eq 'pdfium.dll' -and (Split-Path (Split-Path "$Path$LiteralPath") -Leaf) -eq 'bin') { $leaf = 'licensed' }
+    Add-Content -LiteralPath $global:log "sum|$leaf"
     if ($global:fail -eq "no sum of $leaf") { throw "No sum of $leaf." }
     $sum = if ($global:fail -eq "sum of $leaf") { 'other' } else { switch ($leaf) {
         'rapidocr-3.10.1.zip' { '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d' }
@@ -422,49 +450,63 @@ PACKAGED = ("skiasharp.nativeassets.win32/3.119.4/LICENSE.txt",
 
 
 def ocr_calls(runtime):
-    return ["own-flags -Builds fast_sandbox,without_com", runtime, "check-reader artifacts/ort/onnxruntime.dll",
+    runtime_sum = "sum onnxruntime.dll"
+    before = ([runtime_sum, runtime] if runtime.startswith("check") else [runtime, runtime_sum])
+    return ["own-flags -Builds fast_sandbox,without_com", *before, "check-reader artifacts/ort/onnxruntime.dll",
             "cargo build --locked --release -p fast-sandbox -p without-com",
             "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastOcr.part",
-            "check-flags -DotNet -File artifacts/FastOcr.part/FastOcr.exe"]
+            "check-flags -DotNet -File artifacts/FastOcr.part/FastOcr.exe", runtime_sum,
+            "sum rapidocr-3.10.1.zip", "unpack "]
 
 
 class Pack(unittest.TestCase):
     """The pack.ps1 files run in made up repositories, in which the other scripts only note that they were called."""
 
-    # What each run calls, in this order.
+    # What each run calls, in this order; "sum" is Get-FileHash, of a file by its name.
     CALLS = {
         "page": ["own-flags -Builds without_com,without_windows",
                  "cargo build --locked --release -p without-com -p without-windows",
                  "check-flags -File target/release/without_windows.dll", "dotnet artifacts/FastPage.part",
-                 "check-flags -DotNet -File artifacts/FastPage.part/FastPage.exe"],
+                 "check-flags -DotNet -File artifacts/FastPage.part/FastPage.exe", "sum pdfium-8230.tgz", "tar ",
+                 "sum licensed", "sum pdfium.dll"],
         "probe": ["own-flags -Builds fast_sandbox,without_com",
                   "cargo build --locked --release -p fast-sandbox -p without-com",
                   "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastProbe.part/FastProbe",
                   "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/FastProbe.exe",
                   "dotnet artifacts/FastProbe.part/FastProbe/reader",
-                  "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/FastProbe.Reader.exe"],
+                  "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/FastProbe.Reader.exe",
+                  "sum FastProbe.zip"],
         "ocr": ocr_calls("build-runtime -Output artifacts"),
         # With the sum of a runtime that was built before.
         "ocr-given": ocr_calls("check-runtime artifacts/ort/onnxruntime.dll"),
     }
 
-    # What is made to fail, and what is said then.
+    # What is made to fail, what is said then, and the last call before the run stops, named by its beginning.
     FAILURES = {
-        "page": {"FastPage.part": "The build of FastPage failed", "own-flags": "own-flags refuses",
-                 "cargo": "The build of the parts in Rust failed", "tar": "The licences cannot be unpacked",
-                 "check-flags without_windows.dll": "check-flags refuses", "check-flags FastPage.exe": "check-flags refuses",
-                 "sum of pdfium-8230.tgz": "does not have the expected checksum",
-                 "sum of licensed": "The licences belong to another PDFium"},
-        "probe": {"reader": "The build of reader failed", "own-flags": "own-flags refuses",
-                  "cargo": "The build of the parts in Rust failed",
-                  "check-flags fast_sandbox.dll": "check-flags refuses", "check-flags FastProbe.exe": "check-flags refuses",
-                  "check-flags FastProbe.Reader.exe": "check-flags refuses"},
-        "ocr": {"FastOcr.part": "The build of FastOcr failed", "own-flags": "own-flags refuses",
-                "cargo": "The build of the parts in Rust failed",
-                "build-runtime": "build-runtime refuses", "check-reader": "check-reader refuses",
-                "check-flags fast_sandbox.dll": "check-flags refuses", "check-flags FastOcr.exe": "check-flags refuses",
-                "sum of rapidocr-3.10.1.zip": "does not have the expected checksum"},
-        "ocr-given": {"check-runtime": "check-runtime refuses"},
+        "page": {"FastPage.part": ("The build of FastPage failed", "dotnet "),
+                 "own-flags": ("own-flags refuses", "own-flags "),
+                 "cargo": ("The build of the parts in Rust failed", "cargo "),
+                 "tar": ("The licences cannot be unpacked", "tar "),
+                 "check-flags without_windows.dll": ("check-flags refuses", "check-flags -File "),
+                 "check-flags FastPage.exe": ("check-flags refuses", "check-flags -DotNet "),
+                 "sum of pdfium-8230.tgz": ("does not have the expected checksum", "sum pdfium-8230.tgz"),
+                 "sum of licensed": ("The licences belong to another PDFium", "sum pdfium.dll")},
+        "probe": {"reader": ("The build of reader failed", "dotnet artifacts/FastProbe.part/FastProbe/reader"),
+                  "own-flags": ("own-flags refuses", "own-flags "),
+                  "cargo": ("The build of the parts in Rust failed", "cargo "),
+                  "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
+                  "check-flags FastProbe.exe": ("check-flags refuses", "check-flags -DotNet "),
+                  "check-flags FastProbe.Reader.exe": ("check-flags refuses",
+                      "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/")},
+        "ocr": {"FastOcr.part": ("The build of FastOcr failed", "dotnet "),
+                "own-flags": ("own-flags refuses", "own-flags "),
+                "cargo": ("The build of the parts in Rust failed", "cargo "),
+                "build-runtime": ("build-runtime refuses", "build-runtime "),
+                "check-reader": ("check-reader refuses", "check-reader "),
+                "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
+                "check-flags FastOcr.exe": ("check-flags refuses", "check-flags -DotNet "),
+                "sum of rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum rapidocr-3.10.1.zip")},
+        "ocr-given": {"check-runtime": ("check-runtime refuses", "check-runtime ")},
     }
 
     # What fails after the finished names are there, what is said then, and what stays.
@@ -524,7 +566,8 @@ class Pack(unittest.TestCase):
                 redist = repository / "redist"
                 for dll in ("vcruntime140", "vcruntime140_1", "msvcp140", "msvcp140_1"):
                     put(f"redist/{dll}.dll")
-                put("vs/Microsoft Visual Studio/Installer/vswhere.exe", f"#!/bin/sh\necho '{redist / 'msvcp140.dll'}'\n")
+                found = shlex.quote(str(redist / "msvcp140.dll"))
+                put("vs/Microsoft Visual Studio/Installer/vswhere.exe", f"#!/bin/sh\nprintf '%s\\n' {found}\n")
                 runtime.chmod(0o755)
                 cases.append({"name": name, "script": str(folder / "pack.ps1"), "cwd": str(repository), "real": True,
                               "arguments": {"Script": str(repository / tool / "pack.ps1"),
@@ -573,15 +616,16 @@ class Pack(unittest.TestCase):
         self.assertTrue((self.folder / f"{kind}-late" / "artifacts" / made[0] / f"{made[0]}.exe").is_file())
 
     def fails(self, kind):
-        for number, (fail, said) in enumerate(self.FAILURES[kind].items(), 1):
+        for number, (fail, (said, last)) in enumerate(self.FAILURES[kind].items(), 1):
             with self.subTest(fail):
                 name = f"{kind}-{number}"
                 self.assertFalse(self.results[name]["passed"], self.results[name]["said"])
                 self.assertIn(said, self.results[name]["said"])
                 self.assertEqual(self.made(name), [])
                 self.folders_of_the_person_stay(name)
-                if fail == "cargo":
-                    self.assertEqual(self.calls(name)[-1].split(" ")[0], "cargo")
+                # Nothing is done after what failed.
+                end = next(i for i, call in enumerate(self.CALLS[kind], 1) if call.startswith(last))
+                self.assertEqual(self.calls(name), self.CALLS[kind][:end])
 
     def test_page(self):
         self.succeeds("page", ["FastPage"])

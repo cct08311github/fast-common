@@ -406,6 +406,19 @@ public sealed class OfficeTests
     }
 
     [Fact]
+    public void Sheets_with_a_chart_or_a_dialog_have_their_names_alone()
+    {
+        const string office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument xl/workbook.xml")),
+            ("xl/workbook.xml", Make.Sheet("workbook", "<sheets><sheet name='一' sheetId='1' r:id='r1'/><sheet name='圖' sheetId='2' r:id='r2'/><sheet name='框' sheetId='3' r:id='r3'/></sheets>")),
+            ("xl/_rels/workbook.xml.rels", Make.Links("r1 worksheet worksheets/sheet1.xml", "r2 chartsheet chartsheets/sheet1.xml", "r3 dialogsheet dialogsheets/sheet1.xml")),
+            ("xl/worksheets/sheet1.xml", Make.Sheet("worksheet", "<sheetData><row><c><v>1</v></c></row></sheetData>")),
+            ("xl/chartsheets/sheet1.xml", $"<chartsheet xmlns='http://schemas.openxmlformats.org/spreadsheetml/2006/main' xmlns:r='{office}'><sheetViews/><drawing r:id='r1'/></chartsheet>"),
+            ("xl/dialogsheets/sheet1.xml", Make.Sheet("dialogsheet", "<sheetPr/>")));
+        Assert.Equal(["formats General", "Sheet 0 一", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 0 圖", "Sheet 0 框"], Content(file, "Workbook"));
+    }
+
+    [Fact]
     public void Too_deep() =>
         Assert.Contains("refused TooLarge", Blocks.Of(Make.Word(string.Concat(Enumerable.Repeat("<w:sdt>", 300)) + string.Concat(Enumerable.Repeat("</w:sdt>", 300)))));
 

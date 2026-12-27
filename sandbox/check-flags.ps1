@@ -26,6 +26,8 @@ foreach ($path in $File) {
         $header = $pe.PEHeaders.PEHeader
         if ($null -eq $header) { throw 'It is not a PE file.' }
         if ($pe.PEHeaders.CoffHeader.Machine -ne 'Amd64' -or $header.Magic -ne 'PE32Plus') { throw 'It is not for x64.' }
+        # Windows does not look at the tables beyond the number that the header gives, but PEReader reads all 16.
+        if ($header.NumberOfRvaAndSizes -lt 16) { throw 'Its header does not list all tables.' }
         $missing = @()
 
         $has = [int]$header.DllCharacteristics

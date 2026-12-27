@@ -88,8 +88,9 @@ all files whose stems are equal without middle version marks, when they fall int
 **Not settled yet**, and for the new edition from FastFiles to say, in the file and with cases of three and more names:
 whether two files that are `different` may end up in one group through a third (`報表.sql` between `報表(PROD).sql` and
 `報表(TEST).sql`); what a name without a number is to `_80`; and that the limits only this text names (more than 5 apart,
-the date of a table against its version, a name of marks only) belong into `rules`; and whether upper and lower case
-count when the ending of a program is judged by the name as it is. Until then nobody builds on it.
+the date of a table against its version, a name of marks only) belong into `rules`; whether upper and lower case
+count when the ending of a program is judged by the name as it is; and whether that is the ending before or after the
+backup endings are cut off (`setup_v1.exe.bak`). Until then nobody builds on it.
 
 **Limit.** A group or a suggestion of more than 200 files is not offered: that is a series, not one document.
 
