@@ -1,7 +1,8 @@
 using System.Text.Json.Nodes;
 using Fast.Protocol;
 
-// Takes `word` and, slowly, `status`, says which way the request came and under which id, and ends by itself.
+// Takes `word` and, slowly, `status`, says which way the request came and under which id, and ends by itself: after
+// 20 s, or once it has answered the request with the id "end", so that a test leaves none behind.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
 switch (args)
@@ -15,7 +16,8 @@ switch (args)
         using (new PipeServer(FastProgram.FastPdf, me))
         {
             request.Reply(Peer.CameBy("start", request.Request));
-            Thread.Sleep(20_000);
+            // The answer is on its way, and disposing of the server would cut it off.
+            if (me.Ended.Task.Wait(20_000)) Thread.Sleep(500);
         }
         return 0;
     default:
@@ -24,6 +26,8 @@ switch (args)
 
 internal sealed class Peer : IReceiver
 {
+    public TaskCompletionSource Ended { get; } = new();
+
     public static Answer CameBy(string way, Request request)
     {
         var result = new JsonObject { ["way"] = way, ["id"] = request.Id };
@@ -38,6 +42,7 @@ internal sealed class Peer : IReceiver
     {
         // Longer than a caller waits for `status`.
         if (request.Action is StatusAction) await Task.Delay(3000);
+        if (request.Id == "end") Ended.TrySetResult();
         return CameBy("pipe", request);
     }
 }

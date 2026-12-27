@@ -4,8 +4,10 @@
 # Nor may Cargo have another settings file than that of this repository: one can turn off what [profile.release] says,
 # and the finished files would not show it.
 # Then the .dll and the static .lib of the names in -Builds are removed from target/release, as only these two kinds
-# are taken from there: should the output go elsewhere, the scripts must fail instead of taking the old ones. Cargo
-# puts them back with the next build.
+# are taken from there: should the output go elsewhere, the scripts must fail instead of taking the old ones. They are
+# removed from target/release/deps too, where a static .lib has a hash in its name: from a file left there Cargo would
+# put the old one back without linking again, also after LINK or _LINK_ has changed, which it does not look at. So the
+# next build makes them anew.
 param([string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
@@ -47,9 +49,15 @@ if ($LASTEXITCODE -ne 0 -or -not $said.StartsWith("rustc $channel (", [StringCom
     throw "Rust $channel is needed, but rustc --version ended with $LASTEXITCODE and said: $said"
 }
 
+$release = "$PSScriptRoot/../target/release"
 foreach ($name in $Builds) {
     foreach ($kind in 'dll', 'lib') {
-        $old = "$PSScriptRoot/../target/release/$name.$kind"
+        $old = "$release/$name.$kind"
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
     }
+}
+if ($Builds -and (Test-Path -LiteralPath "$release/deps")) {
+    $names = ($Builds | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    Get-ChildItem -LiteralPath "$release/deps" -File | Where-Object Name -match "^($names)(-[0-9a-f]{16})?\.(dll|lib)$" |
+        Remove-Item -Force
 }

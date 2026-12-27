@@ -168,28 +168,42 @@ public sealed class PipeTests
         Assert.Null(await PipeClient.CapabilitiesOf(FastProgram.FastHub, file));
         // Here, because only one test at a time can have the program as the window.
         await AnAnswerThatIsNotReadDoesNotKeepTheProgram(program, file);
-        // The answer is complete while the program goes on.
-        Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
-        // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
-        Assert.Equal(Code.NoAnswer, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
-        Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
-        // Started again although it is open: the second process passes the request on.
-        Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
-        // A copy does not take the open program for its own, so nothing is sent. It needs the files beside the program.
-        var copy = Path.Combine(Path.GetDirectoryName(file)!, Path.GetRandomFileName() + ".exe");
-        File.Copy(file, copy);
-        try { Assert.Equal(Code.Busy, (await PipeClient.StartWith(copy, Word)).Answer!.Code); }
-        finally
+        // The program that becomes the window is not a process of this test. It ends on the request "end".
+        var ending = Word with { Id = "end" };
+        try
         {
-            // It may still be ending.
-            try { File.Delete(copy); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            // The answer is complete while the program goes on.
+            Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
+            // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
+            Assert.Equal(Code.NoAnswer, (await PipeClient.StartWith(file, new(new StatusAction(Files)))).Answer!.Code);
+            Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
+            // Started again although it is open: the second process passes the request on.
+            Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
+            // A copy does not take the open program for its own, so nothing is sent. It needs the files beside the program.
+            var copy = Path.Combine(Path.GetDirectoryName(file)!, Path.GetRandomFileName() + ".exe");
+            File.Copy(file, copy);
+            try { Assert.Equal(Code.Busy, (await PipeClient.StartWith(copy, Word)).Answer!.Code); }
+            finally
+            {
+                // It may still be ending.
+                try { File.Delete(copy); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+            Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
+            // Standard input must be a pipe.
+            using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
+            await other.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(2, other.ExitCode);
+            // It is gone before the test ends, so that a run or build right after does not meet it.
+            Assert.Equal(("pipe", "end"), Came(await PipeClient.Ask(program, file, ending)));
+            var waited = Stopwatch.StartNew();
+            while ((await PipeClient.Ask(program, file, Word)).Delivery != Delivery.NotRunning)
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "It does not end.");
+                await Task.Delay(50, TestContext.Current.CancellationToken);
+            }
         }
-        Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
-        // Standard input must be a pipe.
-        using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
-        await other.WaitForExitAsync(TestContext.Current.CancellationToken);
-        Assert.Equal(2, other.ExitCode);
+        finally { _ = await PipeClient.Ask(program, file, ending); }
     }
 
     /// <summary>
@@ -200,16 +214,14 @@ public sealed class PipeTests
     {
         var stop = TestContext.Current.CancellationToken;
         var big = new Request("big", new WordAction([.. Enumerable.Repeat(Files[0], 101)]));
-        var clock = Stopwatch.StartNew();
         using var process = Process.Start(new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true })!;
         try
         {
             await process.StandardInput.BaseStream.WriteAsync(big.ToText().Text!, stop);
             process.StandardInput.Close();
             await Task.Delay(6000, stop);
-            Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word)).Delivery);
-            var left = TimeSpan.FromSeconds(45) - clock.Elapsed;
-            await process.WaitForExitAsync(stop).WaitAsync(left, stop);
+            Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word with { Id = "end" })).Delivery);
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
             Assert.Equal(0, process.ExitCode);
             // Only a part of the answer got out, so the program did meet a pipe that was full.
             Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop)).Length, 1, 199_999);

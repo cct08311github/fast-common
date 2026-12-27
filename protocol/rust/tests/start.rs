@@ -1,7 +1,7 @@
 #![cfg(windows)]
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fast_protocol::{ask, capabilities_of, start_with, Action, Code, Failed, FileRef, Files, Find, Program, Request};
@@ -16,6 +16,29 @@ fn request(path: &str) -> Request {
     Request { id: "r1".into(), action: Action::Word(Files { files: vec![FileRef::new(path)] }) }
 }
 
+/// A started program, ended when a test stops early.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        _ = self.0.kill();
+        _ = self.0.wait();
+    }
+}
+
+/// The program that has become the window, for which there is no handle here. It ends on the request "end".
+struct Window;
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        _ = ask(Program::FastVault, &peer(), &ending());
+    }
+}
+
+fn ending() -> Request {
+    Request { id: "end".into(), ..request(r"C:\a.pdf") }
+}
+
 /// Starts the program with an answer larger than the pipe holds and never reads it. It becomes the window all the
 /// same, and ends by itself.
 fn an_answer_that_is_not_read_does_not_keep_the_program() {
@@ -23,24 +46,21 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
     let big = Request { id: "big".into(), action: Action::Word(Files { files }) };
     let start = Instant::now();
     let mut command = Command::new(peer());
-    let mut child = command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(&big.to_text().unwrap()).unwrap();
+    let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    child.0.stdin.take().unwrap().write_all(&big.to_text().unwrap()).unwrap();
     std::thread::sleep(Duration::from_secs(6));
-    assert_eq!(ask(Program::FastVault, &peer(), &request(r"C:\a.pdf")).unwrap().result["way"], "pipe");
+    assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["way"], "pipe");
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
-        if start.elapsed() > Duration::from_secs(45) {
-            child.kill().unwrap();
-            panic!("it does not end");
-        }
+        assert!(start.elapsed() < Duration::from_secs(16), "it does not end");
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
     // Only a part of the answer got out, so the program did meet a pipe that was full.
     let mut printed = Vec::new();
-    child.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+    child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
     assert!((1..200_000).contains(&printed.len()), "{}", printed.len());
 }
 
@@ -52,6 +72,7 @@ fn a_program_is_started_once_and_then_asked() {
     let under = |id: &str| Request { id: id.into(), ..request.clone() };
     assert!(matches!(ask(Program::FastVault, &peer(), &request), Err(Failed::NotRunning)));
     // The answer is complete while the program goes on.
+    let _window = Window;
     let start = Instant::now();
     let answer = start_with(&peer(), &under("start-1")).unwrap();
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
@@ -77,6 +98,13 @@ fn a_program_is_started_once_and_then_asked() {
     // What it does not offer is refused in the same way.
     let find = Request { id: "r2".into(), action: Action::Find(Find { text: None, folder: None }) };
     assert_eq!(start_with(&peer(), &find).unwrap().code, Code::ACTION);
+    // It is gone before the test ends, so that a run or build right after does not meet it.
+    assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["id"], "end");
+    let start = Instant::now();
+    while !matches!(ask(Program::FastVault, &peer(), &request), Err(Failed::NotRunning)) {
+        assert!(start.elapsed() < Duration::from_secs(10), "it does not end");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -85,19 +113,16 @@ fn input_that_does_not_end_is_given_up() {
     for (sent, trickled) in [(&b""[..], false), (br#"{"version":1,"request_id":"r1","#, false), (b"", true)] {
         let start = Instant::now();
         let mut command = Command::new(peer());
-        let mut child = command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
         // Held open until the program has ended.
-        let mut input = child.stdin.take().unwrap();
+        let mut input = child.0.stdin.take().unwrap();
         input.write_all(sent).unwrap();
         let mut next = Duration::ZERO;
         let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
+            if let Some(status) = child.0.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > Duration::from_secs(10) {
-                child.kill().unwrap();
-                panic!("it does not end");
-            }
+            assert!(start.elapsed() < Duration::from_secs(10), "it does not end");
             if trickled && start.elapsed() >= next {
                 // It may have ended in the meantime.
                 _ = input.write_all(b" ");
@@ -107,7 +132,7 @@ fn input_that_does_not_end_is_given_up() {
         };
         assert!(start.elapsed() > Duration::from_millis(4500), "{:?}", start.elapsed());
         let mut printed = Vec::new();
-        child.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+        child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
         assert_eq!((status.code(), printed), (Some(2), Vec::new()));
         drop(input);
     }

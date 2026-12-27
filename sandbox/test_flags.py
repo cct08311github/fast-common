@@ -150,6 +150,24 @@ def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=
     return head.ljust(at_file, b"\0") + bytes(section) + bytes(second)
 
 
+def patched(at, value):
+    """A good program with four other bytes at one place."""
+    content = bytearray(program())
+    struct.pack_into("<I", content, at, value)
+    return bytes(content)
+
+
+# Where the address of the import table stands in the file, and that of the name of its first library.
+IMPORTS_AT, NAME_AT = 0x40 + 24 + 112 + 8, 0x200 + 0x100 + 12
+
+
+def unended_name():
+    """The name of the first library is in the last bytes of the file, none of which is 0."""
+    content = bytearray(patched(NAME_AT, 0x1000 + 0x7FC))
+    content[-4:] = b"aaaa"
+    return bytes(content)
+
+
 RUNTIME = "a static C runtime (imports {})"
 NO_CONFIG = "DependentLoadFlags 0x800 (no load config), GuardFlags (no load config)"
 # Name: the bytes, whether for .NET, and the whole message or a part of it; None when the file passes.
@@ -200,6 +218,8 @@ PROGRAMS = {
     "arm64": (program(machine=0xAA64), False, "cannot be checked. It is not for x64."),
     "text": (b"not a program\n" * 20, False, "cannot be checked. It is not a PE file."),
     "truncated": (program()[:0x300], False, "cannot be checked."),
+    "imports-nowhere": (patched(IMPORTS_AT, 0x9000), False, "cannot be checked. Address 36864 is in no section."),
+    "name-without-end": (unended_name(), False, "cannot be checked. A library name has no end."),
 }
 
 
@@ -253,9 +273,14 @@ VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC
              "CARGO_PROFILE_RELEASE_LTO", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
              "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
-         "without_windows.dll", "other.dll", "deps/fast_sandbox.dll")
+         "without_windows.dll", "other.dll", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
+         "deps/fast_sandbox.dll.lib", "deps/fast_sandbox_other.dll", "deps/without_com-0123456789abcdef.lib",
+         "deps/without_com-0123456789abcde.lib", "deps/without_com-0123456789abcdef0.lib",
+         "deps/without_com-other.lib", "deps/without_com-0123456789abcdef.rlib",
+         "deps/without_windows-0123456789abcdef.dll")
 BUILDS = ["fast_sandbox", "without_com"]
-REMOVED = {"fast_sandbox.dll", "fast_sandbox.lib", "without_com.lib"}
+REMOVED = {"fast_sandbox.dll", "fast_sandbox.lib", "without_com.lib", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
+           "deps/without_com-0123456789abcdef.lib"}
 # Name: the settings files that are there, where it starts, and those that are in the way. Paths are below the folder of
 # the case, in which the repository is "up/repo" and the home of Cargo "home".
 SETTINGS = {
@@ -318,6 +343,7 @@ class OwnFlags(unittest.TestCase):
         case("from-elsewhere", start="elsewhere")
         other = folder / "from-elsewhere" / "elsewhere" / "target" / "release"
         other.mkdir(parents=True)
+        (other / "deps").mkdir()
         for file in REMOVED:
             (other / file).write_text("other", "utf-8")
         case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
@@ -370,7 +396,7 @@ class OwnFlags(unittest.TestCase):
         self.assertEqual(self.results["from-elsewhere"], {"passed": True, "said": ""})
         self.assertEqual(self.left("from-elsewhere"), set(BUILT) - REMOVED)
         other = self.folder / "from-elsewhere" / "elsewhere" / "target" / "release"
-        self.assertEqual({file.name for file in other.iterdir()}, REMOVED)
+        self.assertEqual({file.relative_to(other).as_posix() for file in other.rglob("*") if file.is_file()}, REMOVED)
         # rustc was asked where the script was started.
         self.assertEqual(self.results["asked in from-elsewhere"], str(self.folder / "from-elsewhere" / "elsewhere"))
 

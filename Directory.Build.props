@@ -9,7 +9,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <!-- Every lock file also names what a build for Windows or Linux needs, so publishing checks it too. Renew with -p:RestoreLockedMode=false. -->
+    <!-- Every lock file also names the NuGet packages a build for Windows or Linux refers to, so publishing checks them too. The runtime and host packs are not in a lock file: their version comes with the SDK that global.json names. Renew with -p:RestoreLockedMode=false. -->
     <RuntimeIdentifiers Condition="'$(RuntimeIdentifiers)' == ''">win-x64;linux-x64</RuntimeIdentifiers>
     <RestoreLockedMode>true</RestoreLockedMode>
     <DisableImplicitLibraryPacksFolder>true</DisableImplicitLibraryPacksFolder>
