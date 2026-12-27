@@ -1,6 +1,9 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Claude 負責。改動在 `claude/project-thread-utpylr`，合併到工作分支並改成「可接手」之前，兩個分支都不可接手。
+**接力棒：** 可接手（2026-12-28）。下一項工作是「下一步」第 1 項，全版 ai-review。
+
+- 在 `claude/project-thread-utpylr`（草稿 [PR 14](https://github.com/cct08311github/fast-common/pull/14)，目標是工作分支）上接手。工具只能推自己的分支時，從它開新分支，PR 的目標設為 `claude/project-thread-utpylr`。
+- 審查收據綁定提交，所以先把接力棒改成「進行中」並推送，**那個提交就是要送審的提交**；送審期間不要再提交。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 
@@ -8,12 +11,18 @@
 
 - 功能都在工作分支上：`protocol`、`look`、`data`、`sandbox`、`read`、`ocr`、`probe`、`ui`、`log`、`public-check`。`page` 是試作。
 - 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。ai-review 還沒審完全部程式碼，不可發佈。
-- 送外部審查的提交編號寫在 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明。
+- 檢查全部通過的提交編號寫在 PR 14 的說明；審完定案的提交寫在 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明。
 - 只有一個檔案要由使用者自己確認：`ocr/tests/page.gray.gz`，自造的測試圖片，SHA-256 `250b4d20a2399e04bccb884380216651b27b4af08dc6f86b8057403da25ff1cf`。
 
 ## 下一步
 
-1. 用 ai-review 送完整的審查，這是發佈與合併到 `main` 的條件。先把已知要改的一次改完、Linux 與 Windows 檢查都過，再整批送；一輪的意見全部查證、一次修完、重跑檢查後才送下一輪。目標 `main` 的 PR 含一個審查工具不收的測試檔，所以全版要由固定這個提交的上層儲存庫，用子模組快照送。PR 14 的差異另外需要收據，等全版的意見修完後才送一次。通過後把提交編號寫進 PR #1 的說明。
+1. 用 ai-review 送完整的審查，這是發佈與合併到 `main` 的條件。順序：
+   - 送審前重讀審查技能的最新說明。直接以 `main` 為目標會被拒收，因為有一個審查工具不收的測試檔（`ocr/tests/page.gray.gz`）；要由固定這個提交的上層儲存庫，用子模組快照送，共 38 段（上層自己的差異那一段不送）。段號依檔名順序，改了檔案就要重算。
+   - 前幾輪已查證、決定不改的事項列在 [reviews/65332d9.md](reviews/65332d9.md)「決定不改的事項」，再出現時直接對照。
+   - 一輪的意見全部查證、一次修完，Linux 與 Windows 檢查都過，才送下一輪；不為單一小修重送。
+   - 全版的收據不能用來合併 PR 14。全版通過、提交不再變動後，PR 14 的差異另送一次（6 段），通過才合併。
+   - 全部段落審完後，才請使用者確認上面那個測試檔，要列出完整的 SHA-256 與審查工具算出的清單摘要。
+   - 定案後把提交編號寫進 PR #1 的說明。
 2. 使用者確認上面那個檔案後，請各工具把固定的提交換成審過的那一個。
 3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再更新其他七個儲存庫的 `.githooks/pre-push`。它們沒有自己的 `check.py`，由 hook 下載固定提交的那一份並核對 SHA-256，所以**不可整份換成這裡的**：下載與核對的部分要留著。要換的有四處：提交編號（連同註解裡的連結）用第 1 步審完後定出的那一個；SHA-256 是那個提交裡 `public-check/check.py` 的；參數檢查（`case $# in` 那一段，會把遠端位址交給 `check.py`）與試用 Python 的方式照這裡的寫法，並用試出來的那個 Python 核對與執行。換完在該儲存庫試三種情況：正常內容放行、假金鑰擋下、SHA-256 不符時停下。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。同時把 AGENTS.md 的審查規則（「進行中」一條、長期規則第三條，共兩處）換成這裡的寫法：這裡先改了，其他七個還是舊的「Fable 與 Gemini 各自審查」。
 4. 等使用者在目標電腦執行 FastProbe 的結果，再和 FastPdf 商定 `page/DESIGN.md`。
