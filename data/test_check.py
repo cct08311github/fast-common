@@ -34,7 +34,11 @@ class Check(unittest.TestCase):
         shutil.copytree(HERE, self.place, ignore=shutil.ignore_patterns("__pycache__"))
 
     def check(self, *options):
-        done = subprocess.run([sys.executable, *options, "check.py"], cwd=self.place, capture_output=True, text=True)
+        try:
+            done = subprocess.run([sys.executable, *options, "check.py"], cwd=self.place, capture_output=True,
+                                  text=True, timeout=60)
+        except subprocess.TimeoutExpired as late:
+            self.fail(f"check.py did not end: {late.stderr!r}")
         return done.returncode, done.stderr
 
     def refused(self, message, *options):
@@ -92,8 +96,9 @@ class Check(unittest.TestCase):
         self.twice("version-names.json", "a", '"a":', '"a": "x", "a":')
 
     def test_unchanged(self):
-        self.assertEqual(self.check()[0], 0)
-        self.assertEqual(self.check("-O")[0], 0)
+        for options in ((), ("-O",)):
+            code, said = self.check(*options)
+            self.assertEqual(code, 0, said)
 
     def test_changed_code_point(self):
         self.line(CLASS.replace("FF01", "FF00"))
@@ -176,6 +181,44 @@ class Check(unittest.TestCase):
         self.cases(lambda cases: cases["unequal"].append(["a", "a"]))
         self.refused("unequal: 'a' 'a'")
 
+    def test_case_with_two_times_the_same_text(self):
+        self.cases(lambda cases: cases["equal"].append(["a", "a"]))
+        self.refused("equal: both sides are 'a'")
+
+    def test_header_of_another_form(self):
+        file = self.place / "folding.txt"
+        whole = file.read_bytes().decode("utf-8")
+        for name, pattern, put in (("version", r"^# version: .*\n", ""),
+                                   ("version", r"(?<=^# version: )\d+", "0"),
+                                   ("made", r"^# made: .*\n", ""),
+                                   ("made", r"(?<=^# made: )\S+", "24.12.2026"),
+                                   ("source, width and symbols", r"(?<=, commit )[0-9a-f]{40}", "8166678"),
+                                   ("source, width and symbols", r"(?<=that file )[0-9a-f]{64}", "a941"),
+                                   ("source, Han", r"^# source, Han:.*\n", ""),
+                                   ("source, case", r"^(# source, case:.*\n)", r"\1\1"),
+                                   ("licence", r"^# licence:", "# license:")):
+            with self.subTest(name, put=put):
+                changed, count = re.subn(pattern, put, whole, flags=re.M)
+                self.assertEqual(count, 1)
+                file.write_bytes(changed.encode())
+                self.refused(f"the header {name!r} is not there once or is not well formed")
+
+    def test_date_that_is_none(self):
+        file = self.place / "folding.txt"
+        changed, count = re.subn(rb"(?m)(?<=^# made: )\S+", b"2026-13-01", file.read_bytes())
+        self.assertEqual(count, 1)
+        file.write_bytes(changed)
+        self.refused("2026-13-01 is no date")
+
+    def test_licence_file_that_is_not_there(self):
+        file = self.place / "folding.txt"
+        text = file.read_bytes()
+        self.assertEqual(text.count(b"(licenses/Unicode.txt)"), 1)
+        file.write_bytes(text.replace(b"(licenses/Unicode.txt)", b"(../licenses/Unicode.txt)"))
+        self.refused("there is no licence file ../licenses/Unicode.txt")
+        file.write_bytes(text.replace(b"(licenses/Unicode.txt)", b""))
+        self.refused("folding.txt does not name two licence files")
+
     def test_no_equal_cases(self):
         self.cases(lambda cases: cases["equal"].clear())
         self.refused("there are no equal cases")
@@ -189,7 +232,7 @@ class Check(unittest.TestCase):
         self.refused(message)
 
     def test_folding_cases_of_another_shape(self):
-        good = [["a", "a"]]
+        good = [["a", "A"]]
         for content, message in (([], "folding-cases.json is not an object"),
                                  ({"unequal": good}, "there are no equal cases"),
                                  ({"equal": good}, "there are no unequal cases"),

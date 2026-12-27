@@ -75,15 +75,22 @@ internal sealed class Package
         var end = FindEnd();
         var record = At(end, EndLength);
         long count = Short(record, 10), size = Int(record, 12), start = Int(record, 16);
-        if (Short(record, 4) != Short(record, 6) || Short(record, 8) != Short(record, 10)) throw RefusedException.Damaged;
         long directoryEnd = end;
         if (end >= 20 && Int(At(end - 20, 20), 0) == FarPlaceSign)
         {
             directoryEnd = (long)Long(At(end - 20, 20), 8);
             var far = At(directoryEnd, 56);
             if (Int(far, 0) != FarEndSign || Int(far, 16) != Int(far, 20) || Long(far, 24) != Long(far, 32)) throw RefusedException.Damaged;
+            // Some programs take the old fields: each must say the same or that it stands in the far record.
+            if (!Agrees((ulong)Short(record, 4), ushort.MaxValue, Int(far, 16)) || !Agrees((ulong)Short(record, 6), ushort.MaxValue, Int(far, 20))
+                || !Agrees((ulong)Short(record, 8), ushort.MaxValue, Long(far, 24)) || !Agrees((ulong)Short(record, 10), ushort.MaxValue, Long(far, 32))
+                || !Agrees(Int(record, 12), uint.MaxValue, Long(far, 40)) || !Agrees(Int(record, 16), uint.MaxValue, Long(far, 48)))
+                throw RefusedException.Damaged;
             (count, size, start) = ((long)Long(far, 32), (long)Long(far, 40), (long)Long(far, 48));
         }
+        // Without one, a disk number that says it stands there is wrong; the other fields then fail the checks below.
+        else if (Short(record, 4) != Short(record, 6) || Short(record, 8) != Short(record, 10) || Short(record, 4) == ushort.MaxValue)
+            throw RefusedException.Damaged;
         if (count > Limits.Entries) throw new RefusedException(Refusal.TooLarge);
         if (start < 0 || size < 0 || start > directoryEnd || size != directoryEnd - start) throw RefusedException.Damaged;
 
@@ -106,6 +113,8 @@ internal sealed class Package
         for (var i = 1; i < areas.Count; i++)
             if (areas[i].Start < areas[i - 1].End) throw RefusedException.Damaged;
     }
+
+    private static bool Agrees(ulong old, ulong mark, ulong far) => old == mark || old == far;
 
     /// <summary>The end record, whose remark must reach exactly to the end of the file. Two of them could be read in two ways.</summary>
     private long FindEnd()
@@ -175,28 +184,44 @@ internal sealed class Package
     /// <summary>Sizes that do not fit into four bytes stand in an extra field.</summary>
     private static void ReadFar(ReadOnlySpan<byte> extra, ref long size, ref long packed, ref long start)
     {
+        var found = false;
+        ReadOnlySpan<byte> field = default;
         while (extra.Length >= 4)
         {
             int kind = Short(extra, 0), length = Short(extra, 2);
             if (length > extra.Length - 4) throw RefusedException.Damaged;
             if (kind == 1)
             {
-                var field = extra.Slice(4, length);
-                Take(ref field, ref size);
-                Take(ref field, ref packed);
-                Take(ref field, ref start);
-                return;
+                // Of two, programs could differ in which they take.
+                if (found) throw RefusedException.Damaged;
+                found = true;
+                field = extra.Slice(4, length);
             }
             extra = extra[(4 + length)..];
         }
+        if (!found) return;
 
-        static void Take(ref ReadOnlySpan<byte> field, ref long value)
+        // The field has either the values that are marked alone, or all of them up to some point; the others must then
+        // say what stands outside, because a program could take them instead. Four more bytes are the number of a disk.
+        Span<long> values = [size, packed, start];
+        var marked = values.Count(uint.MaxValue);
+        var alone = field.Length == 8 * marked || field.Length == 8 * marked + 4;
+        if (!alone && (field.Length > 28 || field.Length % 8 is not (0 or 4))) throw RefusedException.Damaged;
+        var at = 0;
+        for (var i = 0; i < values.Length; i++)
         {
-            if (value != uint.MaxValue) return;
-            if (field.Length < 8) throw RefusedException.Damaged;
-            value = (long)Long(field, 0);
-            field = field[8..];
+            var mark = values[i] == uint.MaxValue;
+            if (alone ? !mark : at + 8 > field.Length)
+            {
+                if (!alone && mark) throw RefusedException.Damaged;
+                continue;
+            }
+            var far = (long)Long(field, at);
+            at += 8;
+            if (!mark && far != values[i]) throw RefusedException.Damaged;
+            values[i] = far;
         }
+        (size, packed, start) = (values[0], values[1], values[2]);
     }
 
     private static string NameOf(ReadOnlySpan<byte> name, int flags)

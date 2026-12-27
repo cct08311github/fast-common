@@ -121,12 +121,19 @@ impl Field {
 
     /// Follows the mouse, and gives keys to the button while that has the focus.
     pub fn event(&mut self, event: &Event) -> Option<FieldAction> {
+        if !event.is_finite() {
+            return None;
+        }
         match *event {
             Event::Move(x, y) => self.hover = self.frame.contains(x, y),
             Event::Leave => self.hover = false,
             _ => {}
         }
-        if self.disabled || !event.is_finite() {
+        if self.disabled {
+            // Nothing stays held or pointed at, to show or fire once enabled again.
+            if let Some(b) = &mut self.button {
+                b.release();
+            }
             return None;
         }
         let mut on_button = false;
@@ -185,7 +192,7 @@ impl Field {
         }
         let at = self.edit_rect();
         match &self.shown {
-            _ if self.focused => {}
+            _ if self.focused && self.editing() => {}
             _ if !self.filled => p.text(Text::new(at, &self.placeholder, Font::Body, dim)),
             _ if self.masked => p.text(Text::new(at, DOTS, Font::Body, ink)),
             Some(words) => {
@@ -250,6 +257,48 @@ mod tests {
             _ => None,
         };
         p.finish().into_iter().filter_map(text).collect()
+    }
+
+    #[test]
+    fn disabling_lets_go_of_the_button() {
+        let mut f = Field { button: Some(Button::icon_only(Icon::Close, "清除")), ..Field::new("") };
+        f.place(0.0, 0.0, 200.0, &Fake);
+        let rest = f.button.clone().unwrap();
+        let at = (rest.rect.x + 1.0, rest.rect.y + 1.0);
+        f.event(&Event::Down(at.0, at.1));
+        f.disabled = true;
+        f.event(&Event::Move(at.0, at.1));
+        f.disabled = false;
+        assert_eq!(f.event(&Event::Up(at.0, at.1)), None);
+        // Nor is it still pointed at.
+        f.disabled = true;
+        f.event(&Event::Leave);
+        f.disabled = false;
+        let drawn = |b: &Button| {
+            let mut p = Painter::new(LIGHT, 1.0, &Fake);
+            b.paint(&mut p);
+            p.finish()
+        };
+        assert_eq!(drawn(f.button.as_ref().unwrap()), drawn(&rest));
+    }
+
+    #[test]
+    fn disabled_with_the_focus_still_shows_its_content() {
+        let mut f = Field::new("名稱");
+        f.place(0.0, 0.0, 200.0, &Fake);
+        (f.disabled, f.focused) = (true, true);
+        assert_eq!(words(&f), ["名稱"]);
+        (f.filled, f.shown) = (true, Some("報告".into()));
+        assert_eq!(words(&f), ["報告"]);
+    }
+
+    #[test]
+    fn a_position_that_is_no_number_leaves_the_hover() {
+        let mut f = Field::new("");
+        f.place(0.0, 0.0, 200.0, &Fake);
+        f.event(&Event::Move(10.0, 10.0));
+        f.event(&Event::Move(f32::NAN, 10.0));
+        assert!(f.hover);
     }
 
     #[test]

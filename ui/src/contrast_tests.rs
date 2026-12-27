@@ -9,6 +9,11 @@ use crate::theme::{contrast, SystemColors, Theme, DARK, LIGHT};
 #[path = "../examples/gallery/scene.rs"]
 mod scene;
 
+// Its match on input method events also has to serve from outside the crate.
+#[allow(dead_code, unreachable_patterns)]
+#[path = "../examples/gallery/typing.rs"]
+mod typing;
+
 /// The colour of the last fill before `end` that covers a point.
 fn behind(shapes: &[Shape], end: usize, x: f32, y: f32) -> u32 {
     let at = shapes[..end].iter().rev().find_map(|s| match s {
@@ -19,8 +24,27 @@ fn behind(shapes: &[Shape], end: usize, x: f32, y: f32) -> u32 {
 }
 
 fn check(theme: Theme, scale: f32) -> usize {
+    check_drawn(theme, scale, |p| {
+        scene::sheet(p);
+    })
+}
+
+/// What the example window draws beside the sheet: its own text area while composing.
+fn window(p: &mut Painter) {
+    use crate::ime::{Composition, Event, Segment, SegmentKind};
+    p.fill(Rect::new(0.0, 0.0, 600.0, 200.0), 0.0, p.theme.bg);
+    let mut area = typing::Typing::default();
+    area.rect = Rect::new(24.0, 48.0, 460.0, 28.0);
+    let kinds = [SegmentKind::Input, SegmentKind::Target, SegmentKind::Converted];
+    let segments = kinds.into_iter().enumerate().map(|(i, kind)| Segment { range: i..i + 1, kind }).collect();
+    let text = "組字中".encode_utf16().collect();
+    area.apply(vec![Event::Committed("文字".into()), Event::Updated(Composition { text, cursor: 1, segments })]);
+    area.paint(p, true);
+}
+
+fn check_drawn(theme: Theme, scale: f32, draw: impl FnOnce(&mut Painter)) -> usize {
     let mut p = Painter::new(theme, scale, &Fake);
-    scene::sheet(&mut p);
+    draw(&mut p);
     let marks = p.marks.clone();
     let shapes = p.finish();
     for (i, shape) in shapes.iter().enumerate() {
@@ -74,6 +98,18 @@ fn high_contrast_schemes() {
     let white = SystemColors::new(0xFFFFFF, 0, 0x37006E, 0xFFFFFF, 0x600000);
     for colors in [scene::contrast_colors(), white] {
         check(Theme::high_contrast(colors), 1.0);
+    }
+}
+
+#[test]
+fn what_only_the_window_draws() {
+    let white = SystemColors::new(0xFFFFFF, 0, 0x37006E, 0xFFFFFF, 0x600000);
+    let contrasting = [scene::contrast_colors(), white].map(Theme::high_contrast);
+    for theme in [LIGHT, DARK].into_iter().chain(contrasting) {
+        // The text, the three underlines and the caret are all there.
+        assert!(check_drawn(theme, 1.0, window) >= 9);
+        // The system's edit controls are given these two.
+        assert!(contrast(theme.text, theme.control) >= 4.5);
     }
 }
 

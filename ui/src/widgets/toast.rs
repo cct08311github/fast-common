@@ -22,6 +22,8 @@ pub struct Toast {
     rect: Rect,
     words: Rect,
     hover: bool,
+    /// Where the mouse was last seen over the window.
+    pointer: Option<(f32, f32)>,
     /// The message must not be remembered.
     secret: bool,
     /// The caller's times in place of [`SHORT`] and [`LONG`].
@@ -106,6 +108,8 @@ impl Toast {
             b.rect = Rect::new(self.rect.right() - pad - button, self.rect.y + 2.0 * GAP, button, CONTROL);
         }
         self.words = Rect::new(x + pad, self.rect.y, w - 2.0 * pad - button - gap, h);
+        // A new message may have come up under a pointer at rest.
+        self.hover |= self.is_open() && self.pointer.is_some_and(|(x, y)| self.rect.contains(x, y));
     }
 
     /// Where it is.
@@ -116,7 +120,15 @@ impl Toast {
     /// Follows the mouse. Returns true when the action is clicked, which also closes
     /// the message. Keys are not taken: see [`Toast::take_action`].
     pub fn event(&mut self, event: &Event, now: Instant) -> bool {
-        if !self.is_open() || matches!(event, Event::Key(_)) || !event.is_finite() {
+        if !event.is_finite() {
+            return false;
+        }
+        match *event {
+            Event::Move(x, y) | Event::Down(x, y) | Event::Up(x, y) => self.pointer = Some((x, y)),
+            Event::Leave => self.pointer = None,
+            _ => {}
+        }
+        if !self.is_open() || matches!(event, Event::Key(_)) {
             return false;
         }
         let was = self.hover;
@@ -189,6 +201,27 @@ mod tests {
         assert!(!t.tick(at(100)) && t.wake(at(100)).is_none());
         t.event(&Event::Leave, at(100));
         assert!(!t.tick(at(107)) && t.tick(at(108)));
+    }
+
+    #[test]
+    fn a_new_message_under_the_pointer_stays() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut t = Toast::default();
+        t.show("已刪除", Some("復原"), at(0));
+        t.place(BOUNDS, &Fake);
+        let r = t.rect();
+        let on = Event::Move(r.x + r.w / 2.0, r.y + 1.0);
+        t.event(&on, at(1));
+        t.show("已復原", None, at(2));
+        t.place(BOUNDS, &Fake);
+        assert!(!t.tick(at(100)) && t.wake(at(100)).is_none());
+        t.event(&Event::Leave, at(100));
+        assert!(t.tick(at(104)));
+        // Gone from the window, the pointer holds nothing.
+        t.show("已儲存", None, at(200));
+        t.place(BOUNDS, &Fake);
+        assert!(t.tick(at(204)));
     }
 
     #[test]

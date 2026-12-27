@@ -217,6 +217,10 @@ enum Place {
 /// What has come so far, as far as it says what may come next.
 struct Order {
     formats: usize,
+    /// The number of the last row while in a sheet.
+    sheet: Option<u32>,
+    /// Whether there has been a sheet.
+    sheets: bool,
     place: Place,
     left: Left,
 }
@@ -251,7 +255,7 @@ impl<'a> Iterator for Blocks<'a> {
 
 impl Order {
     const fn new(purpose: Purpose) -> Self {
-        Self { formats: 0, place: Place::Start, left: Left::of(purpose) }
+        Self { formats: 0, sheet: None, sheets: false, place: Place::Start, left: Left::of(purpose) }
     }
 
     /// The length of the block that begins so.
@@ -285,8 +289,25 @@ impl Order {
             (_, Place::Inside) => Place::Inside,
             _ => return Err(Wrong),
         };
-        if let Block::Formats(list) = block {
-            self.formats = list.len();
+        match block {
+            Block::Section { kind, .. } => {
+                self.sheet = (*kind == SectionKind::Sheet).then_some(0);
+                self.sheets |= self.sheet.is_some();
+            }
+            Block::SheetRow { number, .. } => {
+                if self.sheet.is_none_or(|last| *number <= last) {
+                    return Err(Wrong);
+                }
+                self.sheet = Some(*number);
+            }
+            Block::Paragraph { .. } | Block::TableRow { .. } if self.sheet.is_some() => return Err(Wrong),
+            Block::Formats(list) => {
+                if self.sheets {
+                    return Err(Wrong);
+                }
+                self.formats = list.len();
+            }
+            _ => {}
         }
         Ok(())
     }

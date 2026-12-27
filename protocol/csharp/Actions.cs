@@ -123,10 +123,14 @@ public sealed record SearchAction(string Text, long Limit) : RequestAction
     internal override bool IsWellFormed => Text.IsTerm() && Limit is >= 1 and <= 20;
 }
 
-/// <summary>A place on the whole desktop, in pixels. X and Y may be negative.</summary>
+/// <summary>A place on the whole desktop, in pixels. X and Y may be negative; no number is beyond 1,000,000.</summary>
 public sealed record ShowResultsAction(string Text, long X, long Y, long Width, long Height) : RequestAction
 {
-    internal override bool IsWellFormed => Text.IsTerm() && Width > 0 && Height > 0;
+    private const long Farthest = 1_000_000;
+
+    internal override bool IsWellFormed =>
+        Text.IsTerm() && X is >= -Farthest and <= Farthest && Y is >= -Farthest and <= Farthest
+        && Width is > 0 and <= Farthest && Height is > 0 and <= Farthest;
 }
 
 public sealed record OpenItemAction(string Id) : RequestAction

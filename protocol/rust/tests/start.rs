@@ -124,6 +124,8 @@ fn a_program_is_started_once_and_then_asked() {
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!((answer.code, &answer.result["way"]), (Code::TAKEN, &"start".into()));
     assert_eq!(answer.result["id"], "start-1");
+    // What did not come through the pipe has no caller that is known.
+    assert!(!answer.result.contains_key("caller"));
     // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
     let files = Files { files: vec![FileRef::new(r"C:\a.txt")] };
     let status = Request { id: "r3".into(), action: Action::Status(files) };
@@ -139,9 +141,12 @@ fn a_program_is_started_once_and_then_asked() {
     assert_eq!((&printed["code"], &printed["request_id"]), (&9.into(), &"r3".into()));
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
+    assert_eq!(answer.result["caller"], std::process::id());
     // Started again although it is open: the second process passes the request on.
     let answer = start_with(&peer(), &under("again-3")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"again-3".into()));
+    // The caller then is the process that passed it on, not this one.
+    assert_ne!(answer.result["caller"], std::process::id());
     // A copy does not take the open program for its own, so nothing is sent.
     // The number keeps a file that an earlier run has left, and that is still held, out of the way.
     let copy = peer().with_file_name(format!("peer-copy-{}.exe", std::process::id()));

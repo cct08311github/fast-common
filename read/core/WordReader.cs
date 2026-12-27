@@ -7,8 +7,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
 {
     internal const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
-    /// <summary>By the id of the style, for those that are headings or hide their text.</summary>
-    private readonly Dictionary<string, Style> _styles = [];
+    private readonly Styles _styles = new();
 
     // Word always writes the last one for a picture that is placed by percent, and a choice of it holds numbers alone;
     // without it, ordinary documents would be noted as having a form that is not known.
@@ -34,7 +33,10 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     private void ReadStyles(string part)
     {
         var styles = new Dictionary<string, (byte? Level, bool? Hidden, string? Base)>();
-        string? id = null, basedOn = null;
+        // The styles that are used where none is named, by their type.
+        var defaults = new Dictionary<string, (byte? Level, bool? Hidden, string? Base)>();
+        var inDefaults = false;
+        string? id = null, basedOn = null, type = null;
         byte? level = null;
         bool? hidden = null;
         // What a table style says for a part of the table, such as its first row, is not said for the whole style.
@@ -45,8 +47,9 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         // Without an id, or with an empty one, a style is not one that can be named.
         void Keep()
         {
-            if (id is not { Length: > 0 }) return;
             var said = (level, hidden, basedOn);
+            if (type is not null && !defaults.TryAdd(type, said) && defaults[type] != said) throw RefusedException.Damaged;
+            if (id is not { Length: > 0 }) return;
             // With two of one id that say different things, programs could differ in which they take.
             if (!styles.TryAdd(id, said) && styles[id] != said) throw RefusedException.Damaged;
         }
@@ -61,22 +64,32 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
                 if (reader.LocalName == "style")
                 {
                     (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
+                    type = Xml.IsTrue(reader.GetAttribute("default", W)) ? reader.GetAttribute("type", W) ?? "paragraph" : null;
                     if (reader.IsEmptyElement) Keep();
+                }
+                else if (reader.LocalName == "rPrDefault") inDefaults = !reader.IsEmptyElement;
+                else if (inDefaults)
+                {
+                    if (reader.LocalName == "vanish") _styles.Hidden = reader.IsOn(W);
                 }
                 else if (reader.LocalName == "basedOn") basedOn = reader.GetAttribute("val", W);
                 else if (reader.LocalName == "outlineLvl") level = Level(reader);
                 else if (reader.LocalName == "vanish") hidden = reader.IsOn(W);
             }
             else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" }) Keep();
+            else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "rPrDefault" }) inDefaults = false;
         });
-        foreach (var (name, own) in styles)
+        // What a style leaves open comes from the one it is based on, and so on; a circle ends after some steps.
+        Style Resolve((byte? Level, bool? Hidden, string? Base) all)
         {
-            // What a style leaves open comes from the one it is based on, and so on; a circle ends after some steps.
-            var all = own;
             for (var steps = 0; steps < 10 && (all.Level is null || all.Hidden is null) && all.Base is { } from && styles.TryGetValue(from, out var more); steps++)
                 all = (all.Level ?? more.Level, all.Hidden ?? more.Hidden, more.Base);
-            if (all.Level > 0 || all.Hidden == true) _styles[name] = new(all.Level ?? 0, all.Hidden ?? false);
+            return new(all.Level ?? 0, all.Hidden ?? false);
         }
+
+        foreach (var (name, own) in styles) _styles.ById[name] = Resolve(own);
+        if (defaults.TryGetValue("paragraph", out var paragraph)) _styles.Paragraph = Resolve(paragraph);
+        if (defaults.TryGetValue("character", out var character)) _styles.Character = Resolve(character);
     }
 
     /// <summary>In the file 0 is the first heading and 9 is body text.</summary>
@@ -101,6 +114,25 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
 /// <param name="Level">Of a heading, or 0.</param>
 internal readonly record struct Style(byte Level, bool Hidden);
 
+internal sealed class Styles
+{
+    public readonly Dictionary<string, Style> ById = [];
+    /// <summary>Those used where none is named, or one that is not there.</summary>
+    public Style Paragraph, Character;
+    /// <summary>What the document says for all text.</summary>
+    public bool Hidden;
+
+    public Style OfParagraph(string? id) => ById.TryGetValue(id ?? "", out var style) ? style : Paragraph;
+
+    public Style OfCharacter(string? id) => ById.TryGetValue(id ?? "", out var style) ? style : Character;
+
+    /// <summary>
+    /// What is said for all text holds whatever the styles say (ISO 29500-1, 17.7.3); otherwise a style of characters
+    /// turns around what the style of the paragraph says.
+    /// </summary>
+    public bool Hides(bool paragraph, bool character) => Hidden || paragraph != character;
+}
+
 /// <summary>What the properties were before a tracked change, which is not what they are.</summary>
 internal sealed class Former
 {
@@ -121,7 +153,7 @@ internal sealed class Former
 }
 
 /// <summary>The paragraphs of one part. Text boxes stand inside a paragraph and come after it.</summary>
-internal sealed class Story(Answer answer, Dictionary<string, Style> styles, Links links, SectionKind kind, string part)
+internal sealed class Story(Answer answer, Styles styles, Links links, SectionKind kind, string part)
 {
     private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
@@ -181,17 +213,17 @@ internal sealed class Story(Answer answer, Dictionary<string, Style> styles, Lin
         switch (name)
         {
             case "p":
-                (_box.Level, _box.ListDepth, _box.HiddenByStyle) = (0, 0, false);
+                (_box.Level, _box.ListDepth, _box.HiddenByStyle) = (styles.Paragraph.Level, 0, styles.Paragraph.Hidden);
                 break;
-            case "pStyle": (_box.Level, _box.HiddenByStyle) = styles.GetValueOrDefault(reader.GetAttribute("val", W) ?? ""); break;
+            case "pStyle": (_box.Level, _box.HiddenByStyle) = styles.OfParagraph(reader.GetAttribute("val", W)); break;
             case "outlineLvl": _box.Level = WordReader.LevelOf(reader); break;
             case "ilvl": _box.ListDepth = (byte)(Math.Clamp(Xml.Number(reader.GetAttribute("val", W)), 0, 8) + 1); break;
             case "numId": if (reader.GetAttribute("val", W) == "0") _box.ListDepth = 0; else if (_box.ListDepth == 0) _box.ListDepth = 1; break;
             case "pPr": _box.PropertiesOfMark = true; break;
-            case "r": _box.Hidden = _box.HiddenByStyle; break;
-            // Inside the properties of a paragraph these are about its mark, not about its text. A style of characters turns
-            // around what the style of the paragraph says; what stands at the text itself comes after it and decides.
-            case "rStyle" when !_box.PropertiesOfMark: _box.Hidden = _box.HiddenByStyle != styles.GetValueOrDefault(reader.GetAttribute("val", W) ?? "").Hidden; break;
+            case "r": _box.Hidden = styles.Hides(_box.HiddenByStyle, styles.Character.Hidden); break;
+            // Inside the properties of a paragraph these are about its mark, not about its text. What stands at the text
+            // itself comes after the styles and decides.
+            case "rStyle" when !_box.PropertiesOfMark: _box.Hidden = styles.Hides(_box.HiddenByStyle, styles.OfCharacter(reader.GetAttribute("val", W)).Hidden); break;
             case "vanish" when !_box.PropertiesOfMark: _box.Hidden = reader.IsOn(W); break;
             case "webHidden" when !_box.PropertiesOfMark: _box.Hidden |= reader.IsOn(W); break;
             case "t" or "delText" or "instrText" or "delInstrText": _textKind = name; break;

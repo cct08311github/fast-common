@@ -1,5 +1,6 @@
 using Xunit;
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 
 namespace Fast.Read.Tests;
@@ -79,31 +80,35 @@ public sealed class PackageTests
     public void Too_much_is_refused()
     {
         var file = Make.Zip(("a", new string('a', 2000)), ("b", new string('b', 2000)));
-        Assert.Throws<RefusedException>(() => new Package(file, Limits.ToShow with { Part = 1999 }));
-        Assert.Throws<RefusedException>(() => new Package(file, Limits.ToShow with { AllParts = 3999 }).Parts().Count());
+        Assert.Equal(2, new Package(file, Limits.ToShow with { Part = 2000, AllParts = 4000 }).Parts().Count());
+        Assert.Equal(Refusal.TooLarge, Assert.Throws<RefusedException>(() => new Package(file, Limits.ToShow with { Part = 1999 })).Reason);
+        Assert.Equal(Refusal.TooLarge, Assert.Throws<RefusedException>(() => new Package(file, Limits.ToShow with { AllParts = 3999 }).Parts().Count()).Reason);
     }
 
     /// <summary>What both the entry and the directory say. A claim about the packed size only makes sense with deflate.</summary>
-    private static byte[] Head(byte[] content, bool far, bool sizesAfter, ulong? claimed, bool open, int extra)
+    /// <param name="plain">What deflate makes of the content, when it is deflate.</param>
+    private static byte[] Head(byte[] content, bool far, bool sizesAfter, ulong? claimed, bool open, int extra, byte[]? plain = null)
     {
+        plain ??= content;
         uint Sized(ulong size) => open ? 0 : far ? uint.MaxValue : (uint)size;
         return
         [
-            45, 0, (byte)(sizesAfter ? 8 : 0), 0, (byte)(claimed is null ? 0 : 8), 0, 0, 0, 0, 0, .. BitConverter.GetBytes(open ? 0 : ~Crc32.Go(uint.MaxValue, content)),
-            .. BitConverter.GetBytes(Sized(claimed ?? (ulong)content.Length)), .. BitConverter.GetBytes(Sized((ulong)content.Length)), 1, 0, (byte)extra, 0,
+            45, 0, (byte)(sizesAfter ? 8 : 0), 0, (byte)(claimed is null ? 0 : 8), 0, 0, 0, 0, 0, .. BitConverter.GetBytes(open ? 0 : ~Crc32.Go(uint.MaxValue, plain)),
+            .. BitConverter.GetBytes(Sized(claimed ?? (ulong)content.Length)), .. BitConverter.GetBytes(Sized((ulong)plain.Length)), 1, 0, (byte)extra, 0,
         ];
     }
 
     /// <summary>Entries a, b and so on, made by hand: with sizes of eight bytes, or with a record after the data.</summary>
-    private static byte[] Zip(byte[][] contents, bool far = false, bool sizesAfter = false, ulong? claimed = null, (byte[] Content, int Start)? another = null)
+    private static byte[] Zip(byte[][] contents, bool far = false, bool sizesAfter = false, ulong? claimed = null, (byte[] Content, int Start)? another = null, byte[]? plain = null)
     {
         var (file, list) = (new MemoryStream(), new MemoryStream());
         foreach (var (i, content) in contents.Index())
         {
             var start = (int)file.Length;
-            byte[] sizes = [.. BitConverter.GetBytes((ulong)content.Length), .. BitConverter.GetBytes(claimed ?? (ulong)content.Length)], extra = far ? [1, 0, 16, 0, .. sizes] : [];
-            file.Write([.. "PK\x03\x04"u8, .. Head(content, far, sizesAfter, claimed, sizesAfter, sizesAfter ? 0 : extra.Length), (byte)('a' + i), .. sizesAfter ? [] : extra, .. content]);
-            if (sizesAfter) file.Write([.. "PK\x07\x08"u8, .. BitConverter.GetBytes(~Crc32.Go(uint.MaxValue, content)), .. far ? [.. sizes[8..], .. sizes[..8]] : (byte[])[.. sizes[8..12], .. sizes[..4]]]);
+            var whole = plain ?? content;
+            byte[] sizes = [.. BitConverter.GetBytes((ulong)whole.Length), .. BitConverter.GetBytes(claimed ?? (ulong)content.Length)], extra = far ? [1, 0, 16, 0, .. sizes] : [];
+            file.Write([.. "PK\x03\x04"u8, .. Head(content, far, sizesAfter, claimed, sizesAfter, sizesAfter ? 0 : extra.Length, plain), (byte)('a' + i), .. sizesAfter ? [] : extra, .. content]);
+            if (sizesAfter) file.Write([.. "PK\x07\x08"u8, .. BitConverter.GetBytes(~Crc32.Go(uint.MaxValue, whole)), .. far ? [.. sizes[8..], .. sizes[..8]] : (byte[])[.. sizes[8..12], .. sizes[..4]]]);
             List(content, i, start, extra);
         }
         if (another is { } more) List(more.Content, contents.Length, more.Start, []);
@@ -113,7 +118,7 @@ public sealed class PackageTests
         return file.ToArray();
 
         void List(byte[] content, int name, int start, byte[] extra) =>
-            list.Write([.. "PK\x01\x02"u8, 45, 0, .. Head(content, far, sizesAfter, claimed, false, extra.Length), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. BitConverter.GetBytes(start), (byte)('a' + name), .. extra]);
+            list.Write([.. "PK\x01\x02"u8, 45, 0, .. Head(content, far, sizesAfter, claimed, false, extra.Length, plain), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. BitConverter.GetBytes(start), (byte)('a' + name), .. extra]);
     }
 
     [Theory]
@@ -124,7 +129,87 @@ public sealed class PackageTests
     public void Other_ways_to_write_it(bool far, bool sizesAfter)
     {
         Assert.Equal("a:3 b:2", Read(Zip(["abc"u8.ToArray(), "de"u8.ToArray()], far, sizesAfter)));
-        if (far) foreach (var size in (ulong[])[long.MaxValue, long.MaxValue - 10, 1UL << 62, ulong.MaxValue]) Assert.Equal("Damaged", Read(Zip(["abc"u8.ToArray()], far, sizesAfter, size)));
+        if (!far) return;
+        var deflated = new MemoryStream();
+        using (var deflate = new DeflateStream(deflated, CompressionLevel.Optimal, leaveOpen: true)) deflate.Write("abc"u8);
+        var packed = deflated.ToArray();
+        string Claiming(ulong size) => Read(Zip([packed], far, sizesAfter, size, plain: "abc"u8.ToArray()));
+        // With the true size it is read, so the claim is what is refused.
+        Assert.Equal("a:3", Claiming((ulong)packed.Length));
+        foreach (var size in (ulong[])[long.MaxValue, long.MaxValue - 10, 1UL << 62, ulong.MaxValue]) Assert.Equal("Damaged", Claiming(size));
+    }
+
+    /// <summary>One stored entry "a" with "abc", with an end record of ZIP64 before the old one.</summary>
+    /// <param name="old">The fields of the old record: two disk numbers, two numbers of entries, size and start.</param>
+    private static byte[] Far(Func<uint[], uint[]> old, bool record = true)
+    {
+        var file = Zip(["abc"u8.ToArray()]);
+        var end = End(file);
+        var (size, start) = (BitConverter.ToUInt32(file, end + 12), BitConverter.ToUInt32(file, end + 16));
+        var fields = old([0, 0, 1, 1, size, start]);
+        byte[] far =
+        [
+            .. "PK\x06\x06"u8, .. BitConverter.GetBytes(44L), 45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. BitConverter.GetBytes(1L), .. BitConverter.GetBytes(1L),
+            .. BitConverter.GetBytes((long)size), .. BitConverter.GetBytes((long)start), .. "PK\x06\x07"u8, 0, 0, 0, 0, .. BitConverter.GetBytes((long)end), 1, 0, 0, 0,
+        ];
+        return
+        [
+            .. file[..end], .. record ? far : [], .. "PK\x05\x06"u8, .. fields.Take(4).SelectMany(f => BitConverter.GetBytes((ushort)f)),
+            .. BitConverter.GetBytes(fields[4]), .. BitConverter.GetBytes(fields[5]), 0, 0,
+        ];
+    }
+
+    [Fact]
+    public void Old_fields_beside_a_far_record_must_agree_with_it()
+    {
+        Assert.Equal("a:3", Read(Far(f => f)));
+        Assert.Equal("a:3", Read(Far(_ => [0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, uint.MaxValue, uint.MaxValue])));
+        for (var i = 0; i < 6; i++)
+        {
+            var field = i;
+            Assert.Equal("a:3", Read(Far(f => { f[field] = field < 4 ? 0xFFFF : uint.MaxValue; return f; })));
+            Assert.Equal("Damaged", Read(Far(f => { f[field]++; return f; })));
+        }
+    }
+
+    [Fact]
+    public void A_mark_without_a_far_record_is_refused()
+    {
+        Assert.Equal("a:3", Read(Far(f => f, record: false)));
+        Assert.Equal("Damaged", Read(Far(f => [0xFFFF, 0xFFFF, .. f[2..]], record: false)));
+        Assert.Equal("TooLarge", Read(Far(f => [0, 0, 0xFFFF, 0xFFFF, .. f[4..]], record: false)));
+        Assert.Equal("Damaged", Read(Far(f => [.. f[..4], uint.MaxValue, f[5]], record: false)));
+        Assert.Equal("Damaged", Read(Far(f => [.. f[..5], uint.MaxValue], record: false)));
+    }
+
+    /// <summary>One stored entry with this extra field in the directory, and these sizes outside of it.</summary>
+    private static string Extra(uint packed, uint size, params long[][] fields)
+    {
+        byte[] content = "abc"u8.ToArray(), extra = [.. fields.SelectMany(f => (byte[])[1, 0, (byte)(8 * f.Length), 0, .. f.SelectMany(BitConverter.GetBytes)])];
+        var file = Zip([content]);
+        var at = Directory(file);
+        BitConverter.GetBytes(packed).CopyTo(file, at + 20);
+        BitConverter.GetBytes(size).CopyTo(file, at + 24);
+        file[at + 30] = (byte)extra.Length;
+        var end = End(file);
+        BitConverter.GetBytes(BitConverter.ToUInt32(file, end + 12) + (uint)extra.Length).CopyTo(file, end + 12);
+        return Read([.. file[..end], .. extra, .. file[end..]]);
+    }
+
+    [Fact]
+    public void Far_values_of_an_entry_must_agree_with_the_others()
+    {
+        const uint mark = uint.MaxValue;
+        Assert.Equal("a:3", Extra(mark, mark, [3, 3]));
+        Assert.Equal("a:3", Extra(3, mark, [3]));
+        // More than the marked ones, all saying the same.
+        Assert.Equal("a:3", Extra(3, 3, [3, 3]));
+        Assert.Equal("a:3", Extra(3, mark, [3, 3, 0]));
+        Assert.Equal("Damaged", Extra(3, 3, [2, 3]));
+        Assert.Equal("Damaged", Extra(3, 3, [3, 2]));
+        Assert.Equal("Damaged", Extra(mark, 3, [2, 3]));
+        Assert.Equal("Damaged", Extra(3, 3, [3, 3, 1]));
+        Assert.Equal("Damaged", Extra(mark, mark, [3, 3], [3, 3]));
     }
 
     [Fact]

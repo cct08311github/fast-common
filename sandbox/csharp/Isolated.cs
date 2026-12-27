@@ -26,8 +26,8 @@ public sealed class IsolationException(StartStep step, int code) : Win32Exceptio
 }
 
 /// <summary>What came of one document.</summary>
-/// <param name="Output">What arrived, also when the program failed.</param>
-/// <param name="Code">The exit code. Null when the program took too long.</param>
+/// <param name="Output">What arrived, also when the program failed. Never more than was allowed.</param>
+/// <param name="Code">The exit code. Null when the program took too long or put out more than was allowed.</param>
 public readonly record struct Outcome(byte[] Output, uint? Code)
 {
     /// <summary>The program came to its end by itself. Whether the output is complete is for its format to say.</summary>
@@ -43,6 +43,9 @@ public sealed partial class Isolated : IDisposable
 {
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(2);
 
+    // The longest that a timer of .NET takes, less the grace that is added to it.
+    private static readonly TimeSpan Longest = TimeSpan.FromMilliseconds(uint.MaxValue - 1) - Grace;
+
     private readonly SafeWaitHandle _process;
     private readonly SafeFileHandle _job;
     private readonly FileStream _input, _output;
@@ -56,11 +59,13 @@ public sealed partial class Isolated : IDisposable
     }
 
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
-    /// <param name="container">The name of the container. One program at a time runs in it; starting a second one fails with ERROR_BUSY (170).</param>
+    /// <param name="container">The name of the container, with a letter or digit at both ends; case does not matter. One program at a time runs in it for each user; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
     /// <param name="folder">The folder with the libraries and data that belong to it. Everything in it can be read from this container from now on.</param>
     public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
     {
+        // A negative number would become a very large one.
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(memory);
         Started started;
         uint step;
         fixed (char* path = program, name = container, open = folder)
@@ -76,21 +81,24 @@ public sealed partial class Isolated : IDisposable
 
     /// <summary>
     /// Sends the input and collects the output at the same time; one after the other, both programs could wait for each
-    /// other for ever. The program is ended when it takes too long or puts out more than <paramref name="most"/> bytes.
+    /// other for ever. The program is ended when it takes too long or puts out more than <paramref name="most"/> bytes,
+    /// and the outcome has no exit code then, also when the program was already at its end.
     /// </summary>
     public async Task<Outcome> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
     {
+        Check(limit);
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
         await using var end = clock.Token.Register(End);
         var output = new MemoryStream();
-        var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), Task.Run(() => Receive(output, most), CancellationToken.None));
+        var receiving = Task.Run(() => Receive(output, most), CancellationToken.None);
+        var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), receiving);
         // Even a program that Windows cannot end does not hold this one.
         try { await both.WaitAsync(limit + Grace, CancellationToken.None); }
         catch (TimeoutException) { return new(Copy(output), null); }
         stop.ThrowIfCancellationRequested();
-        var code = clock.IsCancellationRequested ? null : await Task.Run(ExitCode, CancellationToken.None);
+        var code = clock.IsCancellationRequested || !await receiving ? null : await Task.Run(ExitCode, CancellationToken.None);
         return new(Copy(output), code);
     }
 
@@ -101,6 +109,7 @@ public sealed partial class Isolated : IDisposable
     /// </summary>
     public async Task<T?> Exchange<T>(ReadOnlyMemory<byte> input, Func<Stream, Func<uint?>, T?> take, TimeSpan limit, CancellationToken stop = default) where T : class
     {
+        Check(limit);
         var sending = Task.Run(() => Send(input), CancellationToken.None);
         try { return await Talk((_, output) => take(output, ExitCode), limit, stop); }
         finally
@@ -117,6 +126,7 @@ public sealed partial class Isolated : IDisposable
     /// </summary>
     public async Task<T?> Talk<T>(Func<Stream, Stream, T?> talk, TimeSpan limit, CancellationToken stop = default) where T : class
     {
+        Check(limit);
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         await using var end = clock.Token.Register(End);
@@ -153,6 +163,13 @@ public sealed partial class Isolated : IDisposable
         return answer;
     }, limit, stop);
 
+    /// <summary>A time that the timers cannot take would be read as another one, or as no limit at all.</summary>
+    private static void Check(TimeSpan limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, Longest);
+    }
+
     /// <summary>Nothing may be added while it is copied.</summary>
     private static byte[] Copy(MemoryStream output)
     {
@@ -173,18 +190,24 @@ public sealed partial class Isolated : IDisposable
         }
     }
 
-    private void Receive(MemoryStream output, int most)
+    /// <summary>False when there was more than <paramref name="most"/>; the rest is left unread.</summary>
+    private bool Receive(MemoryStream output, int most)
     {
         var part = new byte[64 * 1024];
         try
         {
             while (_output.Read(part) is > 0 and var count)
             {
-                if (output.Length + count > most) End();
-                else lock (output) output.Write(part, 0, count);
+                if (output.Length + count > most)
+                {
+                    End();
+                    return false;
+                }
+                lock (output) output.Write(part, 0, count);
             }
         }
         catch (IOException) { End(); }
+        return true;
     }
 
     /// <summary>The output is closed, so the program is about to end.</summary>

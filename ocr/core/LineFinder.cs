@@ -19,7 +19,7 @@ internal sealed class LineFinder(InferenceSession session)
         var data = new float[3 * width * height];
         var stepX = (double)picture.Width / width;
         var stepY = (double)picture.Height / height;
-        Parallel.For(0, height, y =>
+        Parallel.For(0, height, PageReader.Parallelism, y =>
         {
             for (var x = 0; x < width; x++)
             {
@@ -34,7 +34,7 @@ internal sealed class LineFinder(InferenceSession session)
         using var options = new RunOptions();
         using var output = session.Run(options, session.InputNames, [input], session.OutputNames);
         return Boxes(output[0].GetTensorDataAsSpan<float>(), width, height)
-            .Select(b => new Box(b.X * stepX, b.Y * stepY, b.Width * stepX, b.Height * stepY, b.Angle)).ToArray();
+            .Select(b => b.Stretch(stepX, stepY)).ToArray();
     }
 
     /// <summary>The network needs sides that are multiples of 32.</summary>

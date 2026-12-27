@@ -29,7 +29,11 @@ public static class DocumentAnswer
     /// <param name="purpose">That of the question, which sets the limits.</param>
     /// <param name="exitCode">That of the reader, or null when it was ended.</param>
     /// <exception cref="WrongAnswerException">At once or while going through the blocks.</exception>
-    public static IEnumerable<Block> Read(byte[] answer, Purpose purpose, uint? exitCode) => Read(new MemoryStream(answer, false), purpose, () => exitCode);
+    public static IEnumerable<Block> Read(byte[] answer, Purpose purpose, uint? exitCode)
+    {
+        // A stream of its own each time the blocks are gone through.
+        foreach (var block in Read(new MemoryStream(answer, false), purpose, () => exitCode)) yield return block;
+    }
 
     /// <summary>
     /// The blocks after "ready", each as soon as it has arrived. Read them to the end: only then is it known that the whole
@@ -46,6 +50,9 @@ public static class DocumentAnswer
         var (blocks, cells) = (0, 0);
         if (Next(answer, ref buffer, ref left, formats) is not null) throw new WrongAnswerException();
         Block? before = null;
+        // The number of the last row while in a sheet, and whether there has been one.
+        int? sheet = null;
+        var sheets = false;
         while (true)
         {
             var block = Next(answer, ref buffer, ref left, formats) ?? throw new WrongAnswerException();
@@ -57,6 +64,19 @@ public static class DocumentAnswer
                 DocumentBlock => before is null,
                 _ => before is not (null or RefusedBlock),
             };
+            right &= block switch
+            {
+                SheetRowBlock cellsOf => cellsOf.Number > sheet,
+                ParagraphBlock or TableRowBlock => sheet is null,
+                FormatsBlock => !sheets,
+                _ => true,
+            };
+            if (block is SheetRowBlock at) sheet = at.Number;
+            else if (block is SectionBlock section)
+            {
+                sheet = section.Kind == SectionKind.Sheet ? 0 : null;
+                sheets |= sheet is not null;
+            }
             // A reader that refuses says so and ends.
             if (!right || (before is RefusedBlock && block is not EndBlock)) throw new WrongAnswerException();
             if (block is FormatsBlock list) formats = list.Formats.Count;

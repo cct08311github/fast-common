@@ -40,6 +40,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         foreach (var (name, id, marks) in sheets)
         {
             answer.Section(SectionKind.Sheet, name, marks);
+            if (!links.Reaches(package, id)) throw RefusedException.Damaged;
             // A sheet with a chart or an old macro has no cells. The part is listed as not read.
             if (!parts.TryGetValue(id, out var part)) continue;
             ReadSheet(part);
@@ -252,7 +253,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             {
                 case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):
                     var (first, last) = (Math.Max(Xml.Number(reader.GetAttribute("min")), 1), Math.Min(Xml.Number(reader.GetAttribute("max")), Columns));
-                    if (first <= last && ranges++ < Columns) hidden.AsSpan(first, last - first + 1).Fill(true);
+                    if (first > last) break;
+                    // Ranges of a sheet do not overlap, so there are no more than columns; a mark left out would be lost.
+                    if (ranges++ >= Columns) throw RefusedException.Damaged;
+                    hidden.AsSpan(first, last - first + 1).Fill(true);
                     break;
                 case "row":
                     if (start)
@@ -373,7 +377,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 // Left out because of a limit is not the same as pointing to nothing.
                 return index >= 0 && Reached.HasFlag(Reached.SharedTexts) ? Of(CellKind.Text, default) : throw RefusedException.Damaged;
             case "str" or "inlineStr": return Of(CellKind.Text, own);
-            case "b": return Of(CellKind.Truth, own, value == "1" ? "TRUE" : "FALSE");
+            case "b": return Of(CellKind.Truth, own, value switch { "1" => "TRUE", "0" => "FALSE", _ => "" });
             case "e": return Of(CellKind.Error, own);
             case "d": return Of(CellKind.Date, own);
             default: return own.IsEmpty ? Of(CellKind.Empty, own) : Of(CellKind.Number, own, NumberFormats.Show(value, format < _formats.Count ? _formats[format] : "", _from1904));

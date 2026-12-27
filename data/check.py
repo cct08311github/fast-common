@@ -6,6 +6,7 @@ rules there are for people and are not looked at.
 
 It does not judge names by the rules; each tool that has them does that with these cases. See README.md in this folder.
 """
+import datetime
 import hashlib
 import json
 import pathlib
@@ -41,6 +42,24 @@ def top_level(name, data, keys):
 
 text = (HERE / "folding.txt").read_bytes().decode("utf-8")
 need("\r" not in text, "folding.txt has a carriage return")
+for line in (r"version: [1-9][0-9]*", r"made: \d{4}-\d{2}-\d{2} on \S.*",
+             r"source, width and symbols: .+ commit [0-9a-f]{40},\n#   SHA-256 of that file [0-9a-f]{64}",
+             r"source, Han: \S.*", r"source, case: \S.*"):
+    name = line.partition(":")[0]
+    need(len(re.findall(f"^# {name}:", text, re.M)) == 1 and re.search(f"^# {line}$", text, re.M),
+         f"folding.txt: the header {name!r} is not there once or is not well formed")
+made = re.search(r"^# made: (\S+)", text, re.M)[1]
+try:
+    datetime.date.fromisoformat(made)
+except ValueError:
+    raise SystemExit(f"folding.txt: {made} is no date")
+licence = re.findall(r"^# licence: .*(?:\n#   .*)*", text, re.M)
+need(len(licence) == 1, "folding.txt: the header 'licence' is not there once or is not well formed")
+files = re.findall(r"\(([^()\n]+\.txt)\)", licence[0])
+need(len(files) == 2, "folding.txt does not name two licence files")
+for file in files:
+    # From the folder of folding.txt.
+    need((HERE / file).is_file(), f"folding.txt: there is no licence file {file}")
 headers = re.findall(r"^# (classes|pairs|sha256): (\w+)$", text, re.M)
 need(sorted(key for key, _ in headers) == ["classes", "pairs", "sha256"], "folding.txt does not have each header once")
 said = dict(headers)
@@ -68,6 +87,7 @@ for kind in ("equal", "unequal"):
         # Outside the Basic Multilingual Plane nothing is folded, so whole characters do here as well.
         same = [folded.get(ord(c), ord(c)) for c in a] == [folded.get(ord(c), ord(c)) for c in b]
         need(same == (kind == "equal"), f"{kind}: {a!r} {b!r}")
+        need(a != b, f"{kind}: both sides are {a!r}, which tries nothing")
 top_level("folding-cases.json", cases, ("equal", "unequal"))
 
 ids, pairs = set(), set()

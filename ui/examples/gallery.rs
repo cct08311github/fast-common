@@ -4,6 +4,9 @@
 #[path = "gallery/offscreen.rs"]
 mod offscreen;
 #[cfg(windows)]
+#[path = "gallery/rules.rs"]
+mod rules;
+#[cfg(windows)]
 #[path = "gallery/scene.rs"]
 mod scene;
 #[cfg(windows)]
@@ -17,21 +20,16 @@ mod window;
 fn main() -> windows::core::Result<()> {
     use fast_ui::paint::{Painter, Shape};
     use fast_ui::theme::{Theme, DARK, LIGHT};
-    use std::path::PathBuf;
 
-    let mut args = std::env::args_os().skip(1);
-    let (mut png, mut theme, mut scale) = (None, LIGHT, 1.0f32);
-    while let Some(a) = args.next() {
-        let value = args.next().unwrap_or_default();
-        match (a.to_str(), value.to_str()) {
-            (Some("--png"), _) => png = Some(PathBuf::from(&value)),
-            (Some("--theme"), Some("dark")) => theme = DARK,
-            (Some("--theme"), Some("light")) => theme = LIGHT,
-            (Some("--theme"), Some("contrast")) => theme = Theme::high_contrast(scene::contrast_colors()),
-            (Some("--scale"), Some(s)) => scale = s.parse().ok().filter(|s| (0.5..=4.0).contains(s)).unwrap_or(1.0),
-            _ => panic!("usage: gallery [--theme light|dark|contrast] [--scale 1.5] [--png out.png]"),
-        }
-    }
+    let Some(rules::Options { png, scheme, scale }) = rules::options(std::env::args_os().skip(1)) else {
+        eprintln!("{}", rules::USAGE);
+        std::process::exit(2);
+    };
+    let theme = match scheme {
+        rules::Scheme::Light => LIGHT,
+        rules::Scheme::Dark => DARK,
+        rules::Scheme::Contrast => Theme::high_contrast(scene::contrast_colors()),
+    };
     let Some(path) = png else { return window::run(theme) };
 
     offscreen::com()?;

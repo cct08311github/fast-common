@@ -41,6 +41,9 @@
       ["accent", ["selected"]]
     ]
   },
+  "no_contrast": {
+    "line": "Decoration only"
+  },
   "fonts": {
     "main": ["Segoe UI, Microsoft JhengHei UI", "Letters and Traditional Chinese"],
     "other": ["Segoe UI, Microsoft YaHei UI", "For a whole text in which the first one misses a character"],

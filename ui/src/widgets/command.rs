@@ -187,6 +187,42 @@ mod tests {
     }
 
     #[test]
+    fn a_position_that_is_no_number_lets_nothing_go() {
+        let items = ids(10);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        l.update(&items);
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        l.event(&Event::Down(x, y), &items);
+        assert_eq!(l.event(&Event::DoubleClick(f32::NAN, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+    }
+
+    #[test]
+    fn a_double_click_on_the_scrollbar_is_one_more_press() {
+        let items = ids(100);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(100, 8)));
+        l.update(&items);
+        // On the track under the thumb: one page further.
+        let (x, y) = (300.0 - PAD - 2.0, PAD + 7.5 * ROW);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.list.offset(), 8.0 * f64::from(ROW));
+    }
+
+    #[test]
+    fn the_button_of_the_input_box_is_reported() {
+        let mut l = CommandList::with_input("", "");
+        if let Some(i) = &mut l.input {
+            i.button = Some(crate::widgets::Button::icon_only(Icon::Close, "清除"));
+        }
+        l.set_rect(Rect::new(0.0, 0.0, 400.0, l.height(3, 8)));
+        let r = l.input.as_ref().and_then(|i| i.button.as_ref()).unwrap().rect;
+        assert_eq!(l.event(&Event::Down(r.x + 1.0, r.y + 1.0), &ids(3)), None);
+        assert_eq!(l.event(&Event::Up(r.x + 1.0, r.y + 1.0), &ids(3)), Some(CommandAction::InputButton));
+    }
+
+    #[test]
     fn the_height_and_the_input_box() {
         let l = CommandList::new("");
         assert_eq!((l.height(0, 8), l.height(3, 8), l.height(50, 8)), (36.0, 92.0, 232.0));

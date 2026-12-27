@@ -9,7 +9,9 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
-use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE,
+};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::{ok, owned, raw};
@@ -27,6 +29,11 @@ impl Event {
         // SAFETY: the handle is open.
         unsafe { SetEvent(raw(&self.0)) };
     }
+
+    fn is_set(&self) -> bool {
+        // SAFETY: the handle is open; no time is waited.
+        unsafe { WaitForSingleObject(raw(&self.0), 0) == WAIT_OBJECT_0 }
+    }
 }
 
 /// When to give up.
@@ -34,6 +41,18 @@ impl Event {
 pub struct Until<'a> {
     pub deadline: Option<Instant>,
     pub stop: Option<&'a Event>,
+}
+
+impl Until<'_> {
+    fn check(self) -> io::Result<()> {
+        if self.stop.is_some_and(Event::is_set) {
+            Err(io::ErrorKind::Interrupted.into())
+        } else if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Err(io::ErrorKind::TimedOut.into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// A pipe that was opened for overlapped use.
@@ -118,6 +137,8 @@ impl Channel {
     /// Starts something and waits for it. When it takes too long it is called off, and only after Windows has let go of
     /// the memory does this return.
     fn run(&self, until: Until, start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32) -> io::Result<usize> {
+        // Also before what would complete at once: an end that never stops sending must not get round the limit.
+        until.check()?;
         // SAFETY: a structure of numbers and pointers, for which zero means "not set".
         let mut state: OVERLAPPED = unsafe { std::mem::zeroed() };
         state.hEvent = raw(&self.done.0);

@@ -1,9 +1,9 @@
 using System.Text.Json.Nodes;
 using Fast.Protocol;
 
-// Takes `word` and, slowly, `status`, says which way the request came and under which id, and ends by itself: after
-// 60 s, or once it has answered a request with the id "end" that came through the pipe, so that a test leaves none
-// behind.
+// Takes `word` and, slowly, `status`, says which way the request came, under which id and, through the pipe, from which
+// process, and ends by itself: after 60 s, or once it has answered a request with the id "end" that came through the
+// pipe, so that a test leaves none behind.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
 switch (args)
@@ -29,9 +29,10 @@ internal sealed class Peer : IReceiver
 {
     public TaskCompletionSource Ended { get; } = new();
 
-    public static Answer CameBy(string way, Request request)
+    public static Answer CameBy(string way, Request request, int? caller = null)
     {
         var result = new JsonObject { ["way"] = way, ["id"] = request.Id };
+        if (caller is { } id) result["caller"] = id;
         // More than the buffer of a pipe holds, for a caller that does not read.
         if (request.Action is WordAction { Files.Count: > 100 }) result["big"] = new string('x', 200_000);
         return new(Code.Taken, Result: result);
@@ -39,11 +40,11 @@ internal sealed class Peer : IReceiver
 
     public bool Offers(string action) => action is "word" or "status";
 
-    public async ValueTask<Answer> Take(Request request)
+    public async ValueTask<Answer> Take(Request request, int caller)
     {
         // Longer than a caller waits for `status`.
         if (request.Action is StatusAction) await Task.Delay(3000);
         if (request.Id == "end") Ended.TrySetResult();
-        return CameBy("pipe", request);
+        return CameBy("pipe", request, caller);
     }
 }

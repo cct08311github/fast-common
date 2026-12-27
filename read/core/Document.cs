@@ -40,7 +40,7 @@ internal static class Document
         var reached = Reached.None;
         try
         {
-            if (Package.HasSign(file)) reached = ReadOffice(new(file, onlyCells ? Limits.OnlyCells : Limits.ToShow), onlyCells, answer);
+            if (Package.HasSign(file)) ReadOffice(new(file, onlyCells ? Limits.OnlyCells : Limits.ToShow), onlyCells, answer, ref reached);
             else if (file.AsSpan().StartsWith((ReadOnlySpan<byte>)[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])) throw new RefusedException(Refusal.Locked);
             else if (onlyCells) throw new RefusedException(Refusal.Unknown);
             else PlainText.Read(file, encoding, answer);
@@ -55,18 +55,18 @@ internal static class Document
         answer.End(reached == Reached.None, reached);
     }
 
-    private static Reached ReadOffice(Package package, bool onlyCells, Answer answer)
+    private static void ReadOffice(Package package, bool onlyCells, Answer answer, ref Reached reached)
     {
         var limits = onlyCells ? Limits.OnlyCells : Limits.ToShow;
         var main = Links.Of(package, "", limits).Only(package, "officeDocument") ?? throw new RefusedException(Refusal.Unknown);
-        var reached = Reached.None;
         // The kind stands in the name of the folder in every file that Office writes; the root element is checked by each reader.
         switch (main.Split('/')[0].ToLowerInvariant())
         {
             case "xl":
                 var sheets = new SheetReader(package, limits, answer);
-                sheets.Read(main);
-                reached = sheets.Reached;
+                // Also when another limit ends the reading, what was left out before is told.
+                try { sheets.Read(main); }
+                finally { reached |= sheets.Reached; }
                 if (!onlyCells) sheets.ReadConnections(main);
                 break;
             case "word" when !onlyCells:
@@ -79,15 +79,23 @@ internal static class Document
                 break;
             default: throw new RefusedException(Refusal.Unknown);
         }
-        if (onlyCells) return reached;
-        foreach (var name in package.Names.Where(n => n.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
-            foreach (var (kind, target) in Links.OutsideOf(package, name, limits)) answer.Note(NoteKind.Outside, $"{kind}: {target}");
+        if (onlyCells) return;
+        // By the links that name them, so that macros and objects are told of under any name.
+        var linked = new Dictionary<string, NoteKind>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in package.Names.Where(n => n.EndsWith(".rels", StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (var (kind, target, outside) in Links.AllOf(package, file, limits))
+            {
+                if (outside) answer.Note(NoteKind.Outside, $"{kind}: {target}");
+                else if (kind is "vbaProject" or "xlMacrosheet" or "xlIntlMacrosheet") linked[target] = NoteKind.Macros;
+                else if (kind is "oleObject" or "package" or "control" or "activeXControlBinary") linked.TryAdd(target, NoteKind.Embedded);
+            }
+        }
         foreach (var (name, read, size, hash) in package.Parts())
         {
             answer.Part(name, read, size, hash);
-            if (name.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase)) answer.Note(NoteKind.Macros, name);
-            else if (name.Contains("/embeddings/", StringComparison.OrdinalIgnoreCase)) answer.Note(NoteKind.Embedded, name);
+            if (name.EndsWith("vbaProject.bin", StringComparison.OrdinalIgnoreCase) || linked.GetValueOrDefault(name) == NoteKind.Macros) answer.Note(NoteKind.Macros, name);
+            else if (name.Contains("/embeddings/", StringComparison.OrdinalIgnoreCase) || linked.ContainsKey(name)) answer.Note(NoteKind.Embedded, name);
         }
-        return reached;
     }
 }

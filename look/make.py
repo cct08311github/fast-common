@@ -4,10 +4,19 @@ import pathlib
 import re
 import sys
 import unicodedata
+from collections import Counter
 from xml.sax.saxutils import escape
 
 HERE = pathlib.Path(__file__).parent
 NOTE = "Made by look/make.py from look/look.json. Do not edit by hand."
+# A name is refused when it is a keyword of either language, also where the made identifier would differ from it.
+KEYWORDS = frozenset("""
+    abstract as async await base become bool box break byte case catch char checked class const continue crate decimal
+    default delegate do double dyn else enum event explicit extern false final finally fixed float fn for foreach gen goto
+    if impl implicit in int interface internal is let lock long loop macro match mod move mut namespace new null object
+    operator out override params priv private protected pub public readonly ref return sbyte sealed self short sizeof
+    stackalloc static string struct super switch this throw trait true try type typeof uint ulong unchecked unsafe
+    unsized ushort use using virtual void volatile where while yield""".split())
 
 
 def luminance(color):
@@ -39,7 +48,7 @@ def once(pairs):
 
 def malformed(look):
     lengths = {"colors": 3, "fonts": 2, "sizes": 2, "keys": 2}
-    groups = (*lengths, "contrast")
+    groups = (*lengths, "contrast", "no_contrast")
     if type(look) is not dict:
         yield "look.json is not an object"
         return
@@ -53,6 +62,8 @@ def malformed(look):
         for name, entry in look[group].items():
             if not re.fullmatch("[a-z][a-z0-9_]*", name):
                 yield f"{name!r} is not a name"
+            if name in KEYWORDS:
+                yield f"{name!r} is a keyword of Rust or C#"
             if type(entry) is not list or len(entry) != length:
                 yield f"{name!r} is not a list of {length}"
                 continue
@@ -81,6 +92,33 @@ def malformed(look):
             for name in (pair[0], *pair[1]):
                 if type(name) is not str or name not in look["colors"]:
                     yield f"contrast names {name!r}, which is no color"
+    for name, why in look["no_contrast"].items():
+        if name not in look["colors"]:
+            yield f"no_contrast names {name!r}, which is no color"
+        if not plain(why):
+            yield f"no_contrast {name!r} does not say why"
+
+
+def incomplete(look):
+    """For a look.json of the right shape: names that would meet in the made files and colors that nothing compares."""
+    colors, fonts, sizes, keys = (look[group] for group in ("colors", "fonts", "sizes", "keys"))
+    # Each list begins with what the made file has in that place without being asked.
+    places = {
+        "the constants of Rust": ["LIGHT", "DARK", *(f"FONT_{n.upper()}" for n in fonts),
+                                  *(n.upper() for n in sizes), *(f"KEY_{n.upper()}" for n in keys)],
+        "Palette of C#": ["Palette", "Light", "Dark", "Deconstruct", "EqualityContract", "Equals", "GetHashCode",
+                          "PrintMembers", "ToString", *map(pascal, colors)],
+        "Shared of C#": ["Shared", *(f"Font{pascal(n)}" for n in fonts), *map(pascal, sizes),
+                         *(f"Key{pascal(n)}" for n in keys)],
+    }
+    for place, names in places.items():
+        for name, count in Counter(names).items():
+            if count > 1:
+                yield f"{name} would stand twice in {place}"
+    compared = {name for pairs in look["contrast"].values() for front, backs in pairs for name in (front, *backs)}
+    for name in colors:
+        if name not in compared and name not in look["no_contrast"]:
+            yield f"{name} is in no contrast pair and not in no_contrast"
 
 
 def too_weak(look):
@@ -157,8 +195,10 @@ public static class Shared
 
 
 def main():
+    # A message may quote what the console cannot write.
+    sys.stdout.reconfigure(errors="backslashreplace")
     look = json.loads((HERE / "look.json").read_text("utf-8"), object_pairs_hook=once)
-    problems = list(malformed(look))
+    problems = list(malformed(look)) or list(incomplete(look))
     if problems:
         print("\n".join(problems))
         return 1

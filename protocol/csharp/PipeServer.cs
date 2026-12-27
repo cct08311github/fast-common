@@ -14,9 +14,15 @@ public interface IReceiver
 
     /// <summary>
     /// Hands the action to the window and answers at once; questions to the user come afterwards. The whole request is
-    /// given, so that one that comes again can be told from another with the same id. The answer gets its id here.
+    /// given, so that one that comes again can be told from another with the same id; compare the texts or the fields one
+    /// by one, as <c>Equals</c> compares the lists in it by reference. The answer gets its id here.
     /// </summary>
-    ValueTask<Answer> Take(Request request);
+    /// <param name="caller">
+    /// The process id of who sent it, only to compare with the window in front. It proves nothing and protects nothing.
+    /// Once that process has ended the number may be given to another, so a receiver that keeps it opens a handle to the
+    /// process before it answers.
+    /// </param>
+    ValueTask<Answer> Take(Request request, int caller);
 }
 
 /// <summary>The receiving end of the pipe (section 7). Listens until it is disposed.</summary>
@@ -114,8 +120,9 @@ public sealed partial class PipeServer : IDisposable
         var text = await pipe.Receive(most, stop);
         // Windows knows the caller only after something has been read. Nothing has been done with it yet.
         if (Identity.OfCaller(pipe.SafePipeHandle) != integrity) return;
+        if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var caller) == 0 || caller == 0) return;
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Request.Read(text, receiver.Offers);
-        var answer = request is null ? new Answer(code) : await receiver.Take(request);
+        var answer = request is null ? new Answer(code) : await receiver.Take(request, (int)caller);
         await pipe.Send(answer.ToText(id), stop);
     }
 
@@ -130,6 +137,7 @@ public sealed partial class PipeServer : IDisposable
     [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static unsafe partial SafePipeHandle CreateNamedPipeW(string name, uint access, uint mode, uint places, uint output, uint input, uint limit, Security* security);
     [LibraryImport("kernel32")] private static partial int DisconnectNamedPipe(SafePipeHandle pipe);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint id);
     [LibraryImport("advapi32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial int ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out nint descriptor, nint size);
     [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);

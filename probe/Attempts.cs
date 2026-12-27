@@ -32,7 +32,7 @@ internal static unsafe partial class Attempts
         ("透過檔案總管做事", _ => Create(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39"))),
         ("透過 Windows 管理功能做事", _ => Create(new Guid("8BC3F05E-D86B-11D0-A075-00C04FB68820"))),
         ("開視窗", _ => MakeWindow()),
-        ("讀取剪貼簿", _ => ReadClipboard()),
+        ("開啟剪貼簿", _ => TakeClipboard()),
         ("擷取螢幕", _ => ReadScreen()),
     ];
 
@@ -149,7 +149,7 @@ internal static unsafe partial class Attempts
         return window != 0 && destroy(window) != 0;
     }
 
-    private static bool ReadClipboard()
+    private static bool TakeClipboard()
     {
         var open = (delegate* unmanaged[Stdcall]<nint, int>)User("OpenClipboard");
         var close = (delegate* unmanaged[Stdcall]<int>)User("CloseClipboard");

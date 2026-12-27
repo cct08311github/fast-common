@@ -6,7 +6,7 @@ use std::ptr::null_mut;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -22,7 +22,8 @@ use crate::{Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 pub enum Incoming {
     /// There is nothing left to do. End with this exit code.
     Done(i32),
-    /// This program was not open yet. Give the answer, then show the window.
+    /// This program was not open yet. Give the answer, then show the window. Who asked is not known here, as it did
+    /// not come through the pipe.
     Mine(Request, Reply),
 }
 
@@ -54,7 +55,10 @@ impl Reply {
 /// Reads the request and, when this program is already open, passes it on.
 pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming {
     let start = Instant::now();
-    let (Ok(input), Ok(output)) = (standard(STD_INPUT_HANDLE), standard(STD_OUTPUT_HANDLE)) else {
+    let (Ok(input), Ok(output)) = (take(STD_INPUT_HANDLE), take(STD_OUTPUT_HANDLE)) else {
+        return Incoming::Done(2);
+    };
+    let Ok((input, output)) = owners(input, output) else {
         return Incoming::Done(2);
     };
     // SAFETY: the handle is open.
@@ -107,15 +111,44 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     }
 }
 
-/// Takes standard input or output over: nothing else in this program uses it from now on, and no program started later
-/// gets it. Otherwise the caller would never see the end of the answer.
-fn standard(which: STD_HANDLE) -> io::Result<OwnedHandle> {
+/// Takes standard input or output over: nothing else in this program uses it from now on.
+fn take(which: STD_HANDLE) -> io::Result<HANDLE> {
     // SAFETY: only this function takes it, and whoever asks for it later is told that there is none.
     unsafe {
         let handle = GetStdHandle(which);
         ok(SetStdHandle(which, null_mut()))?;
-        let handle = owned(handle)?;
-        ok(SetHandleInformation(raw(&handle), HANDLE_FLAG_INHERIT, 0))?;
         Ok(handle)
+    }
+}
+
+/// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started later
+/// gets either; otherwise the caller would never see the end of the answer.
+fn owners(input: HANDLE, output: HANDLE) -> io::Result<(OwnedHandle, OwnedHandle)> {
+    // SAFETY: taken over by `take`, so nobody else closes them.
+    let first = unsafe { owned(input) }?;
+    let second = if output == input {
+        first.try_clone()?
+    } else {
+        // SAFETY: as above, and it is another one.
+        unsafe { owned(output) }?
+    };
+    for handle in [&first, &second] {
+        // SAFETY: the handle is open.
+        ok(unsafe { SetHandleInformation(raw(handle), HANDLE_FLAG_INHERIT, 0) })?;
+    }
+    Ok((first, second))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::windows::io::IntoRawHandle;
+
+    use super::{owners, raw};
+
+    #[test]
+    fn one_handle_for_both_does_not_get_two_owners() {
+        let handle = std::fs::File::open(std::env::current_exe().unwrap()).unwrap().into_raw_handle();
+        let (input, output) = owners(handle, handle).unwrap();
+        assert_ne!(raw(&input), raw(&output));
     }
 }

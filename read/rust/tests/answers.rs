@@ -202,8 +202,9 @@ fn a_place_at_the_edge_of_a_sheet_is_accepted() {
             vec![1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 0, 0, 0];
         cells.extend(row.to_le_bytes());
         cells.extend(column.to_le_bytes());
-        let answer =
-            answer([(2, vec![1, 1, 0]), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (6, cells), (10, vec![1, 0, 0, 0, 0])]);
+        let formats = (7, vec![1, 0, 0, 0, 0, 0, 0, 0]);
+        let sheet = (3, vec![8, 0, 0, 0, 0, 0]);
+        let answer = answer([(2, vec![1, 1, 0]), formats, sheet, (6, cells), (10, vec![1, 0, 0, 0, 0])]);
         let taken = blocks(&answer, Purpose::Show, Some(0)).find_map(|block| match block.unwrap() {
             Block::SheetRow { cells, .. } => cells[0].taken_from,
             _ => None,
@@ -240,10 +241,21 @@ fn more_than_the_limits() {
         (6, [number.to_le_bytes().as_slice(), &[0, 0, 64, 0, 0]].concat().into_iter().chain(cells).collect())
     };
     let sheet = |rows| {
-        let start = [text(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0])];
+        let start = [text(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (3, vec![8, 0, 0, 0, 0, 0])];
         answer(start.into_iter().chain((1..=rows).map(row)).chain([(10, END.into())]))
     };
     assert!(is_right(&sheet(122), Purpose::Show));
     assert!(!is_right(&sheet(123), Purpose::Show));
     assert!(is_right(&sheet(123), Purpose::OnlyCells));
+}
+
+/// As `Each_sheet_counts_its_rows_from_the_start` in the tests in C#.
+#[test]
+fn each_sheet_counts_its_rows_from_the_start() {
+    let sheet = || (3, vec![8, 0, 0, 0, 0, 0]);
+    let comments = (3, vec![6, 0, 0, 0, 0, 0]);
+    let row = || (6, vec![1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let paragraph = (4, vec![0; 7]);
+    let all = [(2, vec![3, 0, 0]), sheet(), row(), comments, paragraph, sheet(), row(), (10, vec![1, 0, 0, 0, 0])];
+    assert!(is_right(&answer(all), Purpose::Show));
 }

@@ -8,6 +8,8 @@ fn folder() -> PathBuf {
     let next = NEXT.fetch_add(1, Ordering::Relaxed);
     let tests = std::env::current_exe().unwrap().with_file_name("fast-log-tests");
     let folder = tests.join(format!("{}-{next}", std::process::id()));
+    // An earlier run may have had the same number.
+    let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
 }
@@ -93,8 +95,9 @@ fn a_file_that_stays_too_large_gets_no_more_errors() {
         log.crash(|line| line.word("stage", "Panic"));
         drop(other);
         let text = fs::read(logs.join("errors.log")).unwrap();
-        let added: Vec<_> =
-            std::str::from_utf8(&text[size as usize..]).unwrap().lines().map(|line| &line[25..]).collect();
+        // The zeros end no line, so one is ended first.
+        let added = std::str::from_utf8(&text[size as usize..]).unwrap().strip_prefix('\n').unwrap();
+        let added: Vec<_> = added.lines().map(|line| &line[25..]).collect();
         let kinds: Vec<_> = added.iter().map(|line| line.split(' ').nth(1).unwrap()).collect();
         let expected: &[&str] =
             if full { &["kind=full", "kind=crash"] } else { &["kind=error", "kind=error", "kind=error", "kind=crash"] };
@@ -155,6 +158,50 @@ fn words_put_into_the_mark_do_not_reach_the_log() {
     fs::write(folder.join("Logs/running"), "password\nsecond line").unwrap();
     drop(Log::open(&folder, "1").unwrap());
     assert_eq!(read(&folder), ["version=1 kind=interrupted previousStart=unknown"]);
+}
+
+#[test]
+fn a_line_that_was_cut_off_is_ended_first() {
+    for (before, kept) in [("half a line", "half a line\n"), ("a line\n", "a line\n"), ("", "")] {
+        let folder = folder();
+        fs::create_dir(folder.join("Logs")).unwrap();
+        fs::write(folder.join("Logs/errors.log"), before).unwrap();
+        let log = Log::open(&folder, "1").unwrap();
+        log.error("Save", ().into(), "a.rs", 1);
+        let text = fs::read_to_string(folder.join("Logs/errors.log")).unwrap();
+        let added = text.strip_prefix(kept).unwrap();
+        assert!(Stamp::text_of(&added.as_bytes()[..24]).is_some(), "{text:?}");
+    }
+}
+
+/// Files that are links. The mark is left alone and the errors are still noted; a log that is a link means no log.
+#[test]
+fn files_that_are_links_are_not_written_through() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as link;
+    for name in ["errors.log", "running"] {
+        let folder = folder();
+        let elsewhere = folder.join("elsewhere");
+        fs::write(&elsewhere, "as it was").unwrap();
+        fs::create_dir(folder.join("Logs")).unwrap();
+        if link(&elsewhere, folder.join("Logs").join(name)).is_err() {
+            // Not every person of Windows may make one.
+            assert!(cfg!(windows) && std::env::var_os("GITHUB_ACTIONS").is_none());
+            return;
+        }
+        match Log::open(&folder, "1") {
+            Ok(log) => {
+                assert_eq!(name, "running");
+                log.error("Save", ().into(), "a.rs", 1);
+                log.end();
+                assert_eq!(read(&folder).len(), 1);
+            }
+            Err(_) => assert_eq!(name, "errors.log"),
+        }
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "as it was");
+    }
 }
 
 #[test]

@@ -2,15 +2,18 @@ name: Check
 
 on:
   pull_request:
+  # For a branch that is to be checked, on Windows as well, before it has a pull request.
+  workflow_dispatch:
   push:
     branches: [main]
 
 permissions:
   contents: read
 
+# Every push to main is checked to its end. A group of its own for each, because a group keeps only one run waiting.
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -109,7 +112,7 @@ jobs:
           INPUTS: ${{ hashFiles('ocr/build-runtime.ps1', 'ocr/check-runtime.ps1', 'sandbox/own-flags.ps1', 'ocr/core/Fast.Ocr.Core.csproj') }}
         run: |
           if (-not $env:ImageVersion -or $env:INPUTS -notmatch '^[0-9a-f]{64}$') { throw 'Missing build inputs.' }
-          $inputs = [Text.Encoding]::UTF8.GetBytes("$env:GITHUB_REF $env:ImageVersion $env:INPUTS")
+          $inputs = [Text.Encoding]::UTF8.GetBytes("$env:ImageVersion $env:INPUTS")
           $key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($inputs))
           "key=fastocr-win-x64-$key" >> $env:GITHUB_OUTPUT
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -188,10 +191,15 @@ jobs:
           $env:PATH = "$PWD/target/release;$env:PATH"
           dotnet run -c Release --no-build --project read/tests -- -showLiveOutput
           $read = $LASTEXITCODE
+          "read/tests ended with $read"
           dotnet run -c Release --no-build --project ocr/tests -- -showLiveOutput
           $ocr = $LASTEXITCODE
+          "ocr/tests ended with $ocr"
           dotnet run -c Release --no-build --project page/tests -- -showLiveOutput
-          exit $read + $ocr + $LASTEXITCODE
+          $page = $LASTEXITCODE
+          "page/tests ended with $page"
+          # Not added up: two codes can cancel each other.
+          if ($read -ne 0 -or $ocr -ne 0 -or $page -ne 0) { exit 1 }
 
   probe:
     runs-on: windows-latest
@@ -219,7 +227,12 @@ jobs:
           $run = Start-Process artifacts/FastProbe/FastProbe.exe '--isolation', 'artifacts/isolation.txt' -PassThru
           $ended = $run.WaitForExit(100000)
           if (Test-Path artifacts/isolation.txt) { Get-Content artifacts/isolation.txt -Encoding utf8 }
-          if (-not $ended) { Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime; throw 'It does not end.' }
+          if (-not $ended) {
+            Get-Process FastProbe* | Format-List Name, Id, Threads, StartTime
+            # With its children. What stays would hold files that the steps after this one need.
+            $run.Kill($true)
+            throw 'It does not end.'
+          }
           "Exit code $($run.ExitCode)"
           exit $run.ExitCode
       - name: Look at the window
