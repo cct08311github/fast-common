@@ -95,11 +95,18 @@ class Repository(unittest.TestCase):
 
     @contextlib.contextmanager
     def undone(self):
-        """The commits of one of several cases go again, also when it fails, so that the next one does not meet them."""
+        """The commits of one of several cases go again, also when it fails, so that the next one does not meet them.
+        Also from the remote, where they are should a push have gone through that was to be refused."""
+        there = ("--git-dir", str(self.remote))
+        head = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        main = self.git(*there, "rev-parse", "main").stdout.decode().strip()
         try:
             yield
         finally:
-            self.back()
+            self.git("reset", "-q", "--hard", head)
+            # Without a push, which the hook would read.
+            self.git(*there, "update-ref", "refs/heads/main", main)
+            self.git("update-ref", "refs/remotes/origin/main", main)
 
     def refused(self, rule, *what, **more):
         code, said = self.push(*what, **more)

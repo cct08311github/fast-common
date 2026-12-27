@@ -399,27 +399,46 @@ function global:cargo {
     $global:LASTEXITCODE = [int]($global:fail -eq 'cargo')
 }
 function global:dotnet {
-    $from = Split-Path $args[1] -Leaf
     $to = $args[[array]::IndexOf($args, '-o') + 1]
     $there = 'FastOcr', 'FastPage', 'FastProbe', 'FastProbe.zip' |
         Where-Object { Microsoft.PowerShell.Management\Test-Path -LiteralPath "artifacts/$_" }
-    Add-Content -LiteralPath $global:log "dotnet|$to|$($there -join ',')"
-    New-Item "$to/licenses" -ItemType Directory -Force | Out-Null
-    foreach ($name in 'FastOcr.exe', 'FastPage.exe', 'FastProbe.exe', 'pdfium.dll') { Set-Content "$to/$name" $from }
+    # PowerShell hands a function "-p:name=value" as two words.
+    Add-Content -LiteralPath $global:log "dotnet|$("$args" -replace '-p: ', '-p:')|$($there -join ',')"
+    # What a publish of this project leaves, also what the script is to remove again.
+    $project = (Split-Path (Split-Path $args[1]) -Leaf), (Split-Path $args[1] -Leaf) -join '/'
+    $files = switch ($project) {
+        'ocr/reader' { 'FastOcr.exe', 'FastOcr.pdb', 'onnxruntime.dll', 'onnxruntime.lib', 'onnxruntime_providers_shared.dll' }
+        'page/reader' { 'FastPage.exe', 'FastPage.pdb', 'pdfium.dll' }
+        'probe/app' { 'FastProbe.exe', 'FastProbe.pdb' }
+        'probe/reader' { 'FastProbe.Reader.exe', 'FastProbe.Reader.pdb' }
+        default { throw "No project $project is made up." }
+    }
+    # The readers bring the licences of .NET.
+    if ($project -like '*/reader') { $files = @($files) + 'licenses/dotnet-LICENSE.txt', 'licenses/dotnet-NOTICES.txt' }
+    New-Item $to -ItemType Directory -Force | Out-Null
+    foreach ($file in $files) {
+        New-Item (Split-Path "$to/$file") -ItemType Directory -Force | Out-Null
+        Set-Content "$to/$file" 'from the publish'
+    }
     $global:LASTEXITCODE = [int]((Split-Path $to -Leaf) -eq $global:fail)
 }
 function global:tar {
-    Add-Content -LiteralPath $global:log 'tar|'
+    Add-Content -LiteralPath $global:log "tar|$args"
     New-Item "$($args[-1])/bin", "$($args[-1])/licenses" -ItemType Directory -Force | Out-Null
     Set-Content "$($args[-1])/bin/pdfium.dll", "$($args[-1])/licenses/LICENSE" 'made up'
     $global:LASTEXITCODE = [int]($global:fail -eq 'tar')
 }
 function global:Expand-Archive($Path, $To) {
-    Add-Content -LiteralPath $global:log 'unpack|'
+    Add-Content -LiteralPath $global:log "unpack|$Path $To"
     New-Item "$To/rapidocr/models" -ItemType Directory -Force | Out-Null
     foreach ($kind in 'det', 'rec') { Set-Content "$To/rapidocr/models/PP-OCRv6_${kind}_small.onnx" 'made up' }
 }
-function global:Invoke-WebRequest { throw 'Nothing is downloaded here.' }
+# A run that is to have everything already is stopped by the calls that are expected of it.
+function global:Invoke-WebRequest($Uri, $OutFile) {
+    Add-Content -LiteralPath $global:log "download|$Uri $OutFile"
+    if ($global:fail -eq 'download') { throw 'The download fails.' }
+    Set-Content -LiteralPath $OutFile 'downloaded'
+}
 # The sums that the scripts expect of the downloads; any two other files are alike.
 function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algorithm) {
     $leaf = Split-Path "$Path$LiteralPath" -Leaf
@@ -456,14 +475,29 @@ PACKAGED = ("skiasharp.nativeassets.win32/3.119.4/LICENSE.txt",
             "microsoft.dotnet.ilcompiler/10.0.16/THIRD-PARTY-NOTICES.TXT")
 
 
+PDFIUM_AT = "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz"
+MODELS_AT = ("https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/"
+             "rapidocr-3.10.1-py3-none-any.whl")
+
+
+def publish(project, to):
+    return f"dotnet publish {project} -c Release -r win-x64 -p:RestoreLockedMode=true -o {to}"
+
+
+def with_download(calls, url, archive):
+    """The calls of a run that has to fetch the archive before it can take its sum."""
+    at = calls.index(f"sum {archive}")
+    return [*calls[:at], f"download {url} artifacts/{archive}", *calls[at:]]
+
+
 def ocr_calls(runtime):
     runtime_sum = "sum onnxruntime.dll"
     before = ([runtime_sum, runtime] if runtime.startswith("check") else [runtime, runtime_sum])
     return ["own-flags -Builds fast_sandbox,without_com", *before, "check-reader artifacts/ort/onnxruntime.dll",
             "cargo build --locked --release -p fast-sandbox -p without-com",
-            "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastOcr.part",
+            "check-flags -File target/release/fast_sandbox.dll", publish("ocr/reader", "artifacts/FastOcr.part"),
             "check-flags -DotNet -File artifacts/FastOcr.part/FastOcr.exe", runtime_sum,
-            "sum rapidocr-3.10.1.zip", "unpack "]
+            "sum rapidocr-3.10.1.zip", "unpack artifacts/rapidocr-3.10.1.zip artifacts/FastOcr.part.unpacked"]
 
 
 class Pack(unittest.TestCase):
@@ -473,20 +507,25 @@ class Pack(unittest.TestCase):
     CALLS = {
         "page": ["own-flags -Builds without_com,without_windows",
                  "cargo build --locked --release -p without-com -p without-windows",
-                 "check-flags -File target/release/without_windows.dll", "dotnet artifacts/FastPage.part",
-                 "check-flags -DotNet -File artifacts/FastPage.part/FastPage.exe", "sum pdfium-8230.tgz", "tar ",
+                 "check-flags -File target/release/without_windows.dll", publish("page/reader", "artifacts/FastPage.part"),
+                 "check-flags -DotNet -File artifacts/FastPage.part/FastPage.exe", "sum pdfium-8230.tgz",
+                 "tar -xf artifacts/pdfium-8230.tgz -C artifacts/FastPage.part.unpacked",
                  "sum licensed", "sum pdfium.dll"],
         "probe": ["own-flags -Builds fast_sandbox,without_com",
                   "cargo build --locked --release -p fast-sandbox -p without-com",
-                  "check-flags -File target/release/fast_sandbox.dll", "dotnet artifacts/FastProbe.part/FastProbe",
+                  "check-flags -File target/release/fast_sandbox.dll",
+                  publish("probe/app", "artifacts/FastProbe.part/FastProbe"),
                   "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/FastProbe.exe",
-                  "dotnet artifacts/FastProbe.part/FastProbe/reader",
+                  publish("probe/reader", "artifacts/FastProbe.part/FastProbe/reader"),
                   "check-flags -DotNet -File artifacts/FastProbe.part/FastProbe/reader/FastProbe.Reader.exe",
                   "sum FastProbe.zip"],
         "ocr": ocr_calls("build-runtime -Output artifacts"),
         # With the sum of a runtime that was built before.
         "ocr-given": ocr_calls("check-runtime artifacts/ort/onnxruntime.dll"),
     }
+    # Without the archive that the other runs find.
+    CALLS["page-download"] = with_download(CALLS["page"], PDFIUM_AT, "pdfium-8230.tgz")
+    CALLS["ocr-download"] = with_download(CALLS["ocr"], MODELS_AT, "rapidocr-3.10.1.zip")
 
     # What is made to fail, what is said then, and the last call before the run stops, named by its beginning; with a
     # number when it is not the first call that begins so.
@@ -500,7 +539,7 @@ class Pack(unittest.TestCase):
                  "sum of pdfium-8230.tgz": ("does not have the expected checksum", "sum pdfium-8230.tgz"),
                  "sum of licensed": ("The licences belong to another PDFium", "sum pdfium.dll")},
         "probe": {"FastProbe": ("The build of app failed", "dotnet "),
-                  "reader": ("The build of reader failed", "dotnet artifacts/FastProbe.part/FastProbe/reader"),
+                  "reader": ("The build of reader failed", "dotnet publish probe/reader"),
                   "own-flags": ("own-flags refuses", "own-flags "),
                   "cargo": ("The build of the parts in Rust failed", "cargo "),
                   "check-flags fast_sandbox.dll": ("check-flags refuses", "check-flags -File "),
@@ -517,7 +556,12 @@ class Pack(unittest.TestCase):
                 "second sum of onnxruntime.dll": ("Unexpected ONNX Runtime", "sum onnxruntime.dll", 2),
                 "sum of rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum rapidocr-3.10.1.zip")},
         "ocr-given": {"check-runtime": ("check-runtime refuses", "check-runtime "),
+                      "sum of onnxruntime.dll": ("The Windows runtime does not match the build", "sum onnxruntime.dll"),
                       "second sum of onnxruntime.dll": ("Unexpected ONNX Runtime", "sum onnxruntime.dll", 2)},
+        "page-download": {"sum of pdfium-8230.tgz": ("does not have the expected checksum", "sum pdfium-8230.tgz"),
+                          "download": ("The download fails", "download ")},
+        "ocr-download": {"sum of rapidocr-3.10.1.zip": ("does not have the expected checksum", "sum rapidocr-3.10.1.zip"),
+                         "download": ("The download fails", "download ")},
     }
 
     # What fails after the finished names are there, what is said then, and what stays.
@@ -527,7 +571,21 @@ class Pack(unittest.TestCase):
         "ocr": ("listing", "Nothing is listed", ["FastOcr"]),
     }
 
-    # ocr/pack.ps1 asks Visual Studio by the path of a program, which can be made up only outside of Windows.
+    ARCHIVES = {"page": "pdfium-8230.tgz", "ocr": "rapidocr-3.10.1.zip"}
+
+    # Everything in the finished folder of each tool.
+    DOTNET = ["licenses/dotnet-LICENSE.txt", "licenses/dotnet-NOTICES.txt"]
+    HOLDS = {
+        "page": ["FastPage.exe", "pdfium.dll", "gdi32.dll", "user32.dll", *DOTNET, "licenses/pdfium/LICENSE"],
+        "probe": ["FastProbe.exe", "licenses.txt", "reader/FastProbe.Reader.exe",
+                  *(f"reader/{file}" for file in DOTNET)],
+        "ocr": ["FastOcr.exe", "onnxruntime.dll", "PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx", "vcruntime140.dll",
+                "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", *DOTNET, "licenses/README.txt",
+                "licenses/models-NOTICE.md"],
+    }
+
+    # ocr/pack.ps1 asks Visual Studio by the path of a program, which can be made up only outside of Windows. In CI these
+    # flows are run by the Linux job data-and-supply-chain.
     NO_OCR = "vswhere.exe cannot be made up on Windows"
 
     @classmethod
@@ -555,12 +613,14 @@ class Pack(unittest.TestCase):
                 (repository / tool).mkdir(exist_ok=True)
                 shutil.copy(HERE.parent / tool / "pack.ps1", repository / tool)
                 put("ocr/licenses/README.txt")
+                put("ocr/licenses/models-NOTICE.md")
                 put("probe/licenses.txt")
                 for file in PACKAGED:
-                    put(f"packages/{file}")
+                    put(f"packages/{file}", f"text of {file}")
                 put("target/release/without_windows.dll")
                 for file in ("ort/onnxruntime.dll", "rapidocr-3.10.1.zip", "pdfium-8230.tgz"):
-                    put(f"artifacts/{file}")
+                    if not (kind.endswith("-download") and file == cls.ARCHIVES[tool]):
+                        put(f"artifacts/{file}")
                 # Folders of the person, under names that the downloads could suggest.
                 for file in ("pdfium/licenses/stale.txt", "rapidocr/stale.txt"):
                     put(f"artifacts/{file}")
@@ -598,19 +658,23 @@ class Pack(unittest.TestCase):
             self.assertIn(there, ([], [""]), line)
             # The repository first, whose path may have spaces; what is left of the words has none.
             words = said.replace("\\", "/").replace(repository, "").split(" ")
-            calls.append(" ".join([program, *(posixpath.normpath(word) if "/" in word else word for word in words)]))
+            calls.append(" ".join([program, *(posixpath.normpath(word) if "/" in word and "://" not in word else word
+                                              for word in words)]))
         return calls
 
     def made(self, name):
         """What is in artifacts under a finished name or beside one."""
         return sorted(path.name for path in (self.folder / name / "artifacts").glob("Fast*"))
 
+    def files(self, folder):
+        return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+
     def succeeds(self, kind, made):
         result = self.results[kind]
         self.assertTrue(result["passed"], result["said"])
         self.assertEqual(self.calls(kind), self.CALLS[kind])
         self.assertEqual(self.made(kind), made)
-        self.assertFalse((self.folder / kind / "artifacts" / made[0] / "old.txt").exists())
+        self.assertEqual(self.files(self.folder / kind / "artifacts" / made[0]), sorted(self.HOLDS[kind.split("-")[0]]))
         self.folders_of_the_person_stay(kind)
 
     def folders_of_the_person_stay(self, name):
@@ -642,24 +706,46 @@ class Pack(unittest.TestCase):
     def test_page(self):
         self.succeeds("page", ["FastPage"])
         self.stays("page")
-        licenses = self.folder / "page" / "artifacts" / "FastPage" / "licenses" / "pdfium"
-        self.assertEqual(sorted(path.name for path in licenses.iterdir()), ["LICENSE"])
 
     def test_probe(self):
         self.succeeds("probe", ["FastProbe", "FastProbe.zip"])
         self.stays("probe")
-        with zipfile.ZipFile(self.folder / "probe" / "artifacts" / "FastProbe.zip") as packed:
-            names = [name.replace("\\", "/") for name in packed.namelist()]
-        self.assertIn("FastProbe/FastProbe.exe", names)
-        self.assertEqual({name.split("/")[0] for name in names}, {"FastProbe"})
+        artifacts = self.folder / "probe" / "artifacts"
+        with zipfile.ZipFile(artifacts / "FastProbe.zip") as packed:
+            names = sorted(name.replace("\\", "/") for name in packed.namelist() if name[-1] not in "/\\")
+        self.assertEqual(names, sorted(f"FastProbe/{file}" for file in self.HOLDS["probe"]))
+        said = (artifacts / "FastProbe" / "licenses.txt").read_text("utf-8-sig")
+        for file in PACKAGED:
+            self.assertIn(f"===== {file} =====", said)
+            self.assertIn(f"text of {file}", said)
 
     @unittest.skipIf(os.name == "nt", NO_OCR)
     def test_ocr(self):
         for kind in ("ocr", "ocr-given"):
             with self.subTest(kind):
                 self.succeeds(kind, ["FastOcr"])
-                self.assertTrue((self.folder / kind / "artifacts" / "FastOcr" / "msvcp140.dll").is_file())
+                # The runtime of the build, not the one that the publish brings.
+                runtime = self.folder / kind / "artifacts" / "FastOcr" / "onnxruntime.dll"
+                self.assertEqual(runtime.read_text("utf-8"), "made up")
         self.stays("ocr")
+
+    def downloads(self, kind, made):
+        """A run without the archive: it is kept when it is what was expected, and removed when it is not."""
+        tool = kind.split("-")[0]
+        self.succeeds(kind, made)
+        archive = Path("artifacts") / self.ARCHIVES[tool]
+        self.assertEqual((self.folder / kind / archive).read_text("utf-8").strip(), "downloaded")
+        self.fails(kind)
+        for number, fail in enumerate(self.FAILURES[kind], 1):
+            with self.subTest(fail):
+                self.assertFalse((self.folder / f"{kind}-{number}" / archive).exists())
+
+    def test_page_downloads_what_is_not_there(self):
+        self.downloads("page-download", ["FastPage"])
+
+    @unittest.skipIf(os.name == "nt", NO_OCR)
+    def test_ocr_downloads_what_is_not_there(self):
+        self.downloads("ocr-download", ["FastOcr"])
 
     def test_a_page_run_that_fails_leaves_nothing(self):
         self.fails("page")

@@ -247,6 +247,9 @@ public sealed class OfficeTests
     }
 
     [Theory]
+    [InlineData(new byte[0])]
+    [InlineData(new byte[] { 1 })]
+    [InlineData(new byte[] { 1, 1, 0, 0, 1, 0, 0 })] // one short of the head
     [InlineData(new byte[] { 2, 1, 0, 0, 1, 0, 0, 0, 7 })] // another version
     [InlineData(new byte[] { 1, 1, 0, 1, 1, 0, 0, 0, 7 })] // the byte that is 0
     [InlineData(new byte[] { 1, 1, 0, 0, 2, 0, 0, 0, 7 })] // less than claimed
@@ -604,6 +607,7 @@ public sealed class OfficeTests
         var document = Make.Word($"<w:sdt xmlns:z='{space}'>{forms}</w:sdt>");
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var lines = Blocks.Of(document);
+        // Loose on purpose: it is to catch no more than time that grows with the square.
         Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));
         Assert.Equal([$"UnknownForm {space}"], lines.Where(l => l.StartsWith("UnknownForm")));
         Assert.Equal("end 1 None", lines[^1]);

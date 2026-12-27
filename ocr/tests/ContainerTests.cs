@@ -137,8 +137,19 @@ public sealed class ContainerTests(ITestOutputHelper log)
         }
         finally
         {
-            Isolated.Forget(name);
-            if (Directory.Exists(copy)) Directory.Delete(copy, recursive: true);
+            // What goes wrong while cleaning up is only noted, so that it does not hide what failed above.
+            try { Isolated.Forget(name); }
+            catch (Exception e) { log.WriteLine($"The container stays: {e.Message}"); }
+            // A file of a program that has just ended may still be held.
+            for (var attempt = 0; attempt < 5 && Directory.Exists(copy); attempt++)
+            {
+                try { Directory.Delete(copy, recursive: true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    log.WriteLine($"The copy stays for now: {e.Message}");
+                    await Task.Delay(500, CancellationToken.None);
+                }
+            }
         }
     }
 

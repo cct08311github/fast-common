@@ -41,6 +41,7 @@ public sealed class AnswerTests
         byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray(), unknown];
         var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
+        // The version is still 1 on purpose: the reader and the parser are taken from the same commit (read/SPEC.md).
         byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1), formats = Block(7, 1, 0, 0, 0, 0, 0, 0, 0);
         (string Why, byte[][] Blocks)[] wrong =
         [

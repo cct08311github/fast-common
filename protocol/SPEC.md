@@ -81,7 +81,7 @@ Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have 
 A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` has 16 and `file_id` 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. Both come from **one** call of `GetFileInformationByHandleEx` with `FileIdInfo` on a handle of the file, and from no other function, because older ones give shorter numbers that do not agree with these:
 
 - `volume` is `VolumeSerialNumber` written as a 64-bit number, the highest digit first: `0x00000000A1B2C3D4` is `00000000a1b2c3d4`;
-- `file_id` is the 16 bytes of `FileId.Identifier` **in the order in which they stand in memory**, two digits each: the bytes `D2 04 00 … 00` are `d2040000000000000000000000000000`. It is not turned into a number first.
+- `file_id` is the 16 bytes of `FileId.Identifier` **in the order in which they stand in memory**, two digits each: the bytes `D2 04 00 … 00` are `d2040000000000000000000000000000`. It is not turned into a number first. No released program has written it another way, so the `version` of a request stays 1.
 
 All zeros or all `f` mean "not known", the same as leaving them out. Two files are compared by their identity only when both fields of both are known; else the answer is "not known", never "another file".
 

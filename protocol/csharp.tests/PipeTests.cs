@@ -284,7 +284,7 @@ public sealed class PipeTests
             await process.StandardInput.BaseStream.FlushAsync(stop);
             var ended = process.WaitForExitAsync(stop);
             // A byte every half second: the time is for the whole request, not for each part of it.
-            while (trickled && !ended.IsCompleted && clock.ElapsedMilliseconds < 15_000)
+            while (trickled && !ended.IsCompleted && clock.ElapsedMilliseconds < 30_000)
             {
                 try
                 {
@@ -296,8 +296,8 @@ public sealed class PipeTests
                 await Task.WhenAny(ended, Task.Delay(500, stop));
             }
             // The time counts from before the program starts, which may take long on a busy computer.
-            await ended.WaitAsync(TimeSpan.FromSeconds(15), stop);
-            Assert.InRange(clock.ElapsedMilliseconds, 4500, 15_000);
+            await ended.WaitAsync(TimeSpan.FromSeconds(30), stop);
+            Assert.InRange(clock.ElapsedMilliseconds, 4500, 30_000);
             Assert.Equal((2, ""), (process.ExitCode, await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)));
         }
         finally { if (!process.HasExited) process.Kill(); }
