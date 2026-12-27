@@ -8,6 +8,7 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
 use windows_sys::Win32::Security::{
     CreateWellKnownSid, DuplicateTokenEx, ImpersonateLoggedOnUser, SecurityImpersonation, SetTokenInformation,
     TokenIntegrityLevel, TokenPrimary, WinLowLabelSid, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_MANDATORY_LABEL,
@@ -16,6 +17,7 @@ use windows_sys::Win32::Storage::FileSystem::{SECURITY_ANONYMOUS, SECURITY_IDENT
 use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+use super::channel::{Event, Until};
 use super::identity::Identity;
 use super::{ask, ok, owned, raw, Failed, Receiver, Server};
 use crate::{Action, Answer, Code, FileRef, Files, Program, Request, MOST};
@@ -27,11 +29,14 @@ impl Receiver for Echo {
         matches!(action, "word" | "status")
     }
 
-    fn take(&self, request: Request) -> Answer {
+    fn take(&self, request: Request, caller: u32) -> Answer {
         match request.action {
             Action::Word(files) => {
-                let result =
-                    [("path".to_owned(), files.files[0].path.clone().into()), ("id".to_owned(), request.id.into())];
+                let result = [
+                    ("path".to_owned(), files.files[0].path.clone().into()),
+                    ("id".to_owned(), request.id.into()),
+                    ("caller".to_owned(), caller.into()),
+                ];
                 Answer::with(result.into_iter().collect())
             }
             _ => Code::BUSY.into(),
@@ -53,6 +58,7 @@ fn works(program: Program) {
     assert_eq!(answer.code, Code::TAKEN);
     assert_eq!(answer.result["path"], r"C:\報告\一.pdf");
     assert_eq!(answer.result["id"], "r1");
+    assert_eq!(answer.result["caller"], std::process::id());
 }
 
 fn name(program: Program) -> String {
@@ -149,7 +155,8 @@ fn nobody_from_the_network_or_with_fewer_rights_gets_in() {
     let name = name(Program::FastHub);
     let remote = name.replacen(r"\\.\", r"\\localhost\", 1);
     let error = connect(&remote, SECURITY_IDENTIFICATION).unwrap_err();
-    println!("from the network: {error}");
+    // Any other error, such as a name that is not found, would not show that the pipe refused.
+    assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{error}");
 
     let low = name.clone();
     std::thread::spawn(move || {
@@ -180,7 +187,6 @@ fn a_receiver_that_says_nothing_does_not_hold_the_caller() {
 
 #[test]
 fn a_receiver_with_a_strange_answer_is_not_believed() {
-    use super::channel::Until;
     let me = Identity::of_this_program().unwrap();
     let server = super::server::place(&me, Program::FastRemote, true).unwrap();
     let until = Until { deadline: Some(Instant::now() + Duration::from_secs(10)), stop: None };
@@ -198,6 +204,30 @@ fn a_receiver_with_a_strange_answer_is_not_believed() {
             assert!(matches!(ask(Program::FastRemote, &this_file(), &request()), Err(Failed::NoAnswer)));
         });
     }
+}
+
+#[test]
+fn an_end_that_never_stops_sending_is_given_up_in_time() {
+    let server = super::server::place(&Identity::of_this_program().unwrap(), Program::FastVault, true).unwrap();
+    let mut pipe = connect(&name(Program::FastVault), SECURITY_IDENTIFICATION).unwrap();
+    server.connect(Until { deadline: None, stop: None }).unwrap();
+    // It is there to be read, so reading it would complete at once.
+    pipe.write_all(&[1, 0, 0, 0, b'a']).unwrap();
+    let late = Until { deadline: Some(Instant::now()), stop: None };
+    assert_eq!(server.receive(MOST, late).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(server.send(b"a", late).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    let stop = Event::new().unwrap();
+    stop.set();
+    let stopped = Until { deadline: None, stop: Some(&stop) };
+    assert_eq!(server.receive(MOST, stopped).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    assert_eq!(server.send(b"a", stopped).unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+
+    let writing = std::thread::spawn(move || while pipe.write_all(&[0; 4096]).is_ok() {});
+    let start = Instant::now();
+    server.wait_for_end(Until { deadline: Some(start + Duration::from_millis(200)), stop: None });
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    drop(server);
+    writing.join().unwrap();
 }
 
 /// For the rest of this thread.

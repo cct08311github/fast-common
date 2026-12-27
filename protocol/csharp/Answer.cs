@@ -24,11 +24,31 @@ public enum Code : uint
 /// <param name="Message">Shown as plain text only. One that was read is safe to show, see <see cref="Shown"/>.</param>
 public sealed record Answer(Code Code, string Message = "", JsonObject? Result = null)
 {
+    private const int LongestMessage = 1000;
+
+    /// <summary>
+    /// A long message is cut. What the caller would still refuse, such as null or too much in the result, is not sent:
+    /// the answer then is <see cref="Code.Busy"/> without a result, because silence would not tell the caller anything.
+    /// </summary>
     public byte[] ToText(string requestId)
     {
-        var fields = new JsonObject { ["version"] = 1, ["request_id"] = requestId, ["code"] = (uint)Code };
-        if (Message.Length > 0) fields["message"] = Message;
-        if (Result is { Count: > 0 }) fields["result"] = Result.DeepClone();
+        // Runes, so that no surrogate pair is cut apart.
+        var message = string.Concat(Message.EnumerateRunes().Take(LongestMessage));
+        try
+        {
+            var text = Write(requestId, Code, message, Result);
+            if (text.Length <= Format.Most && StrictJson.IsValid(text)) return text;
+        }
+        // For what cannot be written at all, such as a number that is none.
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException or JsonException) { }
+        return Write(requestId, Code.Busy, "", null);
+    }
+
+    private static byte[] Write(string requestId, Code code, string message, JsonObject? result)
+    {
+        var fields = new JsonObject { ["version"] = 1, ["request_id"] = requestId, ["code"] = (uint)code };
+        if (message.Length > 0) fields["message"] = message;
+        if (result is { Count: > 0 }) fields["result"] = result.DeepClone();
         return Format.ToText(fields);
     }
 
@@ -60,9 +80,8 @@ public sealed record Answer(Code Code, string Message = "", JsonObject? Result =
     /// </summary>
     public static string Shown(string text)
     {
-        const int most = 1000;
         var shown = new System.Text.StringBuilder();
-        foreach (var rune in text.EnumerateRunes().Take(most))
+        foreach (var rune in text.EnumerateRunes().Take(LongestMessage))
         {
             var steers = System.Text.Rune.IsControl(rune) || rune.Value is 0x61C or 0x200E or 0x200F or >= 0x2028 and <= 0x202E or >= 0x2066 and <= 0x206F;
             shown.Append((steers ? System.Text.Rune.ReplacementChar : rune).ToString());

@@ -17,7 +17,7 @@ There are two ways for the same text.
 {"version":1,"program":"FastPdf","program_version":"1.8.0","actions":["compare","open"]}
 ```
 
-An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The answer may be remembered together with the path, size and time of the program file. What is not listed in `actions` is not offered to the user.
+An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The caller may remember the answer, with the path, size and time of the program file, while it runs; it asks again after code 4 and when the file has changed. What is not listed in `actions` is not offered to the user.
 
 - **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
 - **Time**: 5 s for the whole exchange through the pipe, for the caller as for the receiver, which then ends the connection whatever has come, so that no caller can hold it by sending or reading slowly; what the receiver itself does between the two should be short, as it keeps the place until then; 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
@@ -57,7 +57,7 @@ The receiver checks in this order and answers with the first thing that is wrong
 {"version":1,"request_id":"7f3a","code":0,"message":"","result":{}}
 ```
 
-`message` and `result` may be missing. `request_id` is that of the request, or empty when it could not be read. The caller reads the answer as strictly as the receiver reads the request, refuses another `request_id`, and shows `message` only as plain text of at most 1,000 characters, with a sign in place of control and direction characters.
+`message` and `result` may be missing. A sender cuts a longer `message`, and in place of an answer that the caller would refuse it sends code 7 without a `result`. `request_id` is that of the request, or empty when it could not be read. The caller reads the answer as strictly as the receiver reads the request, refuses another `request_id`, and shows `message` only as plain text of at most 1,000 characters, with a sign in place of control and direction characters.
 
 | Code | Meaning |
 |---|---|
@@ -103,20 +103,24 @@ All zeros or all `f` mean "not known", the same as leaving them out. Two files a
 | `reveal` | FastFiles | `path`. Shows the folder with the entry selected |
 | `collect` | FastFiles | `files` for the basket. Nothing is touched |
 | `search` | FastFiles, FastRemote | `text`, `limit` from 1 to 20. `result.items`: a list of `{"id", "name", "kind", "modified"?, "folder"?}` |
-| `show_results` | FastNotes | `text`, `x`, `y`, `width`, `height` in pixels of the whole desktop, `x` and `y` may be negative. Shows its own panel there, or moves the one it shows; the answer has no titles and no count |
+| `show_results` | FastNotes | `text`, `x`, `y`, `width`, `height` in pixels of the whole desktop, `x` and `y` may be negative and are within ±1,000,000, `width` and `height` are from 1 to 1,000,000. Shows its own panel there, or moves the one it shows; the answer has no titles and no count |
 | `hide_results` | FastNotes | none. Closes that panel; code 0 also when there is none |
 | `open_item` | FastFiles, FastNotes, FastRemote | `id`. FastFiles only selects it, FastRemote only selects the host. An id that is not known any more is code 8 |
 | `capture` | FastNotes | at least one of `text` (up to 1,000,000 characters), `image`, `files`; and `source`: `{"program", "title"?, "path"?}`. Goes to the inbox only. While the notes are locked, see below |
 | `quick_note` | FastNotes | none. Opens the small window for a new note, empty. While the notes are locked it asks for the password first |
 | `lock` | FastNotes, FastVault | none. There is no action to unlock |
 
-**`status`**: path **or** identity is enough for a match, so a file opened through another drive letter is found. `closed` is only said when it is certain: nothing is open, or every open file is known to be another one by its identity. A different path alone does not show that; then the state is `unknown`. For a folder, the state is the strongest of what may be open below it: `dirty`, `open`, `unknown`, `closed`. The caller shows a missing answer as "cannot be confirmed", never as saved.
+**`status`**: path **or** identity is enough for a match, so a file opened through another drive letter is found. `closed` is only said when it is certain: nothing is open, or every open file is known to be another one by its identity. A different path alone does not show that; then the state is `unknown`. For a folder, the state is the strongest of what may be open below it: `dirty`, `open`, `unknown`, `closed`; `closed` only when nothing is open, or when every open file lies elsewhere both by the path it was opened with and by its final path, resolved through links and other drive letters; when that cannot be told of one of them, `unknown`. The caller shows a missing answer as "cannot be confirmed", never as saved.
 
-**`moved`**: the receiver compares with what it noted when it opened the file. On the same volume the id of `to` must be the noted one; across volumes size and time must agree. When the id is not known the tab does not follow. When the check fails the tab stays as it was. When `from` is a folder, this is done for every open file below it, each with the same path below `to`; `C:\ab` is not below `C:\a`. `result` is `{"followed", "kept"}`, how many tabs follow and how many stay because their check failed; both are 0 when nothing of it is open. When some stay and none follows, the code is 8. After a move across volumes the receiver compares the content before it overwrites.
+**`moved`**: the receiver compares with the identity, size and time it noted when it last opened or saved the file. On the same volume the id of `to` must be the noted one; across volumes size and time must agree. When the id is not known the tab does not follow and counts as kept. When the check fails the tab stays as it was. When `from` is a folder, this is done for every open file below it, each with the same path below `to`; `C:\ab` is not below `C:\a`. `result` is `{"followed", "kept"}`, how many tabs follow and how many stay because their check failed; both are 0 when nothing of it is open. When some stay and none follows, the code is 8. After a move across volumes the receiver compares the content before it overwrites.
 
 **`search`** is the only action that hands names to another program, and any program of the same user can ask. So it can be switched off: then it is missing from `--capabilities` and answered with code 4, and the caller does not ask again. It is on by default only when FastHub is installed. A receiver answers at most 20 a second and gives code 7 beyond that. `kind` is `file`, `folder` or `host`. `id` is 1 to 128 characters from `A-Z a-z 0-9 -`, says nothing about the thing it stands for, and need not outlive the receiver. `modified` is a time in UTC such as `2026-01-31T08:15:00Z`. `folder` is the name of the last folder only; there is never a full path, an address or an account. Names that are not valid UTF-16 are left out. The caller shows control and direction characters in names as visible signs, because they can disguise an ending.
 
-**The panel of `show_results`** belongs to the search window of the caller, which sends `hide_results` when that window goes away. FastNotes also closes it by itself as soon as the window in front belongs neither to it nor to the program that asked, so that no notes stay on the screen when the caller has crashed. Locking closes it too.
+**The panel of `show_results`** belongs to the search window of the caller, which sends `hide_results` when that window goes away. FastNotes also closes it by itself as soon as the window in front belongs neither to it nor to the process that asked (section 7), so that no notes stay on the screen when the caller has crashed. Locking closes it too. So the process that owns that window sends `show_results` through the pipe itself, never by `--request`: passed on that way it would name a process that ends at once, or none. A caller that finds no pipe first starts FastNotes without a request and sends when the pipe is there.
+
+**`open_item`**: the `id` comes from `search`. FastNotes has no `search` yet, so its ids are those it gives out itself, for example in a link it writes. A caller never makes one up.
+
+**While the notes are locked** FastNotes shows nothing for `show_results` and answers with code 7; it answers `open_item` with code 7, whether or not there is such an item, and `hide_results` with code 0.
 
 **`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. `width` and `height` are at least 1. The number of bytes must be exactly width × height × 3, so there is never any `=`; the product is worked out so that it cannot overflow, and no memory is reserved by what `width` and `height` say. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
 
@@ -151,6 +155,8 @@ Nothing from a request ever becomes part of a command line.
 - and reads the integrity level from the token of the caller. Another level than its own gets no answer.
 
 It does not check which program the caller is.
+
+Before it takes a request, it asks Windows for the process id of the caller (`GetNamedPipeClientProcessId`) and gives no answer when it gets none. The number only serves to compare with the window in front: it proves nothing and protects nothing, and once that process has ended it may be given to another, so a receiver that keeps it opens a handle to the process before it answers.
 
 **The caller**, before it sends the first byte,
 - opens the pipe so that the receiver may identify but not act as the user (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`);

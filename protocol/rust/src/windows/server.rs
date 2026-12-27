@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -13,7 +14,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
-    CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
 use super::channel::{Channel, Event, Until};
@@ -31,7 +33,11 @@ pub trait Receiver: Send + Sync + 'static {
     fn offers(&self, action: &str) -> bool;
     /// Hands the action to the window and answers at once; questions to the user come afterwards. The whole request
     /// is given, so that one that comes again can be told from another with the same id. The answer gets its id here.
-    fn take(&self, request: Request) -> Answer;
+    ///
+    /// `caller` is the process id of who sent it, only to compare with the window in front. It proves nothing and
+    /// protects nothing. Once that process has ended the number may be given to another, so a receiver that keeps it
+    /// opens a handle to the process before it answers.
+    fn take(&self, request: Request, caller: u32) -> Answer;
 }
 
 /// Listens until it is dropped.
@@ -124,6 +130,7 @@ fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: U
     if integrity_of_caller(channel.handle())? != integrity {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    let caller = process_of_caller(channel.handle())?;
     let request = match text {
         None => Err(crate::Refusal { id: String::new(), code: crate::Code::TOO_LARGE }),
         Some(text) => Request::read(&text, offered),
@@ -131,9 +138,19 @@ fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: U
     let answer = match request {
         Ok(request) => {
             let id = request.id.clone();
-            receiver.take(request).to_text(&id)
+            receiver.take(request, caller).to_text(&id)
         }
         Err(refusal) => Answer::from(refusal.code).to_text(&refusal.id),
     };
     channel.send(&answer, until)
+}
+
+fn process_of_caller(pipe: HANDLE) -> io::Result<u32> {
+    let mut id = 0;
+    // SAFETY: the handle is open.
+    ok(unsafe { GetNamedPipeClientProcessId(pipe, &mut id) })?;
+    if id == 0 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(id)
 }

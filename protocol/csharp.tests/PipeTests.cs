@@ -22,9 +22,9 @@ public sealed class PipeTests
     {
         public bool Offers(string action) => action is "word" or "status" or "batch";
 
-        public ValueTask<Answer> Take(Request request) => request.Action switch
+        public ValueTask<Answer> Take(Request request, int caller) => request.Action switch
         {
-            WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path, ["id"] = request.Id })),
+            WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path, ["id"] = request.Id, ["caller"] = caller })),
             BatchAction => throw new NotSupportedException(),
             _ => new(new Answer(Code.Busy)),
         };
@@ -40,6 +40,7 @@ public sealed class PipeTests
         Assert.Equal((Delivery.Answered, Code.Taken), (delivery, answer!.Code));
         Assert.Equal(Files[0].Path, answer.Result!["path"]!.GetValue<string>());
         Assert.Equal(Word.Id, answer.Result["id"]!.GetValue<string>());
+        Assert.Equal(Environment.ProcessId, answer.Result["caller"]!.GetValue<int>());
     }
 
     /// <summary>A caller of our own making.</summary>
@@ -179,7 +180,10 @@ public sealed class PipeTests
             Assert.Equal(new Reply(Delivery.NoAnswer), await PipeClient.StartWith(file, new(new StatusAction(Files))));
             // A program that ended with nothing to say would look the same, so what the second process prints is looked at.
             await TheSecondProcessSaysThatThereWasNoAnswer(file);
-            Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
+            var asked = await PipeClient.Ask(program, file, Word with { Id = "pipe-2" });
+            Assert.Equal(("pipe", "pipe-2"), Came(asked));
+            Assert.Equal(Environment.ProcessId, asked.Answer!.Result!["caller"]!.GetValue<int>());
+            if (variable == "FAST_PEER_CSHARP") await ACallerInRustIsKnown(file);
             // Started again although it is open: the second process passes the request on.
             Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
             // A copy does not take the open program for its own, so nothing is sent. It needs the files beside the program.
@@ -211,6 +215,34 @@ public sealed class PipeTests
             }
         }
         finally { _ = await PipeClient.Ask(program, file, ending); }
+    }
+
+    /// <summary>The other direction between the two languages: the peer in Rust asks the open one in C#.</summary>
+    private static async Task ACallerInRustIsKnown(string file)
+    {
+        var rust = Environment.GetEnvironmentVariable("FAST_PEER_RUST");
+        if (rust is null) return;
+        var stop = TestContext.Current.CancellationToken;
+        using var process = Process.Start(new ProcessStartInfo(rust, ["--ask", file]) { RedirectStandardOutput = true })!;
+        try
+        {
+            var printed = await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+            Assert.Equal((0, $"{process.Id}"), (process.ExitCode, printed.Trim()));
+        }
+        finally { if (!process.HasExited) process.Kill(); }
+    }
+
+    [Fact]
+    public void OneHandleForBothDoesNotGetTwoOwners()
+    {
+        OnlyOnWindows();
+        var handle = File.OpenHandle(ThisFile, share: FileShare.ReadWrite | FileShare.Delete);
+        // Its owner from here on is one of the two below.
+        handle.SetHandleAsInvalid();
+        var (input, output) = StandardRequest.Owners(handle.DangerousGetHandle(), handle.DangerousGetHandle());
+        using (input)
+        using (output) Assert.NotEqual(input!.DangerousGetHandle(), output!.DangerousGetHandle());
     }
 
     private static async Task TheSecondProcessSaysThatThereWasNoAnswer(string file)

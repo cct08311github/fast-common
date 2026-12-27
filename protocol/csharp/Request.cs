@@ -6,7 +6,10 @@ using System.Text.Json.Serialization.Metadata;
 
 namespace Fast.Protocol;
 
-/// <summary>One request (section 3).</summary>
+/// <summary>
+/// One request (section 3). <c>Equals</c> compares the lists in the action by reference, so it does not tell whether the
+/// same request came again: compare the texts that were read, or the fields one by one.
+/// </summary>
 public sealed record Request(string Id, RequestAction Action)
 {
     /// <summary>With a new id.</summary>

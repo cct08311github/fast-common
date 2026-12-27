@@ -14,7 +14,9 @@ public sealed partial class StandardRequest
 
     private StandardRequest(Request request, FileStream output) => (Request, _output) = (request, output);
 
-    /// <summary>For the window of this program, which was not open yet.</summary>
+    /// <summary>
+    /// For the window of this program, which was not open yet. Who asked is not known here, as it did not come through the pipe.
+    /// </summary>
     public Request Request { get; }
 
     /// <summary>Gives the answer that the caller waits for. Then the window is shown.</summary>
@@ -28,7 +30,7 @@ public sealed partial class StandardRequest
     {
         const int notAsked = 2, inputNumber = -10, outputNumber = -11, pipe = 3;
         var clock = Stopwatch.StartNew();
-        var (input, output) = (Take(inputNumber), Take(outputNumber));
+        var (input, output) = Owners(Take(inputNumber), Take(outputNumber));
         if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
         var most = offered("capture") ? Format.MostWithCapture : Format.Most;
         // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
@@ -76,21 +78,40 @@ public sealed partial class StandardRequest
         writing.Join(PipeClient.Exchange);
     }
 
-    /// <summary>
-    /// Takes standard input or output over: nothing else in this program uses it from now on, and no program started
-    /// later gets it. Otherwise the caller would never see the end of the answer.
-    /// </summary>
-    private static SafeFileHandle? Take(int number)
+    /// <summary>Takes standard input or output over: nothing else in this program uses it from now on.</summary>
+    private static nint Take(int number)
     {
         var handle = GetStdHandle(number);
         if (SetStdHandle(number, 0) == 0) throw new Win32Exception();
-        if (handle is 0 or -1) return null;
-        const uint inherit = 1;
-        return SetHandleInformation(handle, inherit, 0) != 0 ? new SafeFileHandle(handle, true) : throw new Win32Exception();
+        return handle;
+    }
+
+    /// <summary>
+    /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started
+    /// later gets either; otherwise the caller would never see the end of the answer.
+    /// </summary>
+    internal static (SafeFileHandle? Input, SafeFileHandle? Output) Owners(nint input, nint output)
+    {
+        if (output == input && output is not (0 or -1))
+        {
+            const nint thisProcess = -1;
+            const uint sameAccess = 2;
+            if (DuplicateHandle(thisProcess, input, thisProcess, out output, 0, 0, sameAccess) == 0) throw new Win32Exception();
+        }
+        return (Own(input), Own(output));
+
+        static SafeFileHandle? Own(nint handle)
+        {
+            if (handle is 0 or -1) return null;
+            const uint inherit = 1;
+            return SetHandleInformation(handle, inherit, 0) != 0 ? new SafeFileHandle(handle, true) : throw new Win32Exception();
+        }
     }
 
     [LibraryImport("kernel32")] private static partial nint GetStdHandle(int number);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetStdHandle(int number, nint handle);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
+    [LibraryImport("kernel32", SetLastError = true)]
+    private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }
