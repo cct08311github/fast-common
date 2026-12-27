@@ -1,5 +1,7 @@
 Traditional and Simplified pairs for finding names (src/FastFiles.Core/FoldingTable.cs), made with the ICU
 transforms Hant-Hans and Hans-Hant from data of Unicode CLDR and ICU.
+data/folding.txt of fast-common holds the same pairs; this licence is for them too. Its pairs of upper and lower
+case are the simple upper case of ICU (u_toupper).
 
 UNICODE LICENSE V3
 

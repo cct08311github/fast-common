@@ -259,6 +259,45 @@ class Push(Repository):
         self.assertEqual(asked("0" * 40), 1)
         self.assertEqual(asked(old), 0)
 
+    def test_the_hook_takes_one_or_two_arguments(self):
+        def hook(*arguments, cwd=self.repo, given="", **more):
+            line = ["sh", str(self.hook), *arguments]
+            done = subprocess.run(line, cwd=cwd, input=given, capture_output=True, text=True, env=self.environment(**more))
+            return done.returncode, done.stderr
+
+        for arguments in ((), ("a", "b", "c")):
+            code, said = hook(*arguments)
+            self.assertEqual(code, 1, said)
+            self.assertIn("public-check: the hook takes", said)
+            self.assertNotIn("unbound", said)
+        outside = self.place / "outside"
+        outside.mkdir()
+        # The folder for these tests lies inside a repository, so Git must not look above it.
+        code, said = hook("tree", cwd=outside, GIT_CEILING_DIRECTORIES=str(self.place))
+        self.assertEqual(code, 1, said)
+        self.assertIn("public-check: run this inside a Git repository", said)
+        # One argument is passed on; with two, Git's list on standard input arrives.
+        self.assertEqual(hook("tree")[0], 0)
+        new = self.commit({"a.txt": SAMPLE})
+        code, said = hook("origin", str(self.remote), given=f"refs/heads/main {new} refs/heads/main {'0' * 40}\n")
+        self.assertIn("public-check: secret: a.txt:1", said)
+
+    def test_the_shipped_exceptions_for_addresses_are_narrow(self):
+        allow = (HERE.parent / ".public-check-allow").read_bytes()
+        # A domain that the licence does name, and one that nothing here does.
+        listed = "someone.else" + "@" + "arm.com"
+        notices, paths = "ocr/licenses/onnxruntime-NOTICES.txt", "protocol/cases/paths.json"
+        self.commit({".public-check-allow": allow, notices: listed})
+        self.assertEqual(self.run_check("tree")[0], 0)
+        for file, address in ((notices, PERSON), (paths, PERSON), (paths, listed), ("ocr/licenses/other.txt", listed)):
+            with self.subTest(file, address=address):
+                self.commit({file: address})
+                code, said = self.run_check("tree")
+                self.assertEqual(code, 1, said)
+                self.assertIn(f"public-check: email: {file}:1", said)
+                self.back()
+                self.commit({".public-check-allow": allow})
+
     def test_the_shipped_hook_can_run(self):
         listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True)
         self.assertTrue(listed.stdout.startswith("100755 "), listed.stdout)

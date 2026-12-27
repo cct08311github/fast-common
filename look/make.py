@@ -3,6 +3,8 @@ import json
 import pathlib
 import re
 import sys
+import unicodedata
+from xml.sax.saxutils import escape
 
 HERE = pathlib.Path(__file__).parent
 NOTE = "Made by look/make.py from look/look.json. Do not edit by hand."
@@ -20,7 +22,18 @@ def contrast(a, b):
     return (high + 0.05) / (low + 0.05)
 
 
+def plain(text):
+    """Texts go as they are between quotes and into comments of one line."""
+    return type(text) is str and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text)
+
+
 def malformed(look):
+    for group in ("colors", "fonts", "sizes", "keys"):
+        for name, (*values, text) in look[group].items():
+            if not re.fullmatch("[a-z][a-z0-9_]*", name):
+                yield f"{name!r} is not a name"
+            if not all(map(plain, [text] + (values if group in ("fonts", "keys") else []))):
+                yield f"{name!r} has a quote, a backslash or a control character, or no text"
     for name, (light, dark, _) in look["colors"].items():
         if not all(re.fullmatch("[0-9A-F]{6}", color) for color in (light, dark)):
             yield f"{name} is not two colors of six hex digits"
@@ -74,10 +87,10 @@ def pascal(name):
 
 def csharp(look):
     def constants(kind, prefix, values, write):
-        return "\n".join(f"    /// <summary>{text}.</summary>\n    public const {kind} {prefix}{pascal(n)} = {write(v)};" for n, (v, text) in values.items())
+        return "\n".join(f"    /// <summary>{escape(text)}.</summary>\n    public const {kind} {prefix}{pascal(n)} = {write(v)};" for n, (v, text) in values.items())
 
     fields = ", ".join(f"uint {pascal(name)}" for name in look["colors"])
-    about = "\n".join(f'/// <param name="{pascal(name)}">{text}.</param>' for name, (_, _, text) in look["colors"].items())
+    about = "\n".join(f'/// <param name="{pascal(name)}">{escape(text)}.</param>' for name, (_, _, text) in look["colors"].items())
     themes = "\n".join(
         f"    public static readonly Palette {theme} = new({', '.join('0x' + v[i] for v in look['colors'].values())});"
         for i, theme in enumerate(("Light", "Dark")))
@@ -109,6 +122,9 @@ def main():
         print("\n".join(problems))
         return 1
     problems = list(too_weak(look))
+    if problems and "--check" not in sys.argv:
+        print("\n".join(problems))
+        return 1
     for file, text in ((HERE / "rust/src/lib.rs", rust(look)), (HERE / "csharp/Look.cs", csharp(look))):
         if "--check" not in sys.argv:
             file.write_text(text, "utf-8", newline="\n")

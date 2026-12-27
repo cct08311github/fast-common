@@ -24,14 +24,18 @@ name is taken or that a name is safe.
   its upper and lower case.
 - To find a word in a text, fold both and compare unit by unit. Upper and lower case are already in the table; do not
   add a case function of the language.
-- Left out: what needs two units (half width kana with a voiced mark, "½", "ﬁ"), accents written as separate marks, and
-  words that differ between Taiwan and the mainland ("軟體", "软件").
-- All characters that one Simplified character stands for are one ("乾", "幹", "干"), so more is found than is meant.
+- Left out: what needs two units (half width kana with a voiced mark, "½", "ﬁ", "ß"), accents written as separate marks,
+  and words that differ between Taiwan and the mainland ("軟體", "软件").
+- Characters that ICU gives one Simplified form are one ("乾", "幹", "干"), so more is found than is meant. It is not every
+  pair that a dictionary knows; what is one stands in the table and nowhere else.
+- Folded text is only for comparing. It is never a name or a path and never reaches the file system: "：" folds to ":" and
+  "？" to "?". Whoever checks a name, as for `~$` or for what Windows allows, checks it **as it is**, before folding.
 
 `folding-cases.json`: `{"version":1,"equal":[["發","发"]],"unequal":[["甲","乙"]]}`; fold both, then compare.
 
 Made by `tools/make-folding.py` of FastFiles from data that macOS brings along. Licences:
-`licenses/FastPdf-folding.txt` (MIT) and `licenses/Unicode.txt` (Unicode License v3).
+`licenses/FastPdf-folding.txt` (MIT) and `licenses/Unicode.txt` (Unicode License v3). Both name `FoldingTable.cs`, the
+file in FastFiles with the same pairs; they hold for `folding.txt` here as well. Whoever ships the table ships both.
 
 ## Names of versions
 
@@ -40,7 +44,8 @@ the answer is the same with `a` and `b` swapped. Run all cases both ways.
 
 What FastFiles does beyond what the file says, so that FastEdit can answer alike:
 
-**Reading a name.** Fold it (above). Cut off backup endings (`.bak .backup .orig .old`). The ending is from the last dot,
+**Reading a name.** What a name must not be (point 1 below) is judged by the name as it is. Then fold it (above), and fold
+the words and marks named here as well before comparing, because the table may turn them into other characters. Cut off backup endings (`.bak .backup .orig .old`). The ending is from the last dot,
 2 to 17 units with the dot, not only digits, without spaces. Take "Copy of ", "副本 " or "複製 " from the front. Then take
 marks from the end, one after another (at most 8), separated by space `_ - .` or dashes:
 
@@ -60,7 +65,7 @@ What remains is the stem; it needs two characters.
 **Judging two names**, in this order:
 
 1. `different` if a name cannot be written on Windows, starts with `~$`, is a rotated log (`app.log.1`), ends like a
-   program that is not source code, or has a stem of one character.
+   program that is not source code, or has a stem of fewer than two characters.
 2. `same` if one is a backup and both are equal without the backup endings.
 3. Stems differ: `possible` if they are equal once version marks in their middle (`_v1_`) are removed, else `different`.
 4. `possible` if the endings differ, the notes differ, or the year or month differs or is missing on one side.
@@ -79,6 +84,11 @@ mpg mpeg 3gp mts m2ts.
 
 **Groups.** The connected components over `same`: files in between join 8 and 80. `possible` never joins. Suggestions are
 all files whose stems are equal without middle version marks, when they fall into more than one group.
+
+**Not settled yet**, and for the new edition from FastFiles to say, in the file and with cases of three and more names:
+whether two files that are `different` may end up in one group through a third (`報表.sql` between `報表(PROD).sql` and
+`報表(TEST).sql`); what a name without a number is to `_80`; and that the limits only this text names (more than 5 apart,
+the date of a table against its version, a name of marks only) belong into `rules`. Until then nobody builds on it.
 
 **Limit.** A group or a suggestion of more than 200 files is not offered: that is a series, not one document.
 

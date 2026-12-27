@@ -1,6 +1,6 @@
 # 看過、可以公開的內容。寫法見 public-check/README.md。
-# 上游授權文字裡的作者信箱
-email */licenses/* .*
+# 上游授權文字裡的作者信箱：只限這份檔案裡現有的網域
+email ocr/licenses/onnxruntime-NOTICES.txt [^@\s]+@(alumni\.caltech\.edu|arm\.com|bigfoot\.com|cartodb\.com|chenshuo\.com|ckennelly\.com|dirac\.se|efcs\.ca|epfl\.ch|gmail\.com|google\.com|gzip\.org|haxx\.se|hotmail\.com|liris\.cnrs\.fr|microsoft\.com|mongodb\.com|outlook\.com|showlabor\.de|stripe\.com|stripysock\.com|twobeer\.de|uk\.ibm\.com|w1\.fi)
 # 自造的測試資料：檔名裡的 @ 與網路位址
-email protocol/cases/paths.json .*
+email protocol/cases/paths.json a@b\.txt
 private-address protocol/cases/paths.json 10\.0\.0\.\d+

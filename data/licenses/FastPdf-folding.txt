@@ -1,5 +1,6 @@
 Width and symbol pairs for finding names (src/FastFiles.Core/FoldingTable.cs), taken from FastPdf,
 commit 81666789404729469cce022ad8be09cf09ad0a5a.
+data/folding.txt of fast-common holds the same pairs; this licence is for them too.
 
 MIT License
 
