@@ -24,7 +24,8 @@ use crate::{Action, Answer, Program, Request, MOST, MOST_WITH_CAPTURE};
 /// Connections at a time.
 const PLACES: u32 = 4;
 
-/// What a program does with requests. Called on threads of the server, never on that of the window.
+/// What a program does with requests. Called on threads of the server, never on that of the window. A panic in it ends the
+/// whole program where that is set to abort, so what comes from outside must not lead to one.
 pub trait Receiver: Send + Sync + 'static {
     /// Whether this action is taken at the moment.
     fn offers(&self, action: &str) -> bool;

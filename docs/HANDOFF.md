@@ -14,6 +14,13 @@
 - FastRead 的答案改成邊讀邊傳。呼叫端逐塊收到，不必等整份讀完；既有的一次讀完的用法不變。Linux 測試機上，2 千萬格的活頁簿（檔案 143 MB）16.5 秒讀完，讀取程式最高用 298 MB 記憶體，第一塊立刻送出。
 - FastPage 的字型改由主程式提供，見 [`page/DESIGN.md`](../page/DESIGN.md)。原因是嚴格隔離下 PDFium 自己找系統字型要一秒以上。繪製中的頁面每 10 毫秒問一次是否還需要，可以中途停止。
 
+- Fable 全版審查第 1、2 批的修正。工具換提交時會碰到的改變：
+  - `read` 的兩個答案讀取函式多一個參數「用途」，超過該用途上限的答案一律拒絕。沒有任何工具用到，不影響現有版本。
+  - `Answer.Read` 讀到的訊息已可直接顯示（最多 1,000 字，控制與方向字元換成符號）。其他工具傳來的名稱用 `Answer.Shown`（Rust 為 `shown`）處理後再顯示。
+  - 用 `--request` 或 `--capabilities` 啟動的程式，目前資料夾是它自己的資料夾。
+  - FastProbe 的結果分成「擋下」「可以做到」「無法判斷」三種。
+  - 讀取程式的 `licenses` 資料夾包含 .NET 與 PDFium 的授權文字，散布時要一起帶。
+
 ## 給 Claude 的協作說明
 
 - [PR #11](https://github.com/cct08311github/fast-common/pull/11) 從 `e7a3eed` 分出，只合回協定分支。請先更新該分支，確認 `ocr/build-runtime.ps1`、`ocr/check-runtime.ps1` 和兩種隔離的 `ReadyThenEof` 都在，再處理畫面分支。共用庫未發版，請勿因此改動各工具固定的提交。

@@ -46,6 +46,7 @@ public sealed partial class PipeServer : IDisposable
         _serving = Task.WhenAll(places.Select(p => Task.Run(() => Serve(p, me.Integrity, receiver, _stop.Token))));
     }
 
+    /// <summary>Waits a moment for answers on their way. A receiver that takes longer keeps its place until it is done.</summary>
     public void Dispose()
     {
         _stop.Cancel();
