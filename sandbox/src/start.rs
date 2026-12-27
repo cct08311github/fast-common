@@ -51,8 +51,9 @@ pub struct Launch<'a> {
     pub kind: Kind,
     /// The most memory it may use, in bytes.
     pub memory: usize,
-    /// A folder on this computer that it may read, such as one with the libraries and data that belong to it. The right
-    /// stays with the folder and holds for all programs in a container of this name.
+    /// The folder on this computer with the libraries and data that belong to it, which it may read with everything in
+    /// it. The right stays with the folder and holds for all programs in a container of this name, so it must be one
+    /// that holds nothing else. A whole drive or a link is refused.
     pub folder: Option<&'a Path>,
 }
 
@@ -131,27 +132,40 @@ impl Child {
     }
 }
 
+const WRONG: Failure = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
+
+/// The name becomes part of the name of the job as well, where a `\` has a meaning.
+fn container_name(name: &str) -> Option<Vec<u16>> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b". -_".contains(&b);
+    let fits = (1..=64).contains(&name.len()) && name.bytes().all(allowed);
+    fits.then(|| wide(OsStr::new(name))).flatten()
+}
+
+/// A folder and not a drive, a share or a link, whose target would be opened instead.
+fn is_own_folder(folder: &Path) -> bool {
+    folder.is_absolute() && folder.parent().is_some() && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
 /// it by itself. No program may run in the container.
 pub fn forget(container: &str) -> Result<(), Failure> {
-    let name = wide(OsStr::new(container)).ok_or(Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER })?;
+    let name = container_name(container).ok_or(WRONG)?;
     Container::forget(&name).at(Step::Container)
 }
 
 pub fn start(launch: &Launch) -> Result<Child, Failure> {
-    let wrong = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
     if !launch.program.is_absolute() || launch.memory == 0 {
-        return Err(wrong);
+        return Err(WRONG);
     }
-    let program = wide(launch.program.as_os_str()).ok_or(wrong)?;
+    let program = wide(launch.program.as_os_str()).ok_or(WRONG)?;
     // The program reads its own path from here. A quotation mark cannot be part of a path.
-    let mut command = wide(&quoted(launch.program.as_os_str())).ok_or(wrong)?;
-    let name = wide(OsStr::new(launch.container)).ok_or(wrong)?;
+    let mut command = wide(&quoted(launch.program.as_os_str())).ok_or(WRONG)?;
+    let name = container_name(launch.container).ok_or(WRONG)?;
 
     let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
     let container = Container::fresh(&name).at(Step::Container)?;
     if let Some(folder) = launch.folder {
-        let folder = wide(folder.as_os_str()).filter(|_| folder.is_absolute()).ok_or(wrong)?;
+        let folder = wide(folder.as_os_str()).filter(|_| is_own_folder(folder)).ok_or(WRONG)?;
         container.may_read(&folder, launch.kind == Kind::Strict).at(Step::Folder)?;
     }
     let (child_input, input) = pipe().at(Step::Pipes)?;
@@ -163,7 +177,7 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     }
     let system = system_folder().at(Step::Arguments)?;
     let environment = environment(&system);
-    let system = wide(&system).ok_or(wrong)?;
+    let system = wide(&system).ok_or(WRONG)?;
 
     // Windows keeps pointers to all of these until the program is created.
     let capabilities = SECURITY_CAPABILITIES {

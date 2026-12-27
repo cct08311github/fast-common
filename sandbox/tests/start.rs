@@ -98,14 +98,29 @@ fn one_at_a_time_and_nothing_is_left_for_the_next() {
 
 #[test]
 fn wrong_requests_say_where() {
-    let step = |program: &Path, memory| {
-        start(&Launch { program, container: "Fast.Test.Wrong", kind: Kind::Ordinary, memory, folder: None })
-            .err()
-            .map(|e| e.step)
+    let ask = |program: &Path, container: &str, memory, folder| {
+        start(&Launch { program, container, kind: Kind::Ordinary, memory, folder }).err().map(|e| e.step)
     };
+    let step = |program: &Path, memory| ask(program, "Fast.Test.Wrong", memory, None);
     assert_eq!(step(Path::new("child.exe"), MEMORY), Some(Step::Arguments));
     assert_eq!(step(&child(), 0), Some(Step::Arguments));
     assert_eq!(step(&child().with_file_name("missing.exe"), MEMORY), Some(Step::Create));
+    for name in ["", r"Fast\Test", "Fast.Test.名", &"n".repeat(65)] {
+        assert_eq!(ask(&child(), name, MEMORY, None), Some(Step::Arguments), "{name}");
+        assert_eq!(forget(name).err().map(|e| e.step), Some(Step::Arguments), "{name}");
+    }
+
+    // Only a folder of its own is opened to the container.
+    let place = std::env::temp_dir().join(format!("fast-sandbox-link-{}", std::process::id()));
+    let (target, link) = (place.join("target"), place.join("link"));
+    std::fs::create_dir_all(&target).unwrap();
+    let linked = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&target).status();
+    assert!(linked.unwrap().success());
+    for folder in [Path::new(r"C:\"), Path::new(r"C:"), &link, &place.join("missing"), &child()] {
+        let answer = ask(&child(), "Fast.Test.Wrong", MEMORY, Some(folder));
+        assert_eq!(answer, Some(Step::Arguments), "{}", folder.display());
+    }
+    std::fs::remove_dir_all(&place).unwrap();
 }
 
 /// What a reader may need, and what it cannot have: the libraries for windows need the system calls that are taken away.

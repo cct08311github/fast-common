@@ -58,7 +58,7 @@ public sealed partial class Isolated : IDisposable
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
     /// <param name="container">The name of the container. One program at a time runs in it; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
-    /// <param name="folder">A folder on this computer that it may read, such as one with the libraries and data that belong to it.</param>
+    /// <param name="folder">The folder with the libraries and data that belong to it. Everything in it can be read from this container from now on.</param>
     public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
     {
         Started started;
