@@ -8,7 +8,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 **主責：** Claude。Codex 不直接改，需要的修改寫在自己儲存庫的 `docs/HANDOFF.md`，由 Claude 統一改
 
-**工作分支：** claude/project-thread-j934em（草稿 PR 1，目標 main）；畫面元件在 claude/fast-ui（草稿 PR 4，目標是前一個分支）
+**工作分支：** claude/project-thread-j934em（草稿 PR 1，目標 main）。畫面元件 `ui/` 與錯誤日誌 `log/` 都已合進這個分支
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
@@ -24,7 +24,6 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 - **FastProbe 在目標電腦證實隔離可用之前，任何工具都不可啟動或內含 FastRead、FastOcr、FastPage。**
 - 隔離區載不進 `ole32`、`user32`、`gdi32`。C# 讀取程式要匯入 `sandbox/csharp/Fast.Sandbox.Reader.targets`，並用 `sandbox/check-reader.ps1` 檢查。PDFium 需要的 `gdi32`、`user32` 用 `page/without-windows` 代替。
 - `data/version-names.json` 還會改，先不要使用；`folding.txt` 可以用。
-- 不要在 `claude/project-thread-j934em` 改 `ui/`，它屬於 `claude/fast-ui`。
 - 必要檢查是 `rust (ubuntu-latest)`、`rust (windows-latest)`、`data-and-supply-chain`、`csharp`；改名稱前要先改主線規則。
 
 ## 接力規則（八個儲存庫相同）

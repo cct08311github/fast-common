@@ -1,14 +1,18 @@
 # fast-common 交接
 
-**接力棒：** 進行中。Claude（2026-12-27 16:10 UTC+8），在 `claude/project-thread-j934em` 修正管道、隔離與讀取程式。`log/`（PR #13）與 `ui/`（PR #4）不在這次範圍。
+**接力棒：** 進行中。Claude（2026-12-27 16:10 UTC+8），在 `claude/project-thread-j934em`，範圍是整個儲存庫。
 
-最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
+最後更新於 2026-12-27，Claude。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
-## 錯誤日誌（2026-12-27，Claude，分支 `claude/project-thread-pj7jzu`）
+## 2026-12-27 的變更（Claude）
 
-- 新增 `log/`：Rust 的 `fast-log` 與 C# 的 `Fast.Log`，規格只看 [`log/SPEC.md`](../log/SPEC.md)。不影響其他項目，也沒有改工作分支上的程式。
-- 工具固定用某個提交，請用 merge commit 合併，不要 squash，否則那個提交可能取不到。
-- 還沒有 Fable 與 Gemini 的審查。
+- 錯誤日誌（PR #13）與畫面元件（PR #4）都已用 merge commit 合進工作分支。工具固定用某個提交，所以 PR #1 日後合到 `main` 也要用 merge commit，不可 squash 或 rebase。
+- **使用 C# `PipeServer` 的工具請換到 `cc4c323` 或之後的提交。** 先前呼叫端若在等待開始之前就離開，那個位置會永久失效，四個都失效後管道不再回應。先加了會失敗的測試，再修正，Windows 檢查由紅轉綠。Rust 版沒有這個問題。`721c7cd` 與 `6970c99` 保留可供還原。
+- 協定新增兩個動作 `hide_results` 與 `quick_note`，其他不變，仍是第 1 版。
+- `sandbox`：拒絕把磁碟根目錄、共用資料夾根目錄或連結開放給容器，容器名稱只收固定字元。FastPage 的讀取端也自己檢查圖片大小。
+- `ui`：九個新圖示、清單的分組標題。
+- FastRead 的答案改成邊讀邊傳。呼叫端逐塊收到，不必等整份讀完；既有的一次讀完的用法不變。Linux 測試機上，2 千萬格的活頁簿（檔案 143 MB）16.5 秒讀完，讀取程式最高用 298 MB 記憶體，第一塊立刻送出。
+- FastPage 的字型改由主程式提供，見 [`page/DESIGN.md`](../page/DESIGN.md)。原因是嚴格隔離下 PDFium 自己找系統字型要一秒以上。繪製中的頁面每 10 毫秒問一次是否還需要，可以中途停止。
 
 ## 給 Claude 的協作說明
 
@@ -35,12 +39,12 @@
 
 - #8 的工作分支從 `0e24bfb` 開始。該版的 [Windows 檢查](https://github.com/cct08311github/fast-common/actions/runs/51727683674) 除了當時的 `readers`，`csharp` 也有一次 `BadCallersHarmNobodyElse` 建立連線逾時。處理 #10 期間也曾發生一次，相同提交重跑通過。原測試和時間限制都保留。
 - #8 對齊 C# 與 Windows 的檔案資訊欄位，新增配置檢查與原檔、副本的管道測試。以 .NET SDK 10.0.116 在 macOS arm64 測試，7 項通過，6 項限 Windows。
-- `claude/fast-ui` 在 `e427e46`。`main` 只有 README 與授權。
+- `main` 只有 README 與授權。
 - 完成：`protocol`、`look`、`sandbox`、`probe`；FastRead 與 FastOcr 的讀取本身。FastPage 是試作。
-- 最新驗收中三個讀取程式在兩種隔離都可使用。
-  - FastRead 保留原本的 51 項驗收。
+- [最新驗收](https://github.com/cct08311github/fast-common/actions/runs/52080846263)（`f03d517`）八項檢查全過，三個讀取程式在兩種隔離都可使用。
+  - FastRead 52 項全過。
   - FastOcr 的原因與驗收見上方。
-  - FastPage 第一頁在嚴格隔離需 1503.8 毫秒，一般隔離為 32.2 毫秒。速度仍待查。
+  - FastPage 22 項全過。嚴格隔離下第一頁在 22 毫秒後畫好（原本 1503.8 毫秒），一般隔離 20 毫秒；中途停止約需 10 到 15 毫秒。這是一台測試機的結果。
 - 測試機上，最嚴格隔離擋下全部 12 種越界動作；一般隔離仍讀得到使用者的登錄設定，只當備案。
 - Gemini 已就 FastPdf 使用的 C# 協定、#8 和 #10 修正進行審查。共用庫正式發版仍待 Fable 與 Gemini 各自完成全部程式碼及安全審查，fast-ui 最後一批修正也待複查。
 
@@ -50,11 +54,10 @@
 
 ## 下一步
 
-1. #10 的結果以 [PR #11](https://github.com/cct08311github/fast-common/pull/11) 及合回後 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的檢查為準。接著由 Claude 處理 #4、#1 的整合。FastPage 在嚴格隔離下顯示第一頁較慢，待另行排查。
+1. Fable 完整審查（protocol、look、sandbox、讀取程式、probe、ui、log 一起）並修正，再送 Gemini。
 2. 等使用者在目標電腦執行 FastProbe 的結果，特別是能否啟動與啟動毫秒數，再決定 FastPage 的做法，並和 FastPdf 商定 `page/DESIGN.md`。
-3. FastRead 讀大型活頁簿改成邊讀邊傳，並量記憶體。
-4. FastPage 的字型與中途停止。
-5. Fable 完整審查（protocol、look、sandbox、讀取程式、fast-ui 一起），再送 Gemini。之後才合併到 `main`，並請各工具更新固定的提交。
+3. 審查與檢查都通過後，請使用者同意以 merge commit 合併到 `main`，並請各工具更新固定的提交。
+4. 選做：FastRead 每秒讀約 46 MB 的活頁簿內容，還有加快的空間。
 
 ## 已定案，不重議
 
