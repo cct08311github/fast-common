@@ -46,6 +46,8 @@ A **cell** is `u32` column from 1; `u8` kind: 0 empty, 1 number, 2 text, 3 yes o
 
 **Kinds of note**: 1 a link to something outside the document, 2 macros, 3 an embedded object, 4 cells joined into one, 5 the name of a part of the workbook, with what it stands for.
 
+A block is complete as soon as it has arrived, and the parsers here can hand on each one while the reader still works. Only **end** and the exit code show that it was all right; until then a program may show the blocks but conclude nothing. An answer to "only cells" can have 2 GB and is always read this way.
+
 ## 3. What is read
 
 Read and marked: body text, tables, headers, footers, foot- and endnotes, comments, text boxes, inserted and deleted text of tracked changes, codes and results of fields, hidden text, hidden and very hidden sheets, rows and columns, formulas **and** stored values, targets of links, connections to the outside, the order of slides and their notes.

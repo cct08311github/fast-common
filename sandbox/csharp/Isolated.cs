@@ -95,6 +95,23 @@ public sealed partial class Isolated : IDisposable
     }
 
     /// <summary>
+    /// Sends the input while <paramref name="take"/> reads the output, for an output that is too large to be kept. The second
+    /// argument gives the exit code, or null when the program did not end by itself, and is to be asked after the end of the
+    /// output. When it takes too long the program is ended, so the output stops early and there is no exit code.
+    /// </summary>
+    public async Task<T?> Exchange<T>(ReadOnlyMemory<byte> input, Func<Stream, Func<uint?>, T?> take, TimeSpan limit, CancellationToken stop = default) where T : class
+    {
+        var sending = Task.Run(() => Send(input), CancellationToken.None);
+        try { return await Talk((_, output) => take(output, ExitCode), limit, stop); }
+        finally
+        {
+            End();
+            // Writing returns when the program is gone; see above for one that Windows cannot end.
+            await Task.WhenAny(sending, Task.Delay(Grace, CancellationToken.None));
+        }
+    }
+
+    /// <summary>
     /// For a program that is asked several times: writes to its input and reads from its output, in this order or in turns.
     /// Null when that did not come to an end, in time or at all, or gave null; the program has been ended then.
     /// </summary>
@@ -112,6 +129,8 @@ public sealed partial class Isolated : IDisposable
         T? answer = null;
         try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None); }
         catch (TimeoutException) { }
+        // It was ended in the middle, whatever was made of that.
+        catch (Exception) when (stop.IsCancellationRequested) { }
         finally
         {
             if (answer is null) End();

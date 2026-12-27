@@ -47,6 +47,44 @@ public sealed class ContainerTests(ITestOutputHelper log)
         Isolated.Forget(name);
     }
 
+    /// <summary>Block by block, so that this side never has the whole answer.</summary>
+    [Fact]
+    public async Task A_large_workbook_is_read_while_it_arrives()
+    {
+        const int rows = 200_000, columns = 5;
+        var sheet = new System.Text.StringBuilder("<sheetData>");
+        for (var row = 1; row <= rows; row++)
+        {
+            sheet.Append("<row>");
+            for (var column = 1; column <= columns; column++) sheet.Append($"<c><v>{row * column}.5</v></c>");
+            sheet.Append("</row>");
+        }
+        var input = DocumentAnswer.Question(Make.Workbook(sheet.Append("</sheetData>").ToString()), Purpose.OnlyCells);
+        const string name = "Fast.Test.Read.Large";
+        using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
+        {
+            var clock = Stopwatch.StartNew();
+            var (first, cells) = (TimeSpan.Zero, 0L);
+            var end = await reader.Exchange(input, (output, code) =>
+            {
+                Block? last = null;
+                foreach (var block in DocumentAnswer.Read(output, code))
+                {
+                    if (last is null) first = clock.Elapsed;
+                    if (block is SheetRowBlock row) cells += row.Cells.Count;
+                    last = block;
+                }
+                return last;
+            }, TimeSpan.FromSeconds(30));
+            log.WriteLine($"{cells} cells: first block after {first.TotalMilliseconds:0} ms, all after {clock.ElapsedMilliseconds} ms");
+            Assert.Equal((new EndBlock(true, Reached.None), (long)rows * columns), (end, cells));
+        }
+        // Too little time: it ends, and there is nothing that could be taken for an answer.
+        using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
+            await Assert.ThrowsAsync<WrongAnswerException>(() => reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, code).Last(), TimeSpan.FromMilliseconds(100)));
+        Isolated.Forget(name);
+    }
+
     [Fact]
     public async Task Much_goes_through()
     {

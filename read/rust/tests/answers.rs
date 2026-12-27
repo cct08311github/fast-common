@@ -1,5 +1,5 @@
 //! The same answers as the parser in C#, see `read/tests/AnswerTests.cs`.
-use fast_read::{blocks, question, reached, run, Block, Encoding, Purpose, Run, Wrong};
+use fast_read::{blocks, question, reached, read, run, Block, Encoding, Purpose, Run, Wrong};
 
 #[derive(serde::Deserialize)]
 struct Cases {
@@ -88,17 +88,50 @@ fn line(block: &Block) -> String {
     }
 }
 
+/// The lines of an answer that comes in small pieces, up to the first thing that is wrong.
+fn streamed(answer: &[u8], code: Option<u32>) -> Result<Vec<String>, Wrong> {
+    struct Pieces<'a>(&'a [u8]);
+    impl std::io::Read for Pieces<'_> {
+        fn read(&mut self, target: &mut [u8]) -> std::io::Result<usize> {
+            let most = target.len().min(3);
+            self.0.read(&mut target[..most])
+        }
+    }
+    let mut asked = 0;
+    let mut reader = read(Pieces(answer), || {
+        asked += 1;
+        code
+    });
+    let mut lines = Vec::new();
+    let result = loop {
+        match reader.next() {
+            Ok(Some(block)) => lines.push(line(&block)),
+            Ok(None) => break Ok(lines),
+            Err(wrong) => {
+                assert_eq!(reader.next(), Err(Wrong));
+                break Err(wrong);
+            }
+        }
+    };
+    drop(reader);
+    assert!(asked <= 1);
+    result
+}
+
 #[test]
 fn good_answers() {
     for case in cases().good {
         let answer = bytes(&case.answer);
         let lines: Vec<_> = blocks(&answer, Some(0)).map(|b| line(&b.unwrap())).collect();
         assert_eq!(lines, case.lines);
+        assert_eq!(streamed(&answer, Some(0)).as_ref(), Ok(&case.lines));
         for code in [None, Some(1)] {
             assert_eq!(blocks(&answer, code).collect::<Vec<_>>(), [Err(Wrong)]);
+            assert_eq!(streamed(&answer, code), Err(Wrong));
         }
         for length in 0..answer.len() {
             assert_eq!(blocks(&answer[..length], Some(0)).last(), Some(Err(Wrong)));
+            assert_eq!(streamed(&answer[..length], Some(0)), Err(Wrong));
         }
     }
 }
@@ -108,6 +141,7 @@ fn bad_answers() {
     for case in cases().bad {
         let answer = bytes(&case.answer);
         assert_eq!(blocks(&answer, Some(0)).last(), Some(Err(Wrong)), "{}", case.why);
+        assert_eq!(streamed(&answer, Some(0)), Err(Wrong), "{}", case.why);
     }
 }
 

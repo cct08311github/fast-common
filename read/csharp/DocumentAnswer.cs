@@ -10,6 +10,8 @@ public sealed class WrongAnswerException() : Exception("The answer of the reader
 public static class DocumentAnswer
 {
     public const int MostInput = 200_000_000;
+    /// <summary>The widest limit for an answer, and room for its last blocks.</summary>
+    private const long MostAnswer = 2_000_001_000;
     private const int HeadLength = 8, BlockHead = 5, LongestBlock = 32 << 20, HashLength = 32;
 
     /// <summary>The input for one document.</summary>
@@ -23,24 +25,30 @@ public static class DocumentAnswer
         return input;
     }
 
-    /// <summary>
-    /// The blocks after "ready". Read them to the end: only then is it known that the whole answer is right.
-    /// </summary>
+    /// <summary>An answer that is there as a whole.</summary>
     /// <param name="exitCode">That of the reader, or null when it was ended.</param>
+    /// <exception cref="WrongAnswerException">At once or while going through the blocks.</exception>
+    public static IEnumerable<Block> Read(byte[] answer, uint? exitCode) => Read(new MemoryStream(answer, false), () => exitCode);
+
+    /// <summary>
+    /// The blocks after "ready", each as soon as it has arrived. Read them to the end: only then is it known that the whole
+    /// answer is right. No more than one block is kept here, so an answer may be larger than the memory.
+    /// </summary>
+    /// <param name="exitCode">That of the reader, or null when it was ended. Asked for once, after the last block.</param>
     /// <exception cref="WrongAnswerException">While going through the blocks.</exception>
-    public static IEnumerable<Block> Read(ReadOnlyMemory<byte> answer, uint? exitCode)
+    /// <exception cref="IOException">The output cannot be read.</exception>
+    public static IEnumerable<Block> Read(Stream answer, Func<uint?> exitCode)
     {
-        if (exitCode != 0) throw new WrongAnswerException();
-        var (rest, formats) = (answer, 0);
-        if (Next(ref rest, formats) is not null) throw new WrongAnswerException();
+        var (buffer, formats, left) = (new byte[64 * 1024], 0, MostAnswer);
+        if (Next(answer, ref buffer, ref left, formats) is not null) throw new WrongAnswerException();
         Block? before = null;
         while (true)
         {
-            var block = Next(ref rest, formats) ?? throw new WrongAnswerException();
+            var block = Next(answer, ref buffer, ref left, formats) ?? throw new WrongAnswerException();
             var right = block switch
             {
                 RefusedBlock => true,
-                EndBlock end => rest.IsEmpty && !(end.Complete && (before is null or RefusedBlock || end.Reached != Reached.None)),
+                EndBlock end => !(end.Complete && (before is null or RefusedBlock || end.Reached != Reached.None)) && answer.ReadByte() < 0 && exitCode() == 0,
                 DocumentBlock => before is null,
                 _ => before is not (null or RefusedBlock),
             };
@@ -54,18 +62,25 @@ public static class DocumentAnswer
     }
 
     /// <summary>Null for "ready".</summary>
-    private static Block? Next(ref ReadOnlyMemory<byte> rest, int formats)
+    private static Block? Next(Stream answer, ref byte[] buffer, ref long left, int formats)
     {
-        var head = rest.Span;
-        if (head.Length < BlockHead) throw new WrongAnswerException();
-        var length = BinaryPrimitives.ReadUInt32LittleEndian(head[1..]);
-        if (length > LongestBlock || length > head.Length - BlockHead) throw new WrongAnswerException();
-        var content = new Content(head.Slice(BlockHead, (int)length));
-        var block = Make(head[0], ref content, formats);
-        if (!content.IsEmpty) throw new WrongAnswerException();
-        rest = rest[(BlockHead + (int)length)..];
-        return block;
+        var head = Fill(answer, buffer.AsSpan(0, BlockHead));
+        var (type, claimed) = (head[0], BinaryPrimitives.ReadUInt32LittleEndian(head[1..]));
+        if (claimed > LongestBlock || (left -= BlockHead + claimed) < 0) throw new WrongAnswerException();
+        var length = (int)claimed;
+        // Room is made for what has arrived, not for what is claimed.
+        for (var there = 0; there < length;)
+        {
+            if (there == buffer.Length) Array.Resize(ref buffer, Math.Min(buffer.Length * 4, LongestBlock));
+            there += Fill(answer, buffer.AsSpan(there, Math.Min(length, buffer.Length) - there)).Length;
+        }
+        var content = new Content(buffer.AsSpan(0, length));
+        var block = Make(type, ref content, formats);
+        return content.IsEmpty ? block : throw new WrongAnswerException();
     }
+
+    private static ReadOnlySpan<byte> Fill(Stream answer, Span<byte> target) =>
+        answer.ReadAtLeast(target, target.Length, throwOnEndOfStream: false) == target.Length ? target : throw new WrongAnswerException();
 
     private static Block? Make(byte type, ref Content c, int formats)
     {

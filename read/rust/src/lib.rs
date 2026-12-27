@@ -2,10 +2,13 @@
 //! millions of them.
 #![forbid(unsafe_code)]
 use std::fmt;
+use std::io::Read;
 
 pub const MOST_INPUT: usize = 200_000_000;
 const BLOCK_HEAD: usize = 5;
 const LONGEST_BLOCK: usize = 32 << 20;
+/// The widest limit for an answer, and room for its last blocks.
+const MOST_ANSWER: u64 = 2_000_001_000;
 
 /// What a document is read for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,10 +165,10 @@ pub fn question(document: &[u8], purpose: Purpose, encoding: Encoding) -> Option
 /// The blocks after "ready". Go through all of them: only then is it known that the whole answer is right.
 /// `exit_code` is that of the reader, or None when it was ended.
 pub fn blocks(answer: &[u8], exit_code: Option<u32>) -> Blocks<'_> {
-    let mut blocks = Blocks { rest: answer, formats: 0, place: Place::Start };
+    let mut blocks = Blocks { rest: answer, order: Order::new() };
     let ready = blocks.next_block();
     if exit_code != Some(0) || ready != Ok(None) {
-        blocks.place = Place::Wrong;
+        blocks.order.place = Place::Wrong;
     }
     blocks
 }
@@ -180,36 +183,52 @@ enum Place {
     Over,
 }
 
-pub struct Blocks<'a> {
-    rest: &'a [u8],
+/// What has come so far, as far as it says what may come next.
+struct Order {
     formats: usize,
     place: Place,
+}
+
+pub struct Blocks<'a> {
+    rest: &'a [u8],
+    order: Order,
 }
 
 impl<'a> Iterator for Blocks<'a> {
     type Item = Result<Block<'a>, Wrong>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let result = match self.place {
+        let result = match self.order.place {
             Place::Over => return None,
             Place::Wrong => Err(Wrong),
-            _ => self.next_block().and_then(|block| self.check(block.ok_or(Wrong)?)),
+            _ => self.next_block().and_then(|block| {
+                let block = block.ok_or(Wrong)?;
+                self.order.check(&block)?;
+                if matches!(block, Block::End { .. }) && !self.rest.is_empty() {
+                    return Err(Wrong);
+                }
+                Ok(block)
+            }),
         };
         if result.is_err() {
-            self.place = Place::Over;
+            self.order.place = Place::Over;
         }
         Some(result)
     }
 }
 
-impl<'a> Blocks<'a> {
-    fn check(&mut self, block: Block<'a>) -> Result<Block<'a>, Wrong> {
-        let next = match (&block, self.place) {
+impl Order {
+    const fn new() -> Self {
+        Self { formats: 0, place: Place::Start }
+    }
+
+    fn check(&mut self, block: &Block) -> Result<(), Wrong> {
+        self.place = match (block, self.place) {
             (Block::Refused(_), Place::Start | Place::Inside) => Place::Refused,
             (Block::Document { .. }, Place::Start) => Place::Inside,
             (Block::End { complete, reached }, place) => {
                 let may_be_complete = place == Place::Inside && *reached == 0;
-                if !self.rest.is_empty() || (*complete && !may_be_complete) {
+                if *complete && !may_be_complete {
                     return Err(Wrong);
                 }
                 Place::Over
@@ -218,27 +237,106 @@ impl<'a> Blocks<'a> {
             (_, Place::Inside) => Place::Inside,
             _ => return Err(Wrong),
         };
-        if let Block::Formats(list) = &block {
+        if let Block::Formats(list) = block {
             self.formats = list.len();
         }
-        self.place = next;
+        Ok(())
+    }
+}
+
+/// The length of the block that begins so.
+fn length_of(head: [u8; BLOCK_HEAD]) -> Result<usize, Wrong> {
+    let length = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
+    if length <= LONGEST_BLOCK {
+        Ok(length)
+    } else {
+        Err(Wrong)
+    }
+}
+
+/// None for "ready".
+fn block_of(kind: u8, content: &[u8], formats: usize) -> Result<Option<Block<'_>>, Wrong> {
+    let mut content = Content(content);
+    let block = content.block(kind, formats)?;
+    if content.0.is_empty() {
         Ok(block)
+    } else {
+        Err(Wrong)
+    }
+}
+
+/// The blocks after "ready", each as soon as it has arrived. No more than one block is kept, so an answer may be larger
+/// than the memory.
+pub struct Reader<R, F> {
+    output: R,
+    exit_code: F,
+    left: u64,
+    buffer: Vec<u8>,
+    order: Order,
+}
+
+/// Reads the output of the reader while it writes. `exit_code` gives its exit code, or None when it was ended, and is asked
+/// for once, after the end of the output.
+pub fn read<R: Read, F: FnMut() -> Option<u32>>(output: R, exit_code: F) -> Reader<R, F> {
+    Reader { output, exit_code, left: MOST_ANSWER, buffer: Vec::new(), order: Order::new() }
+}
+
+impl<R: Read, F: FnMut() -> Option<u32>> Reader<R, F> {
+    /// None after the last block. Go through all of them: only then is it known that the whole answer is right.
+    #[allow(clippy::should_implement_trait)] // A block borrows from this, which an iterator does not allow.
+    pub fn next(&mut self) -> Result<Option<Block<'_>>, Wrong> {
+        let place = std::mem::replace(&mut self.order.place, Place::Wrong);
+        match place {
+            Place::Over => {
+                self.order.place = Place::Over;
+                return Ok(None);
+            }
+            Place::Wrong => return Err(Wrong),
+            Place::Start => {
+                let kind = self.fetch()?;
+                if block_of(kind, &self.buffer, 0)?.is_some() {
+                    return Err(Wrong);
+                }
+            }
+            Place::Inside | Place::Refused => {}
+        }
+        let kind = self.fetch()?;
+        let block = block_of(kind, &self.buffer, self.order.formats)?.ok_or(Wrong)?;
+        // Until here every way out leaves it wrong for good.
+        let mut order = Order { formats: self.order.formats, place };
+        order.check(&block)?;
+        if matches!(block, Block::End { .. }) {
+            let more = self.output.by_ref().take(1).read_to_end(&mut Vec::new());
+            if !matches!(more, Ok(0)) || (self.exit_code)() != Some(0) {
+                return Err(Wrong);
+            }
+        }
+        self.order = order;
+        Ok(Some(block))
     }
 
-    /// None for "ready".
+    /// Reads one block and returns what kind it is.
+    fn fetch(&mut self) -> Result<u8, Wrong> {
+        let mut head = [0; BLOCK_HEAD];
+        self.output.read_exact(&mut head).map_err(|_| Wrong)?;
+        let length = length_of(head)?;
+        self.left = self.left.checked_sub((BLOCK_HEAD + length) as u64).ok_or(Wrong)?;
+        self.buffer.clear();
+        // Room is made for what arrives, not for what is claimed.
+        let read = self.output.by_ref().take(length as u64).read_to_end(&mut self.buffer);
+        if read.ok() == Some(length) {
+            Ok(head[0])
+        } else {
+            Err(Wrong)
+        }
+    }
+}
+
+impl<'a> Blocks<'a> {
     fn next_block(&mut self) -> Result<Option<Block<'a>>, Wrong> {
-        let head = self.rest.first_chunk::<BLOCK_HEAD>().ok_or(Wrong)?;
-        let length = u32::from_le_bytes([head[1], head[2], head[3], head[4]]) as usize;
-        let content = &self.rest[BLOCK_HEAD..];
-        if length > LONGEST_BLOCK || length > content.len() {
-            return Err(Wrong);
-        }
-        let (content, rest) = content.split_at(length);
-        let mut content = Content(content);
-        let block = content.block(head[0], self.formats)?;
-        if !content.0.is_empty() {
-            return Err(Wrong);
-        }
+        let (head, content) = self.rest.split_first_chunk::<BLOCK_HEAD>().ok_or(Wrong)?;
+        let (content, rest) = content.split_at_checked(length_of(*head)?).ok_or(Wrong)?;
+        let block = block_of(head[0], content, self.order.formats)?;
         self.rest = rest;
         Ok(block)
     }
