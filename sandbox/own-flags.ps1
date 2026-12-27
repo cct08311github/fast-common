@@ -19,7 +19,11 @@ $root = Get-Full "$PSScriptRoot/.."
 $folders = @(foreach ($from in (Get-Location).ProviderPath, $root) {
     for ($at = $from; $at; $at = [IO.Path]::GetDirectoryName($at)) { [IO.Path]::Combine($at, '.cargo') }
 })
-$folders += Get-Full $(if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME/.cargo" })
+# On Windows Cargo goes by USERPROFILE, which $HOME need not be.
+$folders += @(if ($env:CARGO_HOME) { $env:CARGO_HOME } else {
+    "$HOME/.cargo"
+    if ($env:USERPROFILE) { "$env:USERPROFILE/.cargo" }
+}) | ForEach-Object { Get-Full $_ }
 $own = [IO.Path]::Combine($root, '.cargo', 'config.toml')
 $comparison = if ([IO.Path]::DirectorySeparatorChar -eq '\') { 'OrdinalIgnoreCase' } else { 'Ordinal' }
 $other = @(foreach ($folder in $folders) {

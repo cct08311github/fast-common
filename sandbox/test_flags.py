@@ -224,10 +224,15 @@ class OwnFlags(unittest.TestCase):
         case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)
-        # The home of the user for all cases; only the one without CARGO_HOME looks there.
-        (folder / "user" / ".cargo").mkdir(parents=True)
-        (folder / "user" / ".cargo" / "config.toml").write_text("", "utf-8")
-        cls.results = run(folder, cases, HOME=str(folder / "user"), USERPROFILE=str(folder / "user"))
+        # One home of the user for each pwsh, with a settings file in "user" and "profile" but not in "clean-user".
+        for home in ("user", "profile"):
+            (folder / home / ".cargo").mkdir(parents=True)
+            (folder / home / ".cargo" / "config.toml").write_text("", "utf-8")
+        clean = str(folder / "clean-user")
+        cls.results = run(folder, cases, HOME=str(folder / "user"), USERPROFILE=clean)
+        cases.clear()
+        case("user-profile", env={"CARGO_HOME": None})
+        cls.results.update(run(folder, cases, HOME=clean, USERPROFILE=str(folder / "profile")))
 
     def left(self, name):
         release = self.folder / name / "up" / "repo" / "target" / "release"
@@ -269,6 +274,9 @@ class OwnFlags(unittest.TestCase):
 
     def test_the_home_of_the_user_without_one_of_cargo(self):
         self.in_the_way("default-home", self.folder / "user" / ".cargo" / "config.toml")
+
+    def test_the_profile_of_windows_without_a_home_of_cargo(self):
+        self.in_the_way("user-profile", self.folder / "profile" / ".cargo" / "config.toml")
 
     def test_the_way_up_goes_past_the_repository(self):
         # The made up repository lies in this one, whose own file is another's from there.
