@@ -42,15 +42,18 @@ fn entry(id: u64, icon: Icon, text: &str, detail: &str, trailing: &str, matched:
 }
 
 pub fn commands() -> Sample {
+    let title = |id, text: &str| (id, Row::new(text).heading(), false);
     let mut list = vec![
+        title(7, "檔案"),
         entry(1, Icon::File, "季度會議紀錄", "文件／會議", "", "會議"),
         entry(2, Icon::File, "會議室借用規則", "文件／總務", "", "會議"),
+        title(8, "其他"),
         entry(3, Icon::Plus, "新增會議紀錄", "指令", "Ctrl+Shift+N", "會議"),
         entry(4, Icon::Folder, "歷年會議資料", "資料夾", "", "會議"),
         entry(5, Icon::Search, "在所有檔案中尋找「會議」", "指令", "Ctrl+Shift+F", "會議"),
         entry(6, Icon::Close, "關閉目前的會議頁籤", "目前沒有開啟", "Ctrl+W", "會議"),
     ];
-    list[5].2 = false;
+    list[7].2 = false;
     Sample(list)
 }
 
@@ -121,7 +124,11 @@ fn buttons(p: &mut Painter, y: &mut f32) {
         }
         *y += 40.0;
     }
-    *y += 8.0;
+    label(p, LEFT, *y, 100.0, "全部圖示");
+    for (i, icon) in Icon::ALL.into_iter().enumerate() {
+        p.icon(Rect::new(LEFT + 120.0 + i as f32 * 32.0, *y, 20.0, 20.0), icon, p.theme.text);
+    }
+    *y += 36.0;
 }
 
 fn scrollbars(p: &mut Painter, y: &mut f32) {

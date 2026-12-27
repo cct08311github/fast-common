@@ -33,6 +33,9 @@ pub struct Row {
     pub mono: bool,
     /// Keep the renderer from remembering anything of this row.
     pub sensitive: bool,
+    /// The title of the rows that follow it: small and dim. [`Items::enabled`] must say
+    /// that it cannot be chosen.
+    pub heading: bool,
 }
 
 /// The words stay out: they may be someone's.
@@ -80,6 +83,11 @@ impl Row {
     /// Sets [`Row::sensitive`].
     pub fn sensitive(mut self) -> Row {
         self.sensitive = true;
+        self
+    }
+    /// Sets [`Row::heading`].
+    pub fn heading(mut self) -> Row {
+        self.heading = true;
         self
     }
 }
@@ -320,6 +328,10 @@ impl List {
         self.follow(items);
         if index < self.count && items.enabled(index) {
             self.selected = Some((index, items.id(index)));
+            // The title above the first one can be reached in no other way.
+            if index > 0 && index < self.page() && self.scan(items, index - 1, true).is_none() {
+                self.reveal(0);
+            }
             self.reveal(index);
         }
     }
@@ -556,6 +568,7 @@ impl List {
         let r = self.place_of(i);
         let row = items.row(i);
         let (id, enabled) = (items.id(i), items.enabled(i));
+        debug_assert!(!(row.heading && enabled), "a heading cannot be chosen");
         let selected = self.selected.is_some_and(|s| s.1 == id);
         if selected {
             p.fill(r, CORNER, t.selected);
@@ -566,7 +579,7 @@ impl List {
                 // Inside the selection, which is what it has to stand out from.
                 p.frame(r.inset(1.0), CORNER - 1.0, FOCUS, color);
             }
-        } else {
+        } else if !row.heading {
             let visual = self.press.visual(id, !enabled);
             let fill = match visual {
                 Visual::Hover => Some(t.hover),
@@ -589,6 +602,7 @@ impl List {
         }
         let (ink, dim) = match () {
             _ if selected => (t.on_selected, t.on_selected),
+            _ if row.heading => (t.text_dim, t.text_dim),
             _ if !enabled => (t.text_disabled, t.text_disabled),
             // Explaining text is not promised to show on a held row.
             _ if self.press.visual(id, false) == Visual::Pressed => (t.text, t.text),
@@ -613,7 +627,11 @@ impl List {
             p.text(keep(Text::new(Rect::new(end - w, top.y, w, top.h), &row.trailing, Font::Small, dim).end()));
             end -= w + 3.0 * GAP;
         }
-        let font = if row.mono { Font::Mono } else { Font::Body };
+        let font = match () {
+            _ if row.heading => Font::Small,
+            _ if row.mono => Font::Mono,
+            _ => Font::Body,
+        };
         let (words, matched) = if row.middle {
             elide_middle(&row.text, &row.matched, end - x, |s| measure(p, s, font))
         } else {

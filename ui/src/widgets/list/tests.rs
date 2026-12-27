@@ -498,3 +498,43 @@ fn shared_ids_are_caught() {
     items.0[2] = items.0[0];
     list(&items);
 }
+
+#[test]
+fn a_heading_is_a_quiet_title_that_stays_in_reach() {
+    struct Groups;
+    impl Items for Groups {
+        fn count(&self) -> usize {
+            40
+        }
+        fn id(&self, i: usize) -> u64 {
+            i as u64
+        }
+        fn row(&self, i: usize) -> Row {
+            if self.enabled(i) {
+                Row::new("檔案")
+            } else {
+                Row::new("最近使用").heading()
+            }
+        }
+        fn enabled(&self, i: usize) -> bool {
+            !i.is_multiple_of(20)
+        }
+    }
+    let mut l = List::new("");
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, 5.0 * ROW));
+    l.update(&Groups);
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    l.paint(&mut p, &Groups);
+    let shapes = p.finish();
+    let title = shapes.iter().find_map(|s| match s {
+        Shape::Text(t) if t.text() == "最近使用" => Some((t.font(), t.color())),
+        _ => None,
+    });
+    assert_eq!(title, Some((Font::Small, LIGHT.text_dim)));
+    assert!(!shapes.iter().any(|s| matches!(s, Shape::Fill { color, .. } if *color == LIGHT.disabled)));
+    // Back at the first item, its title shows again.
+    l.event(&Event::Key(Key::End), &Groups);
+    assert!(l.offset() > 0.0);
+    l.event(&Event::Key(Key::Home), &Groups);
+    assert_eq!((l.selected(), l.offset()), (Some(1), 0.0));
+}
