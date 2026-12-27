@@ -114,7 +114,8 @@ pub fn start(folder: &Path, version: &'static str) -> bool {
 }
 
 /// Notes crashes of all threads: panics and, on Windows, errors outside Rust. What happened before still happens
-/// afterwards. A program that ends itself in its own way calls [`panicked`] and [`faulted`] instead.
+/// afterwards. A program that ends itself in its own way calls [`panicked`] and [`faulted`] instead. It must also see
+/// to it that it ends when something goes wrong once more while it does so.
 pub fn catch_crashes() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |about| {
@@ -139,8 +140,8 @@ pub fn panicked(at: Option<&Location<'_>>) {
     }
 }
 
-/// Notes an error that is not Rust's, by its code and the address where it happened. Uses no memory from the heap and
-/// waits for nothing, as either may be what is broken.
+/// Notes an error that is not Rust's, by its code and the address where it happened. Uses no memory from the heap,
+/// waits for no lock and does not look at the stack, as any of them may be what is broken.
 #[cfg(windows)]
 pub fn faulted(code: i32, address: usize) {
     if let Some(log) = LOG.get() {
@@ -149,7 +150,14 @@ pub fn faulted(code: i32, address: usize) {
             line.code(code);
             line.frames(log.image.offset(address));
         });
-        // A line of its own: the stack may be damaged, and looking at it may end the program.
+    }
+}
+
+/// Notes the calls that led to an error. A line of its own, after the other: the stack may be damaged, and looking at
+/// it may end the program or wait for a lock of Windows.
+#[cfg(windows)]
+fn fault_calls() {
+    if let Some(log) = LOG.get() {
         log.crash(|line| {
             line.word("stage", "FaultCalls");
             line.frames(log.image.calls());
@@ -190,7 +198,7 @@ impl Log {
         }
 
         let path = folder.join("errors.log");
-        if fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE) {
+        if fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE) && is_unused(&path) {
             // If it fails, the next start tries again.
             let _ = fs::rename(&path, folder.join("errors.previous.log"));
         }
@@ -216,7 +224,7 @@ impl Log {
         let mut before = Vec::new();
         let is_read = (&running).take(64).read_to_end(&mut before).is_ok();
         if is_read && !before.is_empty() {
-            self.write("interrupted", false, |line| {
+            self.write("interrupted", |line| {
                 line.word("previousStart", Stamp::text_of(&before).unwrap_or("unknown"));
             });
         }
@@ -236,7 +244,7 @@ impl Log {
     }
 
     fn crash(&self, tell: impl FnOnce(&mut Line)) {
-        if self.write("crash", true, tell) {
+        if self.write("crash", tell) {
             // It has been told; the next start need not say it again.
             self.end();
         }
@@ -265,12 +273,12 @@ impl Log {
             *noted += 1;
             if *noted > MOST_ERRORS {
                 drop(seen);
-                self.write("full", false, |_| {});
+                self.write("full", |_| {});
                 return;
             }
             count
         };
-        self.write("error", false, |line| {
+        self.write("error", |line| {
             line.word("stage", stage);
             line.place(file, at);
             match cause {
@@ -284,17 +292,14 @@ impl Log {
         });
     }
 
-    /// One line in one write, so that lines of several threads or programs do not mix.
-    fn write(&self, kind: &'static str, is_last: bool, tell: impl FnOnce(&mut Line)) -> bool {
+    /// One line in one write, so that lines of several threads or programs do not mix. Not even a crash waits for the
+    /// disk: Windows keeps what was written when the program ends, and a busy disk could hold up its end.
+    fn write(&self, kind: &'static str, tell: impl FnOnce(&mut Line)) -> bool {
         let mut line = Line::new(Stamp::of(SystemTime::now()));
         line.word("version", self.version);
         line.word("kind", kind);
         tell(&mut line);
-        let is_written = (&self.file).write_all(line.end()).is_ok();
-        if is_last {
-            let _ = self.file.sync_data();
-        }
-        is_written
+        (&self.file).write_all(line.end()).is_ok()
     }
 }
 
@@ -324,6 +329,20 @@ fn is_link(about: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 fn is_link(about: &fs::Metadata) -> bool {
     about.is_symlink()
+}
+
+/// Whether no program has the file open. One that has would go on writing to it under its new name.
+#[cfg(windows)]
+fn is_unused(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_OPEN_REPARSE_POINT};
+    OpenOptions::new().access_mode(DELETE).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).is_ok()
+}
+
+/// Only for tests: no tool runs elsewhere.
+#[cfg(not(windows))]
+fn is_unused(_: &Path) -> bool {
+    true
 }
 
 /// Opens the file itself, never what a link points to.

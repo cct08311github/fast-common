@@ -4,9 +4,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{EXCEPTION_STACK_OVERFLOW, HMODULE};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevationType, TokenElevationTypeFull, TOKEN_ELEVATION_TYPE, TOKEN_QUERY,
 };
@@ -96,6 +97,8 @@ impl Image {
     }
 }
 
+/// Set while an error is being noted. One that happens in the meantime is not.
+static NOTING: AtomicBool = AtomicBool::new(false);
 static BEFORE: OnceLock<LPTOP_LEVEL_EXCEPTION_FILTER> = OnceLock::new();
 
 pub fn catch_faults() {
@@ -107,7 +110,14 @@ pub fn catch_faults() {
 unsafe extern "system" fn on_fault(about: *const EXCEPTION_POINTERS) -> i32 {
     // SAFETY: Windows hands over valid structures, or none.
     if let Some(record) = unsafe { about.as_ref().and_then(|about| about.ExceptionRecord.as_ref()) } {
-        crate::faulted(record.ExceptionCode, record.ExceptionAddress as usize);
+        if !NOTING.swap(true, Ordering::Relaxed) {
+            crate::faulted(record.ExceptionCode, record.ExceptionAddress as usize);
+            // Next to nothing is left of a stack that has overflowed.
+            if record.ExceptionCode != EXCEPTION_STACK_OVERFLOW {
+                crate::fault_calls();
+            }
+            NOTING.store(false, Ordering::Relaxed);
+        }
     }
     match BEFORE.get() {
         // SAFETY: the function that was there before, with what Windows gave us.

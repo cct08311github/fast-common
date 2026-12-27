@@ -136,7 +136,7 @@ public sealed partial class ErrorLog
         try
         {
             // It has been told; the next start need not say it again.
-            if (Write("crash", " stage=Unhandled" + Describe(error), isLast: true)) Finish();
+            if (Write("crash", " stage=Unhandled" + Describe(error))) Finish();
         }
         catch (Exception) { }
     }
@@ -184,7 +184,8 @@ public sealed partial class ErrorLog
 
     private static string Now() => DateTime.UtcNow.ToString(TimeFormat, CultureInfo.InvariantCulture);
 
-    private bool Write(string kind, string details, bool isLast = false)
+    /// <summary>Not even a crash waits for the disk: Windows keeps what was written when the program ends.</summary>
+    private bool Write(string kind, string details)
     {
         var line = $"{Now()} version={Plain(_version)} kind={kind}{details}";
         if (line.Length >= MostBytes) line = line[..(MostBytes - 1)];
@@ -194,7 +195,6 @@ public sealed partial class ErrorLog
         try
         {
             _file.Write(bytes);
-            _file.Flush(flushToDisk: isLast);
             return true;
         }
         catch (Exception) { return false; }

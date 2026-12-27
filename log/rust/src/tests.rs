@@ -187,3 +187,17 @@ fn links_are_refused() {
     assert!(Log::open(&folder, "1").is_err());
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_writes_to_is_not_put_aside() {
+    let folder = folder();
+    let aside = folder.join("Logs/errors.previous.log");
+    let first = Log::open(&folder, "1").unwrap();
+    (&first.file).write_all(&vec![b'\n'; PUT_ASIDE as usize + 1]).unwrap();
+    drop(Log::open(&folder, "1").unwrap());
+    assert!(!aside.exists());
+    drop(first);
+    drop(Log::open(&folder, "1").unwrap());
+    assert!(aside.exists());
+}

@@ -90,7 +90,7 @@ fn errors_outside_rust_leave_their_code_and_place() {
         println!("{text}");
         let first = text.lines().next().unwrap_or_default();
         assert!(first.contains(&format!(" kind=crash stage=Fault code={code} frames=")), "{text}");
-        // The calls that led there are more than can be promised after an overflow.
-        assert!(how == "overflow" || text.contains(" stage=FaultCalls frames="), "{text}");
+        // After an overflow there is no room to look at the calls.
+        assert_eq!(text.contains(" stage=FaultCalls frames="), how == "fault", "{text}");
     }
 }
