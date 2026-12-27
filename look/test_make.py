@@ -123,6 +123,78 @@ class Make(unittest.TestCase):
                 self.assertNotIn("Traceback", done.stderr)
                 self.assertEqual(self.made(), before)
 
+    def test_key_that_stands_twice(self):
+        # In the text itself, at the top and deeper in: read as JSON the first of the two would be gone.
+        for key, before, added in (("sizes", '"colors": {', '"sizes": {}, '),
+                                   ("ink", '"ink": [', '"ink": ["000000", "000000", "Text"], ')):
+            with self.subTest(key):
+                shutil.copy(HERE / "look.json", self.place)
+                file = self.place / "look.json"
+                text = file.read_text("utf-8")
+                self.assertEqual(text.count(before), 1)
+                file.write_text(text.replace(before, added + before), "utf-8")
+                made = self.made()
+                done = self.make()
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(f"look.json has the key {key!r} twice", done.stderr)
+                self.assertNotIn("Traceback", done.stderr)
+                self.assertEqual(self.made(), made)
+
+    def test_values_of_another_shape(self):
+        def put(group, name, value):
+            return lambda look: look[group].__setitem__(name, value)
+
+        def least(value, pairs):
+            return lambda look: look["contrast"].__setitem__(value, pairs)
+
+        not_colors = "ink is not two colors of six hex digits"
+        for change, message in (
+                (lambda look: look["colors"]["ink"].__setitem__(0, 123456), not_colors),
+                (lambda look: look["colors"]["ink"].__setitem__(1, None), not_colors),
+                (put("colors", "ink", "abc"), "'ink' is not a list of 3"),
+                (put("colors", "ink", ["000000", "Text"]), "'ink' is not a list of 3"),
+                (put("fonts", "main", 1), "'main' is not a list of 2"),
+                (put("sizes", "text", [13]), "'text' is not a list of 2"),
+                (put("keys", "find", ["Ctrl+F", "Find", "Find"]), "'find' is not a list of 2"),
+                (put("sizes", "text", ["13", "Text"]), "text is not a whole number"),
+                (put("sizes", "text", [True, "Text"]), "text is not a whole number"),
+                (put("sizes", "text", [[13], "Text"]), "text is not a whole number"),
+                (least("3", [[["edge"], ["back"]]]), "contrast names ['edge'], which is no color"),
+                (least("3", [["edge", [{}]]]), "contrast names {}, which is no color"),
+                (least("3", [["edge", "back"]]), "which is no color with a list of colors"),
+                (least("3", [["edge"]]), "which is no color with a list of colors"),
+                (least("3", [1]), "which is no color with a list of colors"),
+                (least("3", 1), "contrast '3' is not a list"),
+                (least("high", []), "contrast 'high' is not a ratio from 1 to 21"),
+                (least("nan", []), "contrast 'nan' is not a ratio from 1 to 21"),
+                (least("22", []), "contrast '22' is not a ratio from 1 to 21")):
+            with self.subTest(message):
+                shutil.copy(HERE / "look.json", self.place)
+                self.malformed(change, message)
+
+    def test_groups_of_another_shape(self):
+        def without(group):
+            return lambda look: look.pop(group)
+
+        def put(group, value):
+            return lambda look: look.__setitem__(group, value)
+
+        changes = [(without(group), f"the group {group!r} is missing") for group in ("colors", "contrast", "fonts", "sizes", "keys")]
+        changes += [(put(group, []), f"{group} is not an object") for group in ("colors", "contrast", "fonts", "sizes", "keys")]
+        changes.append((put("shadows", {}), "'shadows' is not a known group"))
+        for change, message in changes:
+            with self.subTest(message):
+                shutil.copy(HERE / "look.json", self.place)
+                self.malformed(change, message)
+
+    def test_file_that_is_no_object(self):
+        made = self.made()
+        for text in ("[]", "1", "null"):
+            with self.subTest(text):
+                (self.place / "look.json").write_text(text, "utf-8")
+                self.refuses("look.json is not an object")
+                self.assertEqual(self.made(), made)
+
     def test_signs_of_xml_are_escaped(self):
         def change(look):
             look["colors"]["ink"][2] = look["sizes"]["text"][1] = "a < b & c"

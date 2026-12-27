@@ -65,6 +65,20 @@ class Check(unittest.TestCase):
         change(data)
         file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
 
+    def twice(self, name, key, before, added):
+        """In the text itself: read as JSON the first of the two would be gone."""
+        file = self.place / name
+        text = file.read_text("utf-8")
+        self.assertIn(before, text)
+        file.write_text(text.replace(before, added, 1), "utf-8")
+        self.refused(f"{name} has the key {key!r} twice")
+
+    def test_kind_of_cases_twice(self):
+        self.twice("folding-cases.json", "equal", "{", '{"equal": [["a", "b"]],')
+
+    def test_key_of_a_version_name_case_twice(self):
+        self.twice("version-names.json", "a", '"a":', '"a": "x", "a":')
+
     def test_unchanged(self):
         self.assertEqual(self.check()[0], 0)
         self.assertEqual(self.check("-O")[0], 0)
@@ -157,6 +171,31 @@ class Check(unittest.TestCase):
     def test_no_unequal_cases(self):
         self.cases(lambda cases: cases["unequal"].clear())
         self.refused("there are no unequal cases")
+
+    def rewritten(self, name, content, message):
+        (self.place / name).write_text(json.dumps(content), "utf-8")
+        self.refused(message)
+
+    def test_folding_cases_of_another_shape(self):
+        good = [["a", "a"]]
+        for content, message in (([], "folding-cases.json is not an object"),
+                                 ({"unequal": good}, "there are no equal cases"),
+                                 ({"equal": good}, "there are no unequal cases"),
+                                 ({"equal": 1, "unequal": good}, "there are no equal cases"),
+                                 ({"equal": [1], "unequal": good}, "equal: 1 is not two texts"),
+                                 ({"equal": ["ab"], "unequal": good}, "equal: 'ab' is not two texts"),
+                                 ({"equal": [["a"]], "unequal": good}, "equal: ['a'] is not two texts"),
+                                 ({"equal": [["a", 1]], "unequal": good}, "equal: ['a', 1] is not two texts")):
+            with self.subTest(message):
+                self.rewritten("folding-cases.json", content, message)
+
+    def test_version_names_of_another_shape(self):
+        for content, message in (([], "there are no version name cases"),
+                                 ({}, "there are no version name cases"),
+                                 ({"cases": 1}, "there are no version name cases"),
+                                 ({"cases": [1]}, "the version name case 1 is not an object")):
+            with self.subTest(message):
+                self.rewritten("version-names.json", content, message)
 
     def test_id_used_twice(self):
         self.names(lambda cases: cases.append({**cases[0], "a": "x.sql", "b": "y.sql"}))

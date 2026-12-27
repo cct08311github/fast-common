@@ -27,23 +27,54 @@ def plain(text):
     return type(text) is str and text != "" and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
 
 
+def once(pairs):
+    """Of a key that stands twice only the last would count, and what stood before it would not be checked."""
+    found = {}
+    for key, value in pairs:
+        if key in found:
+            raise SystemExit(f"look.json has the key {key!r} twice")
+        found[key] = value
+    return found
+
+
 def malformed(look):
-    for group in ("colors", "fonts", "sizes", "keys"):
-        for name, (*values, text) in look[group].items():
+    lengths = {"colors": 3, "fonts": 2, "sizes": 2, "keys": 2}
+    groups = (*lengths, "contrast")
+    if type(look) is not dict:
+        yield "look.json is not an object"
+        return
+    wrong = [f"the group {group!r} is missing" for group in groups if group not in look]
+    wrong += [f"{group!r} is not a known group" for group in look if group not in groups]
+    wrong += [f"{group} is not an object" for group in groups if group in look and type(look[group]) is not dict]
+    if wrong:
+        yield from wrong
+        return
+    for group, length in lengths.items():
+        for name, entry in look[group].items():
             if not re.fullmatch("[a-z][a-z0-9_]*", name):
                 yield f"{name!r} is not a name"
+            if type(entry) is not list or len(entry) != length:
+                yield f"{name!r} is not a list of {length}"
+                continue
+            *values, text = entry
             if not all(map(plain, [text] + (values if group in ("fonts", "keys") else []))):
                 yield f"{name!r} has a quote, a backslash, a control, format or surrogate character, or no text"
-    for name, (light, dark, _) in look["colors"].items():
-        if not all(re.fullmatch("[0-9A-F]{6}", color) for color in (light, dark)):
-            yield f"{name} is not two colors of six hex digits"
-    for name, (size, _) in look["sizes"].items():
-        if type(size) is not int:
-            yield f"{name} is not a whole number"
-    for pairs in look["contrast"].values():
-        for front, backs in pairs:
-            for name in (front, *backs):
-                if name not in look["colors"]:
+            if group == "colors" and not all(type(color) is str and re.fullmatch("[0-9A-F]{6}", color) for color in values):
+                yield f"{name} is not two colors of six hex digits"
+            if group == "sizes" and type(values[0]) is not int:
+                yield f"{name} is not a whole number"
+    for least, pairs in look["contrast"].items():
+        if not re.fullmatch(r"[0-9]+(\.[0-9]+)?", least) or not 1 <= float(least) <= 21:
+            yield f"contrast {least!r} is not a ratio from 1 to 21"
+        if type(pairs) is not list:
+            yield f"contrast {least!r} is not a list"
+            continue
+        for pair in pairs:
+            if type(pair) is not list or len(pair) != 2 or type(pair[1]) is not list:
+                yield f"contrast {least!r} has {pair!r}, which is no color with a list of colors"
+                continue
+            for name in (pair[0], *pair[1]):
+                if type(name) is not str or name not in look["colors"]:
                     yield f"contrast names {name!r}, which is no color"
 
 
@@ -121,7 +152,7 @@ public static class Shared
 
 
 def main():
-    look = json.loads((HERE / "look.json").read_text("utf-8"))
+    look = json.loads((HERE / "look.json").read_text("utf-8"), object_pairs_hook=once)
     problems = list(malformed(look))
     if problems:
         print("\n".join(problems))

@@ -224,6 +224,7 @@ public sealed class OfficeTests
     public void A_block_has_at_most_32_MiB()
     {
         const int full = 33, frame = 9, cell = 22;
+        Assert.Equal(32 * 1024 * 1024, Answer.Longest);
         var text = new byte[Limits.TextLength];
         text.AsSpan().Fill((byte)'a');
         var rest = Answer.Longest - frame - (full + 1) * cell - full * text.Length;
