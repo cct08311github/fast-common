@@ -94,6 +94,15 @@ public sealed class OcrTests(ITestOutputHelper log)
             Assert.Throws<WrongOcrAnswerException>(() => OcrFormat.Read(OcrFormat.Write([wrong]).AsSpan(4), 400, 100));
     }
 
+    [Fact]
+    public void A_picture_has_sides_of_1_to_10000_and_at_most_25_million_pixels()
+    {
+        Assert.Equal([44, 1, 0, 0, 2, 0, 0, 0], OcrFormat.Head(300, 2));
+        foreach (var (width, height) in ((int, int)[])[(1, 1), (10_000, 2500), (2500, 10_000), (5000, 5000)]) Assert.True(OcrFormat.Allows(width, height));
+        foreach (var (width, height) in ((int, int)[])[(0, 1), (1, 0), (-1, 1), (10_001, 1), (1, 10_001), (10_000, 2501), (int.MaxValue, int.MaxValue)])
+            Assert.Throws<ArgumentOutOfRangeException>(() => OcrFormat.Head(width, height));
+    }
+
     // The table of SPEC.md, section 1, for a picture of 400 × 100: far is 1,000.
 
     private static void Refused(byte[] answer) => Assert.Throws<WrongOcrAnswerException>(() => OcrFormat.Read(answer, 400, 100));

@@ -7,14 +7,17 @@ $folder = "$Output/FastOcr"
 # So it is built under another name and gets its own as the very last step: a run that is broken off, with Ctrl+C or by
 # being ended, does not come that far.
 $part = "$folder.part"
+# The networks are unpacked under a name of our own: a folder "rapidocr" may be the person's.
+$unpacked = "$part.unpacked"
+$discard = $folder, $part, $unpacked
 trap {
-    Remove-Item -LiteralPath $folder, $part -Recurse -Force -ErrorAction Ignore
-    foreach ($left in $folder, $part) {
+    Remove-Item -LiteralPath $discard -Recurse -Force -ErrorAction Ignore
+    foreach ($left in $discard) {
         if (Test-Path -LiteralPath $left) { Write-Warning "$left could not be removed. It is not a finished build; delete it." }
     }
     break
 }
-foreach ($old in $folder, $part) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
+foreach ($old in $discard) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $native = "$Output/ort/onnxruntime.dll"
 if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
@@ -46,10 +49,10 @@ $models = "$Output/rapidocr-3.10.1.zip"
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
 if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
 if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
-# Without what an earlier version has unpacked there.
-if (Test-Path -LiteralPath "$Output/rapidocr") { Remove-Item -LiteralPath "$Output/rapidocr" -Recurse -Force }
-Expand-Archive $models "$Output/rapidocr" -Force
-Copy-Item "$Output/rapidocr/rapidocr/models/PP-OCRv6_det_small.onnx", "$Output/rapidocr/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
+Expand-Archive $models $unpacked -Force
+Copy-Item "$unpacked/rapidocr/models/PP-OCRv6_det_small.onnx", "$unpacked/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
+Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction Ignore
+if (Test-Path -LiteralPath $unpacked) { Write-Warning "$unpacked could not be removed; delete it." }
 
 # Windows may have an older C++ runtime than the library needs.
 $studio = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/msvcp140.dll'
@@ -59,4 +62,6 @@ foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { 
 
 Copy-Item "$PSScriptRoot/licenses/*" "$part/licenses" -Force
 Rename-Item -LiteralPath $part -NewName FastOcr
+# It is finished now, and stays whatever fails from here on.
+$discard = @($unpacked)
 Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

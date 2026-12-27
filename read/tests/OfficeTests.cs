@@ -346,8 +346,10 @@ public sealed class OfficeTests
             ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
             ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")),
             ("ppt/slides/slide1.xml", Make.Slide("sld", "")),
-            ("ppt/slides/_rels/slide1.xml.rels", Make.Links("r1 notesSlide ../notes/n1.xml", "r2 comments ../comments/c1.xml")),
-            ("ppt/notes/n1.xml", Make.Slide("notes", "")), ("ppt/comments/c1.xml", Make.Slide("cmLst", "")));
+            ("ppt/slides/_rels/slide1.xml.rels", Make.Links("r1 notesSlide ../notes/n1.xml", "r2 comments ../comments/c1.xml", "r3 comments ../comments/c2.xml")
+                .Replace("Id='r3' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'", $"Id='r3' Type='{Comments}'")),
+            ("ppt/notes/n1.xml", Make.Slide("notes", "")), ("ppt/comments/c1.xml", Make.Slide("cmLst", "")),
+            ("ppt/comments/c2.xml", "<n:cmLst xmlns:n='http://schemas.microsoft.com/office/powerpoint/2018/8/main'></n:cmLst>"));
     }
 
     private static byte[] Changed(byte[] file, string part, Func<string, string> change)
@@ -383,6 +385,7 @@ public sealed class OfficeTests
     [InlineData("Slides", "ppt/slides/slide1.xml")]
     [InlineData("Slides", "ppt/notes/n1.xml")]
     [InlineData("Slides", "ppt/comments/c1.xml")]
+    [InlineData("Slides", "ppt/comments/c2.xml")]
     public void Each_part_begins_with_the_element_of_its_kind(string kind, string part)
     {
         Assert.DoesNotContain(Blocks.Of(EveryPart(kind)), line => line.StartsWith("refused"));
@@ -918,7 +921,7 @@ public sealed class OfficeTests
     [InlineData("shared", "<t>a</t><r><t>b</t></r><r><t>c</t></r><rPh><t>d</t></rPh><rPh><t>e</t></rPh>")]
     [InlineData("comment", "<r><t>a</t></r><r><t>b</t></r><t>c</t>")]
     public void What_there_may_be_several_of_is_read(string place, string content) =>
-        Assert.DoesNotContain("refused Damaged", Blocks.Of(In(place, content)));
+        Assert.Equal("end 1 None", Blocks.Of(In(place, content))[^1]);
 
     [Theory]
     [InlineData("styles", "<numFmts/>")]
@@ -929,21 +932,27 @@ public sealed class OfficeTests
     [InlineData("shared", "<t>a</t>")]
     [InlineData("comment", "<r><t>a</t></r>")]
     public void One_in_each_of_two_alternatives_is_one(string place, string content) =>
-        Assert.DoesNotContain("refused Damaged", Blocks.Of(In(place, Forms(content, content))));
+        Assert.Equal("end 1 None", Blocks.Of(In(place, Forms(content, content)))[^1]);
 
     /// <summary>A workbook or Word document with one more link to a part of a kind that it has at most once.</summary>
     private static byte[] LinkedTwice(string document, string kind, string target)
     {
+        static string Body(string content) => Make.WordPart("document", $"<w:body>{content}</w:body>");
+        const string text = "<w:r><w:t>in</w:t></w:r>";
         if (kind == "officeDocument")
             return Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument word/document.xml", $"r2 officeDocument word/{target}")),
-                ("word/document.xml", Make.WordPart("document", "<w:body/>")), ("word/other.xml", Make.WordPart("document", "<w:body/>")));
+                ("word/document.xml", Body($"<w:p>{text}</w:p>")), ("word/other.xml", Body("<w:p/>")));
         if (kind == "connections")
             return Make.Workbook("<sheetData/>", links: $"r9 connections connections.xml;r10 connections {target}",
-                more: [("xl/connections.xml", Make.Sheet("connections", "")), ("xl/other.xml", Make.Sheet("connections", ""))]);
+                more: [("xl/connections.xml", Make.Sheet("connections", "<connection name='a'><webPr url='b'/></connection>")), ("xl/other.xml", Make.Sheet("connections", ""))]);
         if (document == "workbook")
-            return Make.Workbook("<sheetData/>", links: $"r9 {kind} {target}", more: [("xl/other.xml", Make.Sheet(kind == "styles" ? "styleSheet" : "sst", ""))]);
-        return Make.Word("<w:p/>", ("word/styles.xml", Make.WordPart("styles", "")), ("word/other.xml", Make.WordPart("styles", "")),
-            ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml", $"r2 {kind} {target}")));
+        {
+            return Make.Workbook("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>", "<si><t>shared</t></si>", "<cellXfs><xf numFmtId='10'/></cellXfs>",
+                links: $"r9 {kind} {target}", more: [("xl/other.xml", Make.Sheet(kind == "styles" ? "styleSheet" : "sst", ""))]);
+        }
+        return Make.Word($"<w:p><w:pPr><w:pStyle w:val='H'/></w:pPr>{text}</w:p>",
+            ("word/styles.xml", Make.WordPart("styles", "<w:style w:styleId='H'><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:style>")),
+            ("word/other.xml", Make.WordPart("styles", "")), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml", $"r2 {kind} {target}")));
     }
 
     [Theory]
@@ -956,21 +965,25 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", Blocks.Of(LinkedTwice(document, kind, "other.xml")));
 
     [Theory]
-    [InlineData("workbook", "styles", "styles.xml")]
-    [InlineData("workbook", "styles", "Styles.xml")]
-    [InlineData("workbook", "sharedStrings", "./sharedStrings.xml")]
-    [InlineData("word", "styles", "styles.xml")]
-    [InlineData("workbook", "connections", "connections.xml")]
-    [InlineData("word", "officeDocument", "document.xml")]
-    public void Two_links_to_one_part_are_one(string document, string kind, string target) =>
-        Assert.DoesNotContain("refused Damaged", Blocks.Of(LinkedTwice(document, kind, target)));
+    [InlineData("workbook", "styles", "styles.xml", "formats 0.00%")]
+    [InlineData("workbook", "styles", "Styles.xml", "formats 0.00%")]
+    [InlineData("workbook", "sharedStrings", "./sharedStrings.xml", "row 1 0 1:Text0 f0 'shared' = ~")]
+    [InlineData("word", "styles", "styles.xml", "p1.0.0 in")]
+    [InlineData("workbook", "connections", "connections.xml", "Outside a, url: b")]
+    [InlineData("word", "officeDocument", "document.xml", "p0.0.0 in")]
+    public void Two_links_to_one_part_are_one(string document, string kind, string target, string expected)
+    {
+        var lines = Blocks.Of(LinkedTwice(document, kind, target));
+        Assert.Equal("end 1 None", lines[^1]);
+        Assert.Contains(expected, lines);
+    }
 
     private static string Style(string id, string content = "") => $"<w:style {id}>{content}</w:style>";
 
     private const string Named = "w:styleId='a'", Heading = "<w:pPr><w:outlineLvl w:val='0'/></w:pPr>", Vanish = "<w:rPr><w:vanish/></w:rPr>";
 
-    private static List<string> WithStyles(string styles) =>
-        Blocks.Of(Make.Word("<w:p/>", ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))));
+    private static List<string> WithStyles(string styles, string body = "<w:p/>") =>
+        Blocks.Of(Make.Word(body, ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))));
 
     [Theory]
     [InlineData(Heading, "<w:pPr><w:outlineLvl w:val='1'/></w:pPr>")]
@@ -985,12 +998,17 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", WithStyles($"<w:style {Named}/>" + Style(Named, Vanish)));
 
     [Theory]
-    [InlineData(Named, Heading, Named, Heading + "<w:name w:val='x'/>")]
-    [InlineData(Named, "", Named, "<w:name w:val='x'/>")]
-    [InlineData("", Heading, "", Vanish)]
-    [InlineData("w:styleId=''", Heading, "w:styleId=''", Vanish)]
-    public void Styles_that_read_one_way_are_read(string id, string one, string otherId, string other) =>
-        Assert.DoesNotContain("refused Damaged", WithStyles(Style(id, one) + Style(otherId, other) + $"<w:style {Named.Replace('a', 'z')}/><w:style {Named.Replace('a', 'z')}/><w:style/>"));
+    [InlineData(Named, Heading, Named, Heading + "<w:name w:val='x'/>", "p1.0.0 styled")]
+    [InlineData(Named, "", Named, "<w:name w:val='x'/>", "p0.0.0 styled")]
+    [InlineData("", Heading, "", Vanish, "p0.0.0 styled")]
+    [InlineData("w:styleId=''", Heading, "w:styleId=''", Vanish, "p0.0.0 styled")]
+    public void Styles_that_read_one_way_are_read(string id, string one, string otherId, string other, string expected)
+    {
+        var styles = Style(id, one) + Style(otherId, other) + $"<w:style {Named.Replace('a', 'z')}/><w:style {Named.Replace('a', 'z')}/><w:style/>";
+        var lines = WithStyles(styles, "<w:p><w:pPr><w:pStyle w:val='a'/></w:pPr><w:r><w:t>styled</w:t></w:r></w:p>");
+        Assert.Equal("end 1 None", lines[^1]);
+        Assert.Contains(expected, lines);
+    }
 
     [Fact]
     public void A_format_outside_of_the_list_is_not_one_of_the_cells()

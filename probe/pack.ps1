@@ -10,15 +10,15 @@ $zip = "$Output/FastProbe.zip"
 $staging = "$folder.part"
 $partZip = "$Output/FastProbe.part.zip"
 $built = "$staging/FastProbe"
-$all = $folder, $zip, $staging, $partZip
+$discard = $folder, $zip, $staging, $partZip
 trap {
-    Remove-Item -LiteralPath $all -Recurse -Force -ErrorAction Ignore
-    foreach ($left in $all) {
+    Remove-Item -LiteralPath $discard -Recurse -Force -ErrorAction Ignore
+    foreach ($left in $discard) {
         if (Test-Path -LiteralPath $left) { Write-Warning "$left could not be removed. It is not a finished build; delete it." }
     }
     break
 }
-foreach ($old in $all) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
+foreach ($old in $discard) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 cargo build --locked --release -p fast-sandbox -p without-com
@@ -40,6 +40,9 @@ Remove-Item "$built/*.pdb", "$built/reader/*.pdb" -ErrorAction Ignore
 Compress-Archive $built $partZip -Force
 Rename-Item -LiteralPath $partZip -NewName FastProbe.zip
 Move-Item -LiteralPath $built -Destination $folder
-Remove-Item -LiteralPath $staging -Recurse -Force
+# Both are finished now, and stay whatever fails from here on.
+$discard = @($staging)
+Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction Ignore
+if (Test-Path -LiteralPath $staging) { Write-Warning "$staging could not be removed; delete it." }
 Get-ChildItem $folder -File -Recurse | Format-Table Name, Length
 Get-FileHash $zip | Format-List Path, Hash

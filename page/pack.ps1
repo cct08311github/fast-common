@@ -7,14 +7,17 @@ $folder = "$Output/FastPage"
 # So it is built under another name and gets its own as the very last step: a run that is broken off, with Ctrl+C or by
 # being ended, does not come that far.
 $part = "$folder.part"
+# The licences are unpacked under a name of our own: a folder "pdfium" may be the person's.
+$unpacked = "$part.unpacked"
+$discard = $folder, $part, $unpacked
 trap {
-    Remove-Item -LiteralPath $folder, $part -Recurse -Force -ErrorAction Ignore
-    foreach ($left in $folder, $part) {
+    Remove-Item -LiteralPath $discard -Recurse -Force -ErrorAction Ignore
+    foreach ($left in $discard) {
         if (Test-Path -LiteralPath $left) { Write-Warning "$left could not be removed. It is not a finished build; delete it." }
     }
     break
 }
-foreach ($old in $folder, $part) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
+foreach ($old in $discard) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds without_com, without_windows
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
@@ -27,15 +30,17 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 $pdfium = "$Output/pdfium-8230.tgz"
 if (-not (Test-Path $pdfium)) { Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz' -OutFile $pdfium }
 if ((Get-FileHash $pdfium -Algorithm SHA256).Hash -ne '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa') { Remove-Item $pdfium; throw 'The download with the licences does not have the expected checksum.' }
-# Without what an earlier version has unpacked there, such as a licence that no longer belongs to it.
-if (Test-Path -LiteralPath "$Output/pdfium") { Remove-Item -LiteralPath "$Output/pdfium" -Recurse -Force }
-New-Item "$Output/pdfium" -ItemType Directory -Force | Out-Null
-tar -xf $pdfium -C "$Output/pdfium"
+New-Item $unpacked -ItemType Directory | Out-Null
+tar -xf $pdfium -C $unpacked
 if ($LASTEXITCODE -ne 0) { throw 'The licences cannot be unpacked.' }
-if ((Get-FileHash "$Output/pdfium/bin/pdfium.dll").Hash -ne (Get-FileHash "$part/pdfium.dll").Hash) { throw 'The licences belong to another PDFium.' }
+if ((Get-FileHash "$unpacked/bin/pdfium.dll").Hash -ne (Get-FileHash "$part/pdfium.dll").Hash) { throw 'The licences belong to another PDFium.' }
 New-Item "$part/licenses/pdfium" -ItemType Directory -Force | Out-Null
-Copy-Item "$Output/pdfium/licenses/*" "$part/licenses/pdfium" -Force
+Copy-Item "$unpacked/licenses/*" "$part/licenses/pdfium" -Force
+Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction Ignore
+if (Test-Path -LiteralPath $unpacked) { Write-Warning "$unpacked could not be removed; delete it." }
 
 foreach ($name in 'gdi32', 'user32') { Copy-Item "$PSScriptRoot/../target/release/without_windows.dll" "$part/$name.dll" }
 Rename-Item -LiteralPath $part -NewName FastPage
+# It is finished now, and stays whatever fails from here on.
+$discard = @($unpacked)
 Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

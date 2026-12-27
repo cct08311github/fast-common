@@ -1,7 +1,7 @@
 #![cfg(windows)]
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use fast_protocol::{ask, capabilities_of, start_with, Action, Code, Failed, FileRef, Files, Find, Program, Request};
@@ -23,6 +23,33 @@ impl Drop for Running {
     fn drop(&mut self) {
         _ = self.0.kill();
         _ = self.0.wait();
+    }
+}
+
+impl Running {
+    /// How it ended, waited for no longer than `limit`.
+    fn ended(&mut self, limit: Duration) -> ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(start.elapsed() < limit, "it does not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// All that it prints until its output ends, waited for no longer than `limit`.
+    fn printed(&mut self, limit: Duration) -> Vec<u8> {
+        let mut output = self.0.stdout.take().unwrap();
+        let (send, received) = std::sync::mpsc::channel();
+        // Reading has no limit of its own. Ending the program, as dropping it does, ends it too.
+        std::thread::spawn(move || {
+            let mut printed = Vec::new();
+            output.read_to_end(&mut printed).unwrap();
+            _ = send.send(printed);
+        });
+        received.recv_timeout(limit).expect("its output does not end")
     }
 }
 
@@ -72,17 +99,9 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
     std::thread::sleep(Duration::from_secs(6));
     let asked = Instant::now();
     assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["way"], "pipe");
-    let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            break status;
-        }
-        assert!(asked.elapsed() < Duration::from_secs(10), "it does not end");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(status.code(), Some(0));
+    assert_eq!(child.ended(Duration::from_secs(10).saturating_sub(asked.elapsed())).code(), Some(0));
     // Only a part of the answer got out, so the program did meet a pipe that was full.
-    let mut printed = Vec::new();
-    child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+    let printed = child.printed(Duration::from_secs(10));
     assert!((1..200_000).contains(&printed.len()), "{}", printed.len());
 }
 
@@ -109,9 +128,8 @@ fn a_program_is_started_once_and_then_asked() {
     let mut command = Command::new(peer());
     let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
     child.0.stdin.take().unwrap().write_all(&status.to_text().unwrap()).unwrap();
-    let mut printed = Vec::new();
-    child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
-    assert_eq!(child.0.wait().unwrap().code(), Some(0));
+    let printed = child.printed(Duration::from_secs(15));
+    assert_eq!(child.ended(Duration::from_secs(10)).code(), Some(0));
     let printed: serde_json::Value = serde_json::from_slice(&printed).unwrap();
     assert_eq!((&printed["code"], &printed["request_id"]), (&9.into(), &"r3".into()));
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
@@ -163,8 +181,7 @@ fn input_that_does_not_end_is_given_up() {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert!(start.elapsed() > Duration::from_millis(4500), "{:?}", start.elapsed());
-        let mut printed = Vec::new();
-        child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+        let printed = child.printed(Duration::from_secs(10));
         assert_eq!((status.code(), printed), (Some(2), Vec::new()));
         drop(input);
     }
@@ -179,6 +196,7 @@ fn bad_starts() {
     // Nothing is sent when the receiver would refuse it anyway.
     assert!(matches!(start_with(&peer(), &request(r"..\a.pdf")), Err(Failed::Invalid(Code::PATH))));
     // Standard input must be a pipe.
-    let status = Command::new(peer()).arg("--request").stdin(Stdio::null()).stdout(Stdio::piped()).status().unwrap();
-    assert_eq!(status.code(), Some(2));
+    let mut command = Command::new(peer());
+    let mut child = Running(command.arg("--request").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap());
+    assert_eq!(child.ended(Duration::from_secs(10)).code(), Some(2));
 }

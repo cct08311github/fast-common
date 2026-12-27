@@ -21,6 +21,17 @@ public sealed class ContainerTests(ITestOutputHelper log)
         return Path.GetFullPath(folder);
     }
 
+    /// <summary>The first answer: five bytes, version 1, no lines.</summary>
+    private static readonly byte[] Ready = [5, 0, 0, 0, 1, 0, 0, 0, 0];
+
+    /// <summary>Starts the reader, gives it all the input at once and waits for its end.</summary>
+    private static async Task<Outcome> Run(string folder, string name, ContainerKind kind, byte[] input)
+    {
+        using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
+        // Keep room for one more full pipe read so extra bytes cannot be discarded at the output limit.
+        return await program.Exchange(input, Ready.Length + 64 * 1024, Patience);
+    }
+
     // With no pictures, the only answer must be the ready message. Closing the input also tests a clean exit.
     [Theory]
     [InlineData(ContainerKind.Strict)]
@@ -29,17 +40,16 @@ public sealed class ContainerTests(ITestOutputHelper log)
     {
         var folder = Folder();
         var name = "Fast.Test.Ocr.Ready." + kind;
-        byte[] ready = [5, 0, 0, 0, 1, 0, 0, 0, 0]; // Five bytes: version 1, zero lines.
         try
         {
             var clock = Stopwatch.StartNew();
             using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
             // Keep room for one more full pipe read so extra bytes cannot be discarded at the output limit.
-            var outcome = await program.Exchange(ReadOnlyMemory<byte>.Empty, ready.Length + 64 * 1024, Patience);
+            var outcome = await program.Exchange(ReadOnlyMemory<byte>.Empty, Ready.Length + 64 * 1024, Patience);
             var code = outcome.Code is uint value ? $"0x{value:X8}" : "unavailable";
             log.WriteLine($"{kind}: exit {code} after {clock.ElapsedMilliseconds} ms, {outcome.Output.Length} bytes");
             Assert.Equal(0u, outcome.Code);
-            Assert.True(outcome.Output.AsSpan().SequenceEqual(ready), "Expected just the version 1 ready message.");
+            Assert.True(outcome.Output.AsSpan().SequenceEqual(Ready), "Expected just the version 1 ready message.");
         }
         finally { Isolated.Forget(name); }
     }
@@ -69,6 +79,89 @@ public sealed class ContainerTests(ITestOutputHelper log)
             // Too slow is the same as no answer, and ends the reader.
             Assert.Null(await reader.Read(page.Pixels, page.Width, page.Height, TimeSpan.FromMilliseconds(1)));
             Assert.Null(await reader.Read(page.Pixels, page.Width, page.Height, Patience));
+        }
+        finally { Isolated.Forget(name); }
+    }
+
+    [Theory]
+    [InlineData(ContainerKind.Strict)]
+    [InlineData(ContainerKind.Ordinary)]
+    public async Task A_picture_that_breaks_the_rules_ends_with_2(ContainerKind kind)
+    {
+        var folder = Folder();
+        var name = "Fast.Test.Ocr.Broken." + kind;
+        // OcrFormat makes no head for a size that it does not allow.
+        static byte[] Head(uint width, uint height) => [.. BitConverter.GetBytes(width), .. BitConverter.GetBytes(height)];
+        (string Why, byte[] Input)[] wrong =
+        [
+            ("part of a head", [1, 0, 0]), ("part of the pixels", [.. Head(2, 2), .. new byte[15]]), ("no width", Head(0, 1)),
+            ("no height", Head(1, 0)), ("too wide", Head(10_001, 1)), ("too many pixels", Head(10_000, 10_000)),
+        ];
+        try
+        {
+            foreach (var (why, input) in wrong)
+            {
+                var outcome = await Run(folder, name, kind, input);
+                Assert.True(outcome.Code == 2, $"{why}: exit {outcome.Code:X}");
+                // No answer comes for that picture.
+                Assert.Equal(Ready, outcome.Output);
+            }
+        }
+        finally { Isolated.Forget(name); }
+    }
+
+    [Theory]
+    [InlineData(ContainerKind.Strict)]
+    [InlineData(ContainerKind.Ordinary)]
+    public async Task A_missing_network_ends_with_3(ContainerKind kind)
+    {
+        var folder = Folder();
+        var name = "Fast.Test.Ocr.Missing." + kind;
+        var copy = Path.Combine(AppContext.BaseDirectory, "without-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                var to = Path.Combine(copy, Path.GetRelativePath(folder, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                File.Copy(file, to);
+            }
+            // The whole copy starts, so what fails below is not that the container cannot read it.
+            Assert.Equal(0u, (await Run(copy, name, kind, [])).Code);
+            var network = Path.Combine(copy, "PP-OCRv6_rec_small.onnx");
+            Assert.True(File.Exists(network));
+            File.Delete(network);
+            var outcome = await Run(copy, name, kind, []);
+            Assert.Equal(3u, outcome.Code);
+            Assert.Empty(outcome.Output);
+        }
+        finally
+        {
+            Isolated.Forget(name);
+            if (Directory.Exists(copy)) Directory.Delete(copy, recursive: true);
+        }
+    }
+
+    /// <summary>The length in front of an answer may be as long as the caller says, and not one byte longer.</summary>
+    [Theory]
+    [InlineData(ContainerKind.Strict)]
+    [InlineData(ContainerKind.Ordinary)]
+    public async Task An_answer_longer_than_allowed_is_not_taken(ContainerKind kind)
+    {
+        var folder = Folder();
+        var name = "Fast.Test.Ocr.Longest." + kind;
+        ReadOnlyMemory<byte>[] blank = [OcrFormat.Head(60, 80), Enumerable.Repeat((byte)255, 4 * 60 * 80).ToArray()];
+        async Task<byte[]?> Answer(int most)
+        {
+            using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
+            Assert.NotNull(await program.Ask([], OcrFormat.LongestAnswer, Patience));
+            return await program.Ask(blank, most, Patience);
+        }
+        try
+        {
+            var length = Assert.IsType<byte[]>(await Answer(OcrFormat.LongestAnswer)).Length;
+            Assert.Equal(length, Assert.IsType<byte[]>(await Answer(length)).Length);
+            Assert.Null(await Answer(length - 1));
         }
         finally { Isolated.Forget(name); }
     }

@@ -24,6 +24,13 @@ public sealed class AnswerTests
         return output.ToArray();
     }
 
+    private static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
+    private static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
+    private static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
+    // A cell that takes its formula, with its place; and the same with a formula "a".
+    private static byte[] Taken(uint row, uint column) => [.. Cell(1, marks: 2), .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
+    private static byte[] WithFormula(uint row, uint column) => [1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, (byte)'a', 0, 0, 0, 0, .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
+
     private static Cases Make()
     {
         var word = Tests.Make.Word("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>字</w:t></w:r><w:del><w:r><w:delText>x</w:delText></w:r></w:del></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>", ("word/vbaProject.bin", "abc"));
@@ -34,12 +41,6 @@ public sealed class AnswerTests
         byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray(), unknown];
         var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
-        static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
-        static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
-        static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
-        // A cell that takes its formula, with its place; and the same with a formula "a".
-        static byte[] Taken(uint row, uint column) => [.. Cell(1, marks: 2), .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
-        static byte[] WithFormula(uint row, uint column) => [1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, (byte)'a', 0, 0, 0, 0, .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
         byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1), formats = Block(7, 1, 0, 0, 0, 0, 0, 0, 0);
         (string Why, byte[][] Blocks)[] wrong =
         [
@@ -94,6 +95,16 @@ public sealed class AnswerTests
             catch (WrongAnswerException) { return true; }
             return false;
         }
+    }
+
+    [Theory]
+    [InlineData(1u, 1u)]
+    [InlineData(1_048_576u, 16_384u)]
+    public void A_place_at_the_edge_of_a_sheet_is_accepted(uint row, uint column)
+    {
+        byte[] answer = [.. Block(1, 1), .. Block(2, 1, 1, 0), .. Block(7, 1, 0, 0, 0, 0, 0, 0, 0), .. Row([1, 0, 0, 0, .. WithFormula(row, column)]), .. Block(10, 1, 0, 0, 0, 0)];
+        var cell = Assert.Single(Assert.Single(DocumentAnswer.Read(answer, Purpose.Show, 0).OfType<SheetRowBlock>()).Cells);
+        Assert.Equal(((int)row, (int)column), cell.TakenFrom);
     }
 
     [Fact]

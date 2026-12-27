@@ -86,6 +86,26 @@ public sealed class LogTests
         Assert.Equal(3, Directory.GetFiles(Path.Combine(_folder, "Logs")).Length);
     }
 
+    [Theory]
+    [InlineData(ErrorLog.TooLarge, false)]
+    [InlineData(ErrorLog.TooLarge + 1, true)]
+    public void AFileThatStaysTooLargeGetsNoMoreErrors(int size, bool full)
+    {
+        var logs = Path.Combine(_folder, "Logs");
+        // A folder stands where the file would be put aside, so it stays on every system.
+        Directory.CreateDirectory(Path.Combine(logs, "errors.previous.log", "in-the-way"));
+        using (var file = File.Create(LogFile)) file.SetLength(size);
+        // As a run that did not end leaves it.
+        File.WriteAllText(Path.Combine(logs, "running"), "x");
+        var log = Open();
+        for (var line = 0; line < 3; line++) log.Error("Draw", null, 1, "a.cs", line);
+        log.Crash(new InvalidOperationException(Secret));
+        log.Close();
+        var added = File.ReadAllText(LogFile)[size..].Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        string[] errors = full ? ["kind=full"] : ["kind=error", "kind=error", "kind=error"];
+        Assert.Equal(["kind=interrupted", .. errors, "kind=crash"], added.Select(line => line.Split(' ')[2]));
+    }
+
     [Fact]
     public void ARunWithoutAnEndIsNotedByTheNext()
     {

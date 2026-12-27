@@ -18,7 +18,7 @@ param([string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*|RC|RCFLAGS|ML|ASMFLAGS|ASM([_-].+)?)$' -or
-    $_.Name -match '^((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_.+)?$'
+    $_.Name -match '^((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|CXXSTDLIB)(_.+)?$'
 } | ForEach-Object Name | Sort-Object
 if ($set) { throw "Unset $($set -join ', ') first." }
 

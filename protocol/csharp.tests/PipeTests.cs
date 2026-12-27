@@ -104,13 +104,13 @@ public sealed class PipeTests
         await using (var pipe = Connect(FastProgram.FastFiles))
         {
             await pipe.WriteAsync(new byte[] { 255, 255, 255, 255 }, stop);
-            Assert.Equal(Code.TooLarge, Answer.Read(await pipe.Receive(Format.Most, stop), "")!.Code);
+            Assert.Equal(Code.TooLarge, Answer.Read(await pipe.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(10), stop), "")!.Code);
         }
         // Does not say who it is.
         await using (var pipe = Connect(FastProgram.FastFiles, TokenImpersonationLevel.Anonymous))
         {
             await pipe.Send(Word.ToText().Text!, stop);
-            await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, stop));
+            await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
         }
         // An action that fails inside the program.
         for (var i = 0; i < 6; i++)
@@ -138,7 +138,7 @@ public sealed class PipeTests
         finally
         {
             await stop.CancelAsync();
-            await serving;
+            await serving.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
         }
     }
 
@@ -195,8 +195,12 @@ public sealed class PipeTests
             Assert.Equal(Code.Action, (await PipeClient.StartWith(file, new(new FindAction()))).Answer!.Code);
             // Standard input must be a pipe.
             using var other = Process.Start(new ProcessStartInfo(file, "--request") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Hidden })!;
-            await other.WaitForExitAsync(TestContext.Current.CancellationToken);
-            Assert.Equal(2, other.ExitCode);
+            try
+            {
+                await other.WaitForExitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                Assert.Equal(2, other.ExitCode);
+            }
+            finally { if (!other.HasExited) other.Kill(); }
             // It is gone before the test ends, so that a run or build right after does not meet it.
             Assert.Equal(("pipe", "end"), Came(await PipeClient.Ask(program, file, ending)));
             var waited = Stopwatch.StartNew();
@@ -253,7 +257,7 @@ public sealed class PipeTests
             await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
             Assert.Equal(0, process.ExitCode);
             // Only a part of the answer got out, so the program did meet a pipe that was full.
-            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop)).Length, 1, 199_999);
+            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)).Length, 1, 199_999);
         }
         finally { if (!process.HasExited) process.Kill(); }
     }
@@ -293,7 +297,7 @@ public sealed class PipeTests
             }
             await ended.WaitAsync(TimeSpan.FromSeconds(10), stop);
             Assert.InRange(clock.ElapsedMilliseconds, 4500, 10_000);
-            Assert.Equal((2, ""), (process.ExitCode, await process.StandardOutput.ReadToEndAsync(stop)));
+            Assert.Equal((2, ""), (process.ExitCode, await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)));
         }
         finally { if (!process.HasExited) process.Kill(); }
     }

@@ -18,6 +18,8 @@ namespace Fast.Log;
 public sealed partial class ErrorLog
 {
     internal const int PutAside = 128 * 1024, MostErrors = 200, MostBytes = 1024;
+    /// <summary>With a file that is still larger once it is open, one that could not be put aside, a run notes no errors.</summary>
+    internal const int TooLarge = 1024 * 1024;
     private const int MostCounted = 64, MostFrames = 16, TimeLength = 24;
     private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
 
@@ -91,6 +93,8 @@ public sealed partial class ErrorLog
             file = OpenReal(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
             if (file is null) { running.Dispose(); return null; }
             var log = new ErrorLog(file, running, version is null ? "unknown" : version.ToString(Math.Min(3, version.Build < 0 ? 2 : 3)));
+            // As if the run had noted all that it may: the first error gets the line that says so.
+            if (file.Length > TooLarge) log._noted = MostErrors;
             log.Begin();
             return log;
         }
