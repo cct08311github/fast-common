@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 進行中。Claude（2026-12-27 19:50），在 `claude/project-thread-utpylr`，合併目標是 `claude/project-thread-j934em`，範圍是整個儲存庫。
+**接力棒：** 可接手。這份內容在 `claude/project-thread-utpylr` 時代表那個分支的 PR 還沒合併，由 Claude 負責；合併到 `claude/project-thread-j934em` 之後才可接手。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 
@@ -13,7 +13,7 @@
 
 ## 下一步
 
-1. 處理外部審查的意見：逐項查證、修正、補測試，複查後重新定出提交。
+1. 用 PR #1 說明裡的提交送完整的外部審查，要包含 Gemini。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
 2. 使用者確認上面那個檔案後，請各工具把固定的提交換成審過的那一個。
 3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再把其他七個儲存庫的 `.githooks/pre-push` 換成新的一份：提交編號用第 1 步審完後定出的那一個，SHA-256 是那個提交裡 `public-check/check.py` 的，並把 `set -- pre-push` 改成 `set -- pre-push "$2"`。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。
 4. 等使用者在目標電腦執行 FastProbe 的結果，再和 FastPdf 商定 `page/DESIGN.md`。
