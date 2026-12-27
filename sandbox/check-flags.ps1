@@ -33,8 +33,9 @@ foreach ($path in $File) {
         foreach ($name in $wanted.Keys) { if (-not ($has -band $wanted[$name])) { $missing += $name } }
 
         # Type 20 holds the further characteristics; 1 is CETCOMPAT.
+        # At 0 stands the header of the file, whose first byte happens to have this bit.
         $cet = $pe.ReadDebugDirectory() | Where-Object {
-            [int]$_.Type -eq 20 -and $_.DataSize -ge 4 -and ([BitConverter]::ToUInt32($bytes, $_.DataPointer) -band 1)
+            [int]$_.Type -eq 20 -and $_.DataSize -ge 4 -and $_.DataPointer -ne 0 -and ([BitConverter]::ToUInt32($bytes, $_.DataPointer) -band 1)
         }
         if (-not $cet) { $missing += 'CETCOMPAT' }
 

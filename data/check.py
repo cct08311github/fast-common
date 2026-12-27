@@ -17,7 +17,10 @@ def need(holds, message):
 
 
 text = (HERE / "folding.txt").read_bytes().decode("utf-8")
-said = dict(re.findall(r"^# (classes|pairs|sha256): (\w+)$", text, re.M))
+need("\r" not in text, "folding.txt has a carriage return")
+headers = re.findall(r"^# (classes|pairs|sha256): (\w+)$", text, re.M)
+need(sorted(key for key, _ in headers) == ["classes", "pairs", "sha256"], "folding.txt does not have each header once")
+said = dict(headers)
 lines = []
 for number, line in enumerate(text.removesuffix("\n").split("\n"), 1):
     if not line.startswith("#"):

@@ -58,8 +58,8 @@ public sealed class AnswerTests
             ("a format that is not there", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
             ("row 0", [ready, text, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
             ("a place without a row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 1)]), end]), ("a place without a column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 0)]), end]),
-            ("no place but a formula", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1_048_577, 1)]), end]),
-            ("a place right of the last column", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
+            ("no place but a formula", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1_048_577, 1)]), end]),
+            ("a place right of the last column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
             ("a place without a formula", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 1)]), end]),
             ("a note of kind 0", [ready, text, Block(9, 0, 0, 0, 0, 0), end]), ("a note of kind 8", [ready, text, Block(9, 8, 0, 0, 0, 0), end]),
         ];

@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手。這份內容在 `claude/project-thread-utpylr` 時代表那個分支的 PR 還沒合併，由 Claude 負責；合併到 `claude/project-thread-j934em` 之後才可接手。
+**接力棒：** 在 `claude/project-thread-j934em` 上：可接手。在 `claude/project-thread-utpylr` 上：進行中，Claude 負責，等那個分支的 PR 合併後才可接手。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 

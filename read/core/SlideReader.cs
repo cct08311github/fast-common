@@ -12,6 +12,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
 
     public void Read(string main)
     {
+        // The caller (Document.cs) has sent the document block already, so notes can go out as they come.
         var links = Links.Of(package, main, limits);
         var order = new List<string>();
         var root = true;

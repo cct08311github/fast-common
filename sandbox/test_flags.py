@@ -23,7 +23,8 @@ $ErrorActionPreference = 'Stop'
 function global:Test-Path {
     param([string]$LiteralPath)
     if (-not $global:real -and $LiteralPath -match '[\\/]\.cargo[\\/]config(\.toml)?$' -and
-        -not $LiteralPath.StartsWith($env:FLAGS_TEST)) { return $false }
+        -not $LiteralPath.StartsWith($env:FLAGS_TEST, $(if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+            [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }))) { return $false }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
 # A null becomes an empty text on its way into .NET, which would leave the variable set.
@@ -87,13 +88,13 @@ def fresh(name):
 
 
 def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=(), config=0x140, load_flags=0x800,
-            guard=0x500, machine=0x8664):
+            guard=0x500, machine=0x8664, cet_at=0x240):
     """The smallest PE file that has what check-flags.ps1 looks at, in one section."""
     at_address, at_file = 0x1000, 0x200
     section = bytearray(0x800)
     directories = [(0, 0)] * 16
     if cet is not None:  # One entry of the debug directory, of the further characteristics.
-        struct.pack_into("<IIHHIIII", section, 0, 0, 0, 0, 0, 20, 4, at_address + 0x40, at_file + 0x40)
+        struct.pack_into("<IIHHIIII", section, 0, 0, 0, 0, 0, 20, 4, at_address + 0x40, cet_at)
         struct.pack_into("<I", section, 0x40, cet)
         directories[6] = (at_address, 28)
 
@@ -132,7 +133,9 @@ PROGRAMS = {
     "guard-bit": (program(chars=0x0160), False, "lacks: GuardCF."),
     "no-cet-entry": (program(cet=None), False, "lacks: CETCOMPAT."),
     "cet-off": (program(cet=0), False, "lacks: CETCOMPAT."),
+    "cet-at-nothing": (program(cet_at=0), False, "lacks: CETCOMPAT."),
     "load-flags": (program(load_flags=0), False, "lacks: DependentLoadFlags 0x800."),
+    "load-flags-more": (program(load_flags=0x801), False, "lacks: DependentLoadFlags 0x800."),
     "not-instrumented": (program(guard=0x400), False, "lacks: GuardFlags."),
     "no-function-table": (program(guard=0x100), False, "lacks: GuardFlags."),
     "config-before-guard": (program(config=0x93), False, "lacks: GuardFlags."),
@@ -154,6 +157,7 @@ PROGRAMS = {
     "vcruntime": (program(imports=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-dotnet": (program(imports=("vcruntime140.dll",)), True, RUNTIME.format("vcruntime140.dll")),
     "vcruntime-delayed": (program(delayed=("KERNEL32.dll", "vcruntime140.dll")), False, RUNTIME.format("vcruntime140.dll")),
+    "vcruntime-capitals": (program(imports=("VCRUNTIME140.DLL",)), False, RUNTIME.format("VCRUNTIME140.DLL")),
     "other-delayed": (program(delayed=("ADVAPI32.dll",)), False, None),
     "ucrtbase": (program(imports=("ucrtbase.dll",)), False, RUNTIME.format("ucrtbase.dll")),
     "ucrtbase-dotnet": (program(imports=("ucrtbase.dll",)), True, None),
@@ -169,15 +173,17 @@ class CheckFlags(unittest.TestCase):
         folder = fresh("check")
         script = str(HERE / "check-flags.ps1")
 
-        def case(name, file, dotnet):
-            return {"name": name, "script": script, "arguments": {"File": [file], "DotNet": dotnet}, "cwd": str(folder),
+        def case(name, files, dotnet):
+            return {"name": name, "script": script, "arguments": {"File": files, "DotNet": dotnet}, "cwd": str(folder),
                     "env": {}, "real": True, "compiler": COMPILER}
 
         cases = []
         for name, (content, dotnet, _) in PROGRAMS.items():
             (folder / f"{name}.dll").write_bytes(content)
-            cases.append(case(name, str(folder / f"{name}.dll"), dotnet))
-        cases.append(case("relative", "good.dll", False))
+            cases.append(case(name, [str(folder / f"{name}.dll")], dotnet))
+        cases.append(case("relative", ["good.dll"], False))
+        cases.append(case("two-good", ["good.dll", "config-with-guard.dll"], False))
+        cases.append(case("good-and-bad", ["good.dll", "nx.dll"], False))
         cls.results = run(folder, cases)
 
     def test_each_program(self):
@@ -190,6 +196,13 @@ class CheckFlags(unittest.TestCase):
 
     def test_a_relative_path(self):
         self.assertEqual(self.results["relative"], {"passed": True, "said": "good.dll has the flags."})
+
+    def test_several_files(self):
+        self.assertEqual(self.results["two-good"],
+                         {"passed": True, "said": "good.dll has the flags. config-with-guard.dll has the flags."})
+        result = self.results["good-and-bad"]
+        self.assertFalse(result["passed"], result["said"])
+        self.assertEqual(result["said"], "nx.dll lacks: NxCompatible.")
 
 
 VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER",

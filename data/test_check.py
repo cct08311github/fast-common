@@ -118,6 +118,22 @@ class Check(unittest.TestCase):
         self.header("pairs", lambda said: str(int(said) + 1))
         self.refused("the number of pairs is wrong")
 
+    def test_header_twice(self):
+        # In front of the right one, which would otherwise be the one that counts.
+        file = self.place / "folding.txt"
+        text = file.read_bytes()
+        self.assertEqual(text.count(b"\n# classes: "), 1)
+        file.write_bytes(text.replace(b"\n# classes: ", b"\n# classes: 1\n# classes: "))
+        self.refused("folding.txt does not have each header once")
+
+    def test_one_carriage_return(self):
+        file = self.place / "folding.txt"
+        text = file.read_bytes()
+        start = text.index(f"\n{CLASS}  #".encode()) + 1
+        end = text.index(b"\n", start)
+        file.write_bytes(text[:end] + b"\r" + text[end:])
+        self.refused("folding.txt has a carriage return")
+
     def test_unit_in_two_classes(self):
         self.another_class("E000 0021")
         self.refused("a unit is in two classes")
