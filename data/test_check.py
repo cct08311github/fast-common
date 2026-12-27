@@ -1,6 +1,8 @@
 """Each test copies this folder, changes one thing and really runs the check."""
 
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +29,7 @@ class Check(unittest.TestCase):
         code, said = self.check(*options)
         self.assertEqual(code, 1, said)
         self.assertIn(message, said)
+        self.assertNotIn("Traceback", said)
 
     def line(self, changed):
         file = self.place / "folding.txt"
@@ -38,6 +41,28 @@ class Check(unittest.TestCase):
         file = self.place / "version-names.json"
         data = json.loads(file.read_text("utf-8"))
         change(data["cases"])
+        file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+
+    def header(self, key, change):
+        file = self.place / "folding.txt"
+        text = file.read_bytes().decode("utf-8")
+        said = re.search(f"^# {key}: (\\w+)$", text, re.M)
+        file.write_bytes((text[:said.start(1)] + change(said[1]) + text[said.end(1):]).encode())
+
+    def another_class(self, added):
+        """With the numbers and the sum of the header made to fit, so that the check behind them is reached."""
+        file = self.place / "folding.txt"
+        file.write_bytes(file.read_bytes() + f"{added}\n".encode())
+        text = file.read_bytes().decode("utf-8")
+        lines = [line.partition("#")[0].strip() for line in text.splitlines() if not line.startswith("#")]
+        self.header("classes", lambda _: str(len(lines)))
+        self.header("pairs", lambda _: str(sum(len(line.split()) - 1 for line in lines)))
+        self.header("sha256", lambda _: hashlib.sha256("".join(f"{line}\n" for line in lines).encode()).hexdigest())
+
+    def cases(self, change):
+        file = self.place / "folding-cases.json"
+        data = json.loads(file.read_text("utf-8"))
+        change(data)
         file.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
 
     def test_unchanged(self):
@@ -84,6 +109,50 @@ class Check(unittest.TestCase):
 
         self.names(again)
         self.refused("the two names are in another case already")
+
+    def test_number_of_classes(self):
+        self.header("classes", lambda said: str(int(said) + 1))
+        self.refused("the number of classes is wrong")
+
+    def test_number_of_pairs(self):
+        self.header("pairs", lambda said: str(int(said) + 1))
+        self.refused("the number of pairs is wrong")
+
+    def test_unit_in_two_classes(self):
+        self.another_class("E000 0021")
+        self.refused("a unit is in two classes")
+
+    def test_surrogate(self):
+        self.another_class("E000 D800")
+        self.refused("a class has a surrogate")
+
+    def test_equal_case_that_does_not_hold(self):
+        self.cases(lambda cases: cases["equal"].append(["a", "b"]))
+        self.refused("equal: 'a' 'b'")
+
+    def test_unequal_case_that_does_not_hold(self):
+        self.cases(lambda cases: cases["unequal"].append(["a", "a"]))
+        self.refused("unequal: 'a' 'a'")
+
+    def test_no_equal_cases(self):
+        self.cases(lambda cases: cases["equal"].clear())
+        self.refused("there are no equal cases")
+
+    def test_no_unequal_cases(self):
+        self.cases(lambda cases: cases["unequal"].clear())
+        self.refused("there are no unequal cases")
+
+    def test_id_used_twice(self):
+        self.names(lambda cases: cases.append({**cases[0], "a": "x.sql", "b": "y.sql"}))
+        self.refused("the id is used twice")
+
+    def test_unknown_expect(self):
+        self.names(lambda cases: cases[0].update(expect="perhaps"))
+        self.refused("unknown expect")
+
+    def test_a_and_b_the_same(self):
+        self.names(lambda cases: cases[0].update(b=cases[0]["a"]))
+        self.refused("a and b are the same")
 
 
 if __name__ == "__main__":

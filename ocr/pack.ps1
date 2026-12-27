@@ -1,7 +1,7 @@
 # Builds FastOcr and puts everything that it needs next to it. $Output keeps the download with the networks.
 param([string]$Output = 'artifacts', [string]$RuntimeSha256)
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/../sandbox/own-flags.ps1"
+& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $folder = "$Output/FastOcr"
 $native = "$Output/ort/onnxruntime.dll"
 if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {

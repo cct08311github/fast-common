@@ -26,24 +26,30 @@ class Make(unittest.TestCase):
         file.write_text(json.dumps(look), "utf-8")
 
     def make(self, *options):
-        return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True).returncode
+        return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True, text=True)
+
+    def refuses(self, message):
+        done = self.make()
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn(message, done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
 
     def made(self):
         return [(self.place / name).read_bytes() for name in MADE]
 
     def test_unchanged(self):
-        self.assertEqual(self.make("--check"), 0)
+        self.assertEqual(self.make("--check").returncode, 0)
 
     def test_weak_contrast_writes_nothing(self):
         before = self.made()
         self.change(lambda look: look["colors"]["ink"].__setitem__(0, look["colors"]["back"][0]))
-        self.assertEqual(self.make(), 1)
+        self.refuses("light: ink on back is 1.00, wanted")
         self.assertEqual(self.made(), before)
 
     def refused(self, text):
         before = self.made()
         self.change(lambda look: look["colors"]["ink"].__setitem__(2, text))
-        self.assertEqual(self.make(), 1)
+        self.refuses("'ink' has a quote, a backslash, a control, format or surrogate character, or no text")
         self.assertEqual(self.made(), before)
 
     def test_quote(self):
@@ -66,8 +72,9 @@ class Make(unittest.TestCase):
 
     def test_empty_value(self):
         before = self.made()
-        self.change(lambda look: look["keys"][next(iter(look["keys"]))].__setitem__(0, ""))
-        self.assertEqual(self.make(), 1)
+        first = next(iter(json.loads((self.place / "look.json").read_text("utf-8"))["keys"]))
+        self.change(lambda look: look["keys"][first].__setitem__(0, ""))
+        self.refuses(f"{first!r} has a quote, a backslash, a control, format or surrogate character, or no text")
         self.assertEqual(self.made(), before)
 
     def test_contrast_with_an_unknown_color(self):
@@ -83,6 +90,7 @@ class Make(unittest.TestCase):
                 done = subprocess.run([sys.executable, "make.py"], cwd=self.place, capture_output=True, text=True)
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertIn("'no_such', which is no color", done.stdout)
+                self.assertNotIn("Traceback", done.stderr)
                 self.assertEqual(self.made(), before)
 
     def test_signs_of_xml_are_escaped(self):
@@ -90,7 +98,7 @@ class Make(unittest.TestCase):
             look["colors"]["ink"][2] = look["sizes"]["text"][1] = "a < b & c"
 
         self.change(change)
-        self.assertEqual(self.make(), 0)
+        self.assertEqual(self.make().returncode, 0)
         code = (self.place / "csharp/Look.cs").read_text("utf-8")
         self.assertIn('<param name="Ink">a &lt; b &amp; c.</param>', code)
         self.assertIn("<summary>a &lt; b &amp; c.</summary>", code)

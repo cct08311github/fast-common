@@ -348,7 +348,7 @@ public sealed class OfficeTests
     public void An_element_in_a_text_of_any_part_is_refused()
     {
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", "<si><t>a<x/></t></si>")));
-        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", "<comment ref='A1'><text><t><x xmlns='urn:x'/></t></text></comment>")));
+        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", "<commentList><comment ref='A1'><text><t><x xmlns='urn:x'/></t></text></comment></commentList>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'>a<x xmlns='urn:x'/></definedName>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'><definedName name='m'/></definedName>")));
         // An AlternateContent is an element like any other.
@@ -357,8 +357,11 @@ public sealed class OfficeTests
         Assert.Contains("refused Damaged", Blocks.Of(Row($"<c><f>A{forms}</f></c>")));
         Assert.Contains("refused Damaged", Blocks.Of(Row($"<c t='inlineStr'><is><t>a{forms}</t></is></c>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", $"<si><t>a{forms}</t></si>")));
-        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", $"<comment ref='A1'><text><t>a{forms}</t></text></comment>")));
+        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", $"<commentList><comment ref='A1'><text><t>a{forms}</t></text></comment></commentList>")));
         Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>a{forms}</definedName>")));
+        // The same comment without the element is read.
+        Assert.Equal("end 1 None", Blocks.Of(WithComments("", "<commentList><comment ref='A1'><text><t></t></text></comment></commentList>"))[^1]);
+        Assert.Equal("end 1 None", Blocks.Of(WithComments("", "<commentList><comment ref='A1'><text><t>a</t></text></comment></commentList>"))[^1]);
     }
 
     [Fact]
@@ -391,8 +394,6 @@ public sealed class OfficeTests
     [InlineData("<v>1</v><is/>")]
     [InlineData("<is><t/></is><v>1</v>")]
     public void A_value_beside_its_own_text_is_refused(string content) => Assert.Contains("refused Damaged", Blocks.Of(Row($"<c>{content}</c>")));
-
-    private const string Mc = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'";
 
     /// <summary>The notes of kind 7 of a docx with this in its body; x and y are declared around it.</summary>
     private static string[] Noted(string body) => [.. Blocks.Of(Make.Word($"<w:sdt xmlns:x='urn:x' xmlns:y='urn:y'>{body}</w:sdt>")).Where(l => l.StartsWith("UnknownForm"))];
@@ -578,10 +579,71 @@ public sealed class OfficeTests
     [InlineData("<t>x</t><si><t>a</t></si>", "")]
     [InlineData("<si><t>a</t></si><t/>", "")]
     [InlineData("<si><si><t>a</t></si></si>", "")]
-    [InlineData("", "<t>x</t><comment ref='A1'><text><t>a</t></text></comment>")]
-    [InlineData("", "<comment ref='A1'><text/></comment><t>x</t>")]
-    [InlineData("", "<comment ref='A1'><comment ref='B1'/></comment>")]
+    [InlineData("", "<commentList><t>x</t><comment ref='A1'><text><t>a</t></text></comment></commentList>")]
+    [InlineData("", "<commentList><comment ref='A1'><text/></comment><t>x</t></commentList>")]
+    [InlineData("", "<commentList><comment ref='A1'><comment ref='B1'/></comment></commentList>")]
     public void Texts_outside_of_their_item_are_refused(string shared, string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments(shared, comments)));
+
+    [Theory]
+    [InlineData("<si><t>a</t></si>", "")]
+    [InlineData("", "<commentList><comment ref='A1'><text><t>a</t></text></comment></commentList>")]
+    [InlineData("", "<commentList><comment ref='A1'><text/></comment></commentList>")]
+    public void Texts_inside_of_their_item_are_read(string shared, string comments) => Assert.Equal("end 1 None", Blocks.Of(WithComments(shared, comments))[^1]);
+
+    [Theory]
+    [InlineData("<v>1</v>")]
+    [InlineData("<v/>")]
+    [InlineData("<f>A1</f>")]
+    [InlineData("<f t='shared' si='0'/>")]
+    [InlineData("<t>x</t>")]
+    [InlineData("<t/>")]
+    [InlineData("<is><t>x</t></is>")]
+    [InlineData("<is/>")]
+    public void Content_of_a_cell_outside_of_a_cell_is_refused(string content)
+    {
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData><row><c/>{content}</row></sheetData>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData/>{content}")));
+    }
+
+    [Theory]
+    [InlineData("<is><v>1</v></is>")]
+    [InlineData("<is><r><f>A1</f></r></is>")]
+    public void A_value_or_formula_inside_of_the_own_text_is_refused(string content) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Row($"<c t='inlineStr'>{content}</c>")));
+
+    [Fact]
+    public void A_formula_after_the_own_text_is_read() =>
+        Assert.Equal(["row 1 0 1:Text0 f0 'a' =A1 ~"], Sheet("<row><c t='inlineStr'><is><t>a</t></is><f>A1</f></c></row>"));
+
+    [Fact]
+    public void The_id_of_a_shared_formula_is_a_number()
+    {
+        static string Claim(string place, string id) => $"<c r='{place}'><f t='shared' ref='{place}' si='{id}'>X</f></c>";
+        // One id, however it is written: the second claim is noted and the user after it knows nothing.
+        Assert.Equal(["Formula B1 t=shared ref=B1 from=0", "row 1 0 1:Empty0 f0 '' =X ~ | 2:Empty0 f0 '' =X ~ | 3:Empty2 f0 '' = ~ <?"],
+            Sheet($"<row>{Claim("A1", "0")}{Claim("B1", "00")}<c><f t='shared' si='0'/></c></row>"));
+        Assert.Equal(["row 1 0 1:Empty0 f0 '' =X ~ | 2:Empty2 f0 '' =X ~ <A1"],
+            Sheet($"<row>{Claim("A1", " &#9;4294967295&#13;&#10;")}<c><f t='shared' si='4294967295'/></c></row>"));
+        // Without one nothing is known, also with a range.
+        Assert.Equal(["row 1 0 1:Empty2 f0 '' = ~ <? | 2:Empty2 f0 '' = ~ <?"], Sheet("<row><c><f t='shared' ref='A1'/></c><c><f t='shared'/></c></row>"));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData("a")]
+    [InlineData("-1")]
+    [InlineData("+1")]
+    [InlineData("1.0")]
+    [InlineData("1 2")]
+    [InlineData("&#160;1")]
+    [InlineData("4294967296")]
+    public void An_id_that_is_no_number_is_refused(string id) => Assert.Contains("refused Damaged", Blocks.Of(Row($"<c><f t='shared' si='{id}'/></c>")));
+
+    [Fact]
+    public void A_cell_before_a_second_claim_keeps_its_place() =>
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1", "Formula A2 t=shared ref=A2 from=0", "row 2 0 1:Number0 f0 '1' =Y ~"],
+            Sheet($"<row>{Original("A1", "X")}{User("B1")}</row><row>{Original("A2", "Y")}</row>"));
 
     [Fact]
     public void Rich_texts_in_all_three_places()

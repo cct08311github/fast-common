@@ -1,7 +1,7 @@
 # Builds the program folder and the zip file of the probe.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/../sandbox/own-flags.ps1"
+& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $folder = "$Output/FastProbe"
 cargo build --locked --release -p fast-sandbox -p without-com

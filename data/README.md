@@ -44,8 +44,8 @@ the answer is the same with `a` and `b` swapped. Run all cases both ways.
 
 What FastFiles does beyond what the file says, so that FastEdit can answer alike:
 
-**Reading a name.** What a name must not be (point 1 below) is judged by the name as it is. Then fold it (above), and fold
-the words and marks named here as well before comparing, because the table may turn them into other characters. Cut off backup endings (`.bak .backup .orig .old`). The ending is from the last dot,
+**Reading a name.** What a name must not be (point 1 below) is judged by the name as it is, except for the length of
+the stem, which is known only at the end. Then fold it (above), and fold the words and marks named here as well before comparing, because the table may turn them into other characters. Cut off backup endings (`.bak .backup .orig .old`). The ending is from the last dot,
 2 to 17 units with the dot, not only digits, without spaces. Take "Copy of ", "副本 " or "複製 " from the front. Then take
 marks from the end, one after another (at most 8), separated by space `_ - .` or dashes:
 
@@ -65,7 +65,7 @@ What remains is the stem; it needs two characters.
 **Judging two names**, in this order:
 
 1. `different` if a name cannot be written on Windows, starts with `~$`, is a rotated log (`app.log.1`), ends like a
-   program that is not source code, or has a stem of fewer than two characters.
+   program that is not source code, or if what remains as its stem has fewer than two characters.
 2. `same` if one is a backup and both are equal without the backup endings.
 3. Stems differ: `possible` if they are equal once version marks in their middle (`_v1_`) are removed, else `different`.
 4. `possible` if the endings differ, the notes differ, or the year or month differs or is missing on one side.
@@ -88,7 +88,8 @@ all files whose stems are equal without middle version marks, when they fall int
 **Not settled yet**, and for the new edition from FastFiles to say, in the file and with cases of three and more names:
 whether two files that are `different` may end up in one group through a third (`報表.sql` between `報表(PROD).sql` and
 `報表(TEST).sql`); what a name without a number is to `_80`; and that the limits only this text names (more than 5 apart,
-the date of a table against its version, a name of marks only) belong into `rules`. Until then nobody builds on it.
+the date of a table against its version, a name of marks only) belong into `rules`; and whether upper and lower case
+count when the ending of a program is judged by the name as it is. Until then nobody builds on it.
 
 **Limit.** A group or a suggestion of more than 200 files is not offered: that is a series, not one document.
 

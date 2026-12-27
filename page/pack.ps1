@@ -1,7 +1,7 @@
 # Builds FastPage and puts everything that it needs next to it.
 param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot/../sandbox/own-flags.ps1"
+& "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds without_com, without_windows
 $folder = "$Output/FastPage"
 cargo build --locked --release -p without-com -p without-windows
 if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }

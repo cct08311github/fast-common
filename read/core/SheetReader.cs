@@ -170,11 +170,11 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var row = new List<RowCell>();
         var (hidden, ranges) = (new bool[Columns + 1], 0);
         // The originals of shared formulas by their id; null when two cells claim to be it.
-        var shared = new Dictionary<string, (string Text, int Row, int Column)?>();
+        var shared = new Dictionary<uint, (string Text, int Row, int Column)?>();
         var (number, rowHidden, column, style) = (0, false, 0, 0);
         var (kind, value, formula, inner) = ("", new StringBuilder(), new StringBuilder(), new TextOfItem());
         StringBuilder? into = null;
-        string? sharedId = null;
+        uint? sharedId = null;
         var (isShared, hasRange, attributes) = (false, false, "");
         var (hasValue, inCell, inRow) = (false, false, false);
         // What the cell has had already, and the length of its own text.
@@ -190,16 +190,16 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             var marks = hidden[column] ? CellMarks.HiddenColumn : 0;
             var from = (Row: 0, Column: 0);
             // A range claims to be the original, also without a text: then nobody can tell for this id.
-            var first = isShared && hasRange && sharedId is not null && !shared.ContainsKey(sharedId);
-            if (isShared && hasRange && sharedId is not null) shared[sharedId] = first && text.Length > 0 ? (text, number, column) : null;
+            var first = isShared && hasRange && sharedId is { } unclaimed && !shared.ContainsKey(unclaimed);
+            if (isShared && hasRange && sharedId is { } claimed) shared[claimed] = first && text.Length > 0 ? (text, number, column) : null;
             // Some programs take the text of the original instead of this one, so such a cell must not look like any other.
             if (isShared && text.Length > 0 && !first)
-                answer.Note(NoteKind.Formula, $"{attributes} from={(sharedId is not null && shared.GetValueOrDefault(sharedId) is { } known ? CellName(known.Column, known.Row) : "0")}");
+                answer.Note(NoteKind.Formula, $"{attributes} from={(sharedId is { } id && shared.GetValueOrDefault(id) is { } known ? CellName(known.Column, known.Row) : "0")}");
             if (isShared && text.Length == 0)
             {
                 // Also without a known original the cell is said to have a formula: it must not look like a plain value.
                 marks |= CellMarks.SharedFormula;
-                if (sharedId is not null && shared.GetValueOrDefault(sharedId) is { } original) (text, from) = (original.Text, (original.Row, original.Column));
+                if (sharedId is { } used && shared.GetValueOrDefault(used) is { } original) (text, from) = (original.Text, (original.Row, original.Column));
             }
             var taken = marks.HasFlag(CellMarks.SharedFormula);
             if (!hasValue && text.Length == 0 && !taken) return;
@@ -219,6 +219,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             }
             if (reader.NamespaceURI != S) return;
             var (start, empty) = (reader.NodeType == XmlNodeType.Element, reader.IsEmptyElement);
+            // Outside of a cell they would belong to none, and leaving them out would hide them. A value or formula inside
+            // the own text of a cell could be taken for that of the cell or for none.
+            if (start && (!inCell && reader.LocalName is "v" or "f" or "t" or "is" || inner.InItem && reader.LocalName is "v" or "f"))
+                throw RefusedException.Damaged;
             switch (reader.LocalName)
             {
                 case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):
@@ -262,7 +266,14 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                     hasFormula = true;
                     if (start && reader.GetAttribute("t") is { } form)
                     {
-                        if (form == "shared") (isShared, sharedId, hasRange, attributes) = (true, reader.GetAttribute("si"), reader.GetAttribute("ref") is not null, SpecialFormula(reader, column, number));
+                        if (form == "shared")
+                        {
+                            (isShared, sharedId, hasRange) = (true, SharedId(reader.GetAttribute("si")), reader.GetAttribute("ref") is not null);
+                            // Only a text of its own in a cell that is not the first original is noted. A sheet can have
+                            // millions of shared formulas, so the note is made for those alone.
+                            var mayNote = !empty && !(hasRange && sharedId is { } own && !shared.ContainsKey(own));
+                            attributes = SpecialFormula(reader, column, number, mayNote);
+                        }
                         else if (form != "normal") answer.Note(NoteKind.Formula, SpecialFormula(reader, column, number));
                     }
                     into = start && !empty ? formula : null;
@@ -295,18 +306,25 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         if (inText && reader.NodeType == XmlNodeType.Element) throw RefusedException.Damaged;
     }
 
+    /// <summary>The id of a shared formula, which is a number, so that "0" and "00" are one.</summary>
+    private static uint? SharedId(string? value) =>
+        value is null ? null
+        : uint.TryParse(value.AsSpan().Trim(" \t\r\n"), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id
+        : throw RefusedException.Damaged;
+
     /// <summary>What a formula of a special kind says about itself, which its text alone does not tell.</summary>
-    private static string SpecialFormula(XmlReader reader, int column, int row)
+    /// <param name="build">Without it the attributes are only checked and the note is empty.</param>
+    private static string SpecialFormula(XmlReader reader, int column, int row, bool build = true)
     {
-        var note = new StringBuilder(CellName(column, row));
+        var note = build ? new StringBuilder(CellName(column, row)) : null;
         foreach (var name in (ReadOnlySpan<string>)["t", "ref", "dt2D", "dtr", "r1", "r2", "del1", "del2", "aca"])
         {
             if (reader.GetAttribute(name) is not { } value) continue;
             // With these in a value, two different formulas could give the same note.
             if (value.Any(c => c == '=' || char.IsWhiteSpace(c))) throw RefusedException.Damaged;
-            note.Append(' ').Append(name).Append('=').Append(value);
+            note?.Append(' ').Append(name).Append('=').Append(value);
         }
-        return note.ToString();
+        return note?.ToString() ?? "";
     }
 
     private static string CellName(int column, int row)
@@ -351,6 +369,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         private bool _inItem, _inText, _inHelp;
 
         public bool InText => _inText;
+
+        public bool InItem => _inItem;
 
         /// <summary>True at the end of the element <paramref name="item"/>.</summary>
         public bool Take(XmlReader reader, string item)
