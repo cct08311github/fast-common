@@ -23,6 +23,8 @@ $ErrorActionPreference = 'Stop'
 # The results are read as UTF-8, which Windows need not write by itself.
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 function global:Test-Path {
+    # Stands in for no more than the scripts use: anything else is an error rather than left out unnoticed.
+    [CmdletBinding(PositionalBinding = $false)]
     param([string]$LiteralPath)
     if (-not $global:real -and $LiteralPath -match '[\\/]\.cargo[\\/]config(\.toml)?$' -and
         -not $LiteralPath.StartsWith($env:FLAGS_TEST, $(if ([IO.Path]::DirectorySeparatorChar -eq '\') {
@@ -36,6 +38,8 @@ function Set-Or-Remove($name, $value) {
 }
 # Stands in for the compiler, with what the case wants it to say.
 function global:rustc {
+    if ($args.Count -ne 1 -or $args[0] -cne '--version') { throw "rustc was asked: $args" }
+    $global:asked = $PWD.ProviderPath
     $global:LASTEXITCODE = $global:compiler.code
     $global:compiler.said
 }
@@ -50,8 +54,13 @@ foreach ($case in Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json -AsHas
     $global:compiler = $case.compiler
     $global:real = $case.real
     $arguments = $case.arguments
+    $global:asked = $null
+    # As a caller would have it that does not set it, so that the script has to stop by its own setting.
+    $ErrorActionPreference = 'Continue'
     try { $results[$case.name] = @{ passed = $true; said = "$(& $case.script @arguments)" } }
     catch { $results[$case.name] = @{ passed = $false; said = "$_" } }
+    finally { $ErrorActionPreference = 'Stop' }
+    if ($global:asked) { $results["asked in $($case.name)"] = $global:asked }
     foreach ($name in $before.Keys) { Set-Or-Remove $name $before[$name] }
 }
 ConvertTo-Json $results
@@ -90,15 +99,24 @@ def fresh(name):
 
 
 def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=(), config=0x140, load_flags=0x800,
-            guard=0x500, machine=0x8664, cet_at=0x240):
-    """The smallest PE file that has what check-flags.ps1 looks at, in one section."""
+            guard=0x500, machine=0x8664, cet_at=None, others=(), apart=False):
+    """The smallest PE file that has what check-flags.ps1 looks at, in one section.
+
+    Debug entries of the types in others come before that of the further characteristics, each with data of 1. With
+    apart the load config is in a second section.
+    """
     at_address, at_file = 0x1000, 0x200
     section = bytearray(0x800)
     directories = [(0, 0)] * 16
-    if cet is not None:  # One entry of the debug directory, of the further characteristics.
-        struct.pack_into("<IIHHIIII", section, 0, 0, 0, 0, 0, 20, 4, at_address + 0x40, cet_at)
-        struct.pack_into("<I", section, 0x40, cet)
-        directories[6] = (at_address, 28)
+    # Type 20 holds the further characteristics.
+    entries = [(kind, 1, None) for kind in others] + ([(20, cet, cet_at)] if cet is not None else [])
+    for i, (kind, value, pointer) in enumerate(entries):
+        data = 0x80 + i * 4
+        struct.pack_into("<IIHHIIII", section, i * 28, 0, 0, 0, 0, kind, 4, at_address + data,
+                         at_file + data if pointer is None else pointer)
+        struct.pack_into("<I", section, data, value)
+    if entries:
+        directories[6] = (at_address, 28 * len(entries))
 
     # Where the table stands, the length of an entry, where in it the name stands, and where the names are put.
     for number, names, table, length, named, texts in ((1, imports, 0x100, 20, 12, 0x400), (13, delayed, 0x500, 32, 4, 0x600)):
@@ -107,21 +125,26 @@ def program(chars=0x4160, cet=1, imports=("KERNEL32.dll", "ntdll.dll"), delayed=
             section[texts + i * 64:texts + i * 64 + len(name)] = name.encode()
         if names:
             directories[number] = (at_address + table, length * (len(names) + 1))
+    second = bytearray(0x200) if apart else b""
     if config:
-        struct.pack_into("<I", section, 0x200, config)
-        struct.pack_into("<H", section, 0x200 + 0x4E, load_flags)
-        struct.pack_into("<I", section, 0x200 + 0x90, guard)
-        directories[10] = (at_address + 0x200, config)
+        into, at, address = (second, 0, 0x3000) if apart else (section, 0x200, at_address + 0x200)
+        struct.pack_into("<I", into, at, config)
+        struct.pack_into("<H", into, at + 0x4E, load_flags)
+        struct.pack_into("<I", into, at + 0x90, guard)
+        directories[10] = (address, config)
 
     optional = struct.pack("<HBBIIIIIQIIHHHHHHIIIIHHQQQQII", 0x20B, 14, 0, 0x800, 0, 0, 0, at_address, 0x180000000,
                            0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000, 0x200, 0, 2, chars, 1 << 20, 4096, 1 << 20,
                            4096, 0, 16)
     optional += b"".join(struct.pack("<II", *one) for one in directories)
-    coff = struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, len(optional), 0x2022)
+    coff = struct.pack("<HHIIIHH", machine, 2 if apart else 1, 0, 0, 0, len(optional), 0x2022)
     header = struct.pack("<8sIIIIIIHHI", b".rdata", len(section), at_address, len(section), at_file, 0, 0, 0, 0,
                          0x40000040)
+    if apart:
+        header += struct.pack("<8sIIIIIIHHI", b".other", len(second), 0x3000, len(second), at_file + len(section), 0, 0,
+                              0, 0, 0x40000040)
     head = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0" + coff + optional + header
-    return head.ljust(at_file, b"\0") + bytes(section)
+    return head.ljust(at_file, b"\0") + bytes(section) + bytes(second)
 
 
 RUNTIME = "a static C runtime (imports {})"
@@ -136,12 +159,17 @@ PROGRAMS = {
     "no-cet-entry": (program(cet=None), False, "lacks: CETCOMPAT."),
     "cet-off": (program(cet=0), False, "lacks: CETCOMPAT."),
     "cet-at-nothing": (program(cet_at=0), False, "lacks: CETCOMPAT."),
+    "cet-after-another": (program(others=(2,)), False, None),
+    "another-alone": (program(cet=None, others=(2,)), False, "lacks: CETCOMPAT."),
     "load-flags": (program(load_flags=0), False, "lacks: DependentLoadFlags 0x800."),
     "load-flags-more": (program(load_flags=0x801), False, "lacks: DependentLoadFlags 0x800."),
     "not-instrumented": (program(guard=0x400), False, "lacks: GuardFlags."),
     "no-function-table": (program(guard=0x100), False, "lacks: GuardFlags."),
     "config-before-guard": (program(config=0x93), False, "lacks: GuardFlags."),
     "config-with-guard": (program(config=0x94), False, None),
+    "config-ends-in-load-flags": (program(config=0x4F), False, "lacks: DependentLoadFlags 0x800, GuardFlags."),
+    "config-ends-after-load-flags": (program(config=0x50), False, "lacks: GuardFlags."),
+    "two-sections": (program(apart=True), False, None),
     "config-before-load-flags": (program(config=0x40), False, "lacks: DependentLoadFlags 0x800, GuardFlags."),
     "no-config": (program(config=0), False, f"lacks: {NO_CONFIG}."),
     "no-config-no-imports": (program(config=0, imports=()), False, f"lacks: {NO_CONFIG}."),
@@ -186,6 +214,7 @@ class CheckFlags(unittest.TestCase):
         cases.append(case("relative", ["good.dll"], False))
         cases.append(case("two-good", ["good.dll", "config-with-guard.dll"], False))
         cases.append(case("good-and-bad", ["good.dll", "nx.dll"], False))
+        cases.append(case("missing", ["missing.dll"], False))
         cls.results = run(folder, cases)
 
     def test_each_program(self):
@@ -198,6 +227,12 @@ class CheckFlags(unittest.TestCase):
 
     def test_a_relative_path(self):
         self.assertEqual(self.results["relative"], {"passed": True, "said": "good.dll has the flags."})
+
+    def test_a_file_that_is_not_there(self):
+        # The script stops where it cannot find it, and does not go on to read nothing.
+        result = self.results["missing"]
+        self.assertFalse(result["passed"], result["said"])
+        self.assertIn("Cannot find path", result["said"])
 
     def test_several_files(self):
         self.assertEqual(self.results["two-good"],
@@ -283,6 +318,8 @@ class OwnFlags(unittest.TestCase):
             case(name, compiler={"said": said, "code": code})
         case("no-pin-file", pin=None)
         case("no-version-pinned", pin='channel = "stable"')
+        case("pin-is-a-folder", pin=None)
+        (folder / "pin-is-a-folder" / "up" / "repo" / "rust-toolchain.toml").mkdir()
         # One home of the user for each pwsh, with a settings file in "user" and "profile" but not in "clean-user".
         for home in ("user", "profile"):
             (folder / home / ".cargo").mkdir(parents=True)
@@ -325,11 +362,20 @@ class OwnFlags(unittest.TestCase):
         self.assertEqual(self.left("from-elsewhere"), set(BUILT) - REMOVED)
         other = self.folder / "from-elsewhere" / "elsewhere" / "target" / "release"
         self.assertEqual({file.name for file in other.iterdir()}, REMOVED)
+        # rustc was asked where the script was started.
+        self.assertEqual(self.results["asked in from-elsewhere"], str(self.folder / "from-elsewhere" / "elsewhere"))
+
+    def test_a_pin_that_cannot_be_read_stops_at_once(self):
+        self.assertFalse(self.results["pin-is-a-folder"]["passed"])
+        self.assertNotIn("does not name a version", self.results["pin-is-a-folder"]["said"])
+        self.assertEqual(self.left("pin-is-a-folder"), set(BUILT))
 
     def test_a_variable_that_is_set_but_empty(self):
-        # Where pwsh does not see an empty variable at all, there is nothing for the script to refuse.
-        if self.results["sees-empty"]["said"] == "True":
-            self.refused("empty-variable", "Unset RUSTFLAGS first.")
+        probe = self.results["sees-empty"]
+        self.assertTrue(probe["passed"], probe["said"])
+        if probe["said"] != "True":
+            self.skipTest("pwsh does not see an empty variable here, so the script has nothing to refuse")
+        self.refused("empty-variable", "Unset RUSTFLAGS first.")
 
     def test_without_builds_nothing_is_removed(self):
         self.assertEqual(self.results["no-builds"], {"passed": True, "said": ""})
