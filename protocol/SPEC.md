@@ -20,7 +20,7 @@ There are two ways for the same text.
 An older version takes `--capabilities` for a file name. So the caller first reads the version resource of the program file and does not ask versions that are not known to support it. The answer may be remembered together with the path, size and time of the program file. What is not listed in `actions` is not offered to the user.
 
 - **Nothing is sent twice.** `--request` is only used while nothing has been sent through the pipe. When an answer stays out after sending, the user is told that there was no answer.
-- **Time**: 5 s for the whole exchange through the pipe, 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
+- **Time**: 5 s for the whole exchange through the pipe, for the caller as for the receiver, which then ends the connection whatever has come, so that nobody can hold it; 1 s for `status` and `search`; 15 s for `--request` with the start of the program, which security software can hold up for seconds. The receiver answers as soon as it has checked the request, and asks its user afterwards.
 - **When `X.exe --request` finds its own program already running**, it passes the request on through the pipe, and lets that process take the front as every caller does (section 7). When that pipe cannot be used for 2 s, it answers with code 7 and opens no second window.
 
 ## 2. The text
@@ -37,7 +37,7 @@ Reading is strict, and the same in every program. The whole text is code 1 when 
 - a number has a fraction or an exponent, is `-0`, or is outside −(2^53−1) to 2^53−1;
 - objects and lists are nested deeper than 8, the outermost counting as 1.
 
-An empty or missing text is code 1 as well.
+An empty or missing text is code 1 as well. Wherever this text counts **characters**, it means Unicode code points.
 
 ## 3. The request
 
@@ -49,7 +49,7 @@ An empty or missing text is code 1 as well.
 
 Further fields belong to the action. Unknown fields are ignored. **A new field that the receiver must understand raises `version`.**
 
-The receiver checks in this order and answers with the first thing that is wrong: length (2), text (1), `request_id` (1), `version` (3), `action` (4), the fields of the action (1), paths (5). A `version` that is missing or not a whole number is code 1. A field with the wrong type is code 1.
+The receiver checks in this order and answers with the first thing that is wrong: a length above the most it takes for any action, 32 MiB if it offers `capture` and else 1 MiB (2); text (1); `request_id` (1); `version` (3); `action` (4); more than 1 MiB although the action is not `capture` (2); the fields of the action (1); paths (5). A `version` that is missing or not a whole number is code 1. A field with the wrong type is code 1.
 
 ## 4. The answer
 
@@ -67,7 +67,7 @@ The receiver checks in this order and answers with the first thing that is wrong
 | 3 | version not supported |
 | 4 | action not supported, or switched off by the user |
 | 5 | path not accepted |
-| 6 | cancelled by the user |
+| 6 | cancelled by the user. Kept for later: in this version nobody waits for the user before answering |
 | 7 | busy, or timed out |
 | 8 | the file or item that is meant does not match or does not exist |
 
@@ -77,20 +77,25 @@ An unknown code is a failure like any other. The numbers are given out here and 
 
 Optional fields are marked with `?`. Lists have 1 to 10,000 entries. Texts have at most 1,000 characters unless something else is said; `text` fields that are searched for are not empty. `line`, `column` and `page` count from 1; **a column counts Unicode code points**, not UTF-16 units.
 
-A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` is the serial number of the volume as 16 and `file_id` the id of the file as 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. All zeros or all `f` mean "not known", the same as leaving them out, and are never compared.
+A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` has 16 and `file_id` 32 lower-case hexadecimal digits. They are text because JSON numbers lose digits. Both come from **one** call of `GetFileInformationByHandleEx` with `FileIdInfo` on a handle of the file, and from no other function, because older ones give shorter numbers that do not agree with these:
+
+- `volume` is `VolumeSerialNumber` written as a 64-bit number, the highest digit first: `0x00000000A1B2C3D4` is `00000000a1b2c3d4`;
+- `file_id` is the 16 bytes of `FileId.Identifier` **in the order in which they stand in memory**, two digits each: the bytes `D2 04 00 … 00` are `d2040000000000000000000000000000`. It is not turned into a number first.
+
+All zeros or all `f` mean "not known", the same as leaving them out. Two files are compared by their identity only when both fields of both are known; else the answer is "not known", never "another file".
 
 | Action | Taken by | Fields |
 |---|---|---|
 | `open` | FastEdit, FastPdf | `files`: files, each with `line`?, `column`?, `page`?. `temporary`?: true keeps them out of recent files, history and the next restore |
 | `compare` | FastEdit, FastPdf | `files`: exactly two, the older first |
 | `merge` | FastPdf | `files` in the order wanted |
-| `word` | FastPdf | `files` to turn into Word documents |
+| `word` | FastPdf | `files` for the window that turns them into Word documents. Only fills in; the user starts it |
 | `batch` | FastPdf | `files` for the batch window |
 | `show` | all | none. Brings the window to the front as it is; what is locked stays locked |
 | `find` | FastFiles, FastPdf, FastRemote | `text`?, `folder`? (not for FastRemote). Opens the search and fills it in, starts nothing |
 | `results` | FastEdit | `text`: what was searched for; `hits`: a list of `{"path", "line", "column", "text"}`; `total`: how many there were; `truncated`: whether some are left out |
 | `replace` | FastEdit | `files`, `search`, `replacement` (may be empty), `regex`?, `match_case`?, `whole_word`?, all false unless given. Only fills in; the user starts it |
-| `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less` |
+| `table` | FastEdit | `path`, `sheet`?, `filters`?: a list of `{"column", "is", "value"}` with `column` from 1 and `is` one of `equal`, `different`, `contains`, `starts`, `greater`, `less`. `value` is always text, may be empty and is given as a user would type it; whether it is compared as a number is for FastEdit to decide and to show |
 | `workspace` | FastEdit, FastFiles, FastRemote | `name`, `folders`?, `files`?, `host_group`? (an id). Each takes what concerns it. When it knows no such name and the request has nothing for it, it changes nothing and answers with code 8. Nothing unsaved is closed, no connection is ended or made |
 | `status` | FastEdit | `files`. `result.states` has one entry for each, in the same order: `closed`, `open`, `dirty` or `unknown` |
 | `moved` | FastEdit | `from`, `to`: files |
@@ -100,7 +105,7 @@ A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` is the 
 | `show_results` | FastNotes | `text`, `x`, `y`, `width`, `height` in pixels of the whole desktop, `x` and `y` may be negative. Shows its own panel there, or moves the one it shows; the answer has no titles and no count |
 | `hide_results` | FastNotes | none. Closes that panel; code 0 also when there is none |
 | `open_item` | FastFiles, FastNotes, FastRemote | `id`. FastFiles only selects it, FastRemote only selects the host. An id that is not known any more is code 8 |
-| `capture` | FastNotes | at least one of `text` (up to 1,000,000 characters), `image`, `files`; and `source`: `{"program", "title"?, "path"?}`. Goes to the inbox only |
+| `capture` | FastNotes | at least one of `text` (up to 1,000,000 characters), `image`, `files`; and `source`: `{"program", "title"?, "path"?}`. Goes to the inbox only. While the notes are locked, see below |
 | `quick_note` | FastNotes | none. Opens the small window for a new note, empty. While the notes are locked it asks for the password first |
 | `lock` | FastNotes, FastVault | none. There is no action to unlock |
 
@@ -112,7 +117,9 @@ A **file** is `{"path": …, "volume"?: …, "file_id"?: …}`. `volume` is the 
 
 **The panel of `show_results`** belongs to the search window of the caller, which sends `hide_results` when that window goes away. FastNotes also closes it by itself as soon as the window in front belongs neither to it nor to the program that asked, so that no notes stay on the screen when the caller has crashed. Locking closes it too.
 
-**`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. The number of bytes must be exactly width × height × 3, so there is never any `=`. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
+**`image`** in `capture` is `{"width", "height", "pixels"}`: pixels from top to bottom without gaps, three bytes each in the order blue, green, red, as base64 without line breaks. `width` and `height` are at least 1. The number of bytes must be exactly width × height × 3, so there is never any `=`; the product is worked out so that it cannot overflow, before memory is reserved for it. There is no file format in it, so nothing has to be unpacked. One screen of 3840 × 2160 fits.
+
+**`capture` while the notes are locked**: what comes is encrypted for the inbox at once and nothing of it is shown. It is never written to a disk unencrypted, also not for a moment or into a log. A FastNotes that cannot do that answers with code 7 and keeps nothing; the caller then says that it was not taken over.
 
 ## 6. Paths
 
@@ -123,9 +130,11 @@ A path must mean the same file for both programs. Windows silently changes some 
 - no part that is empty, `.` or `..`, or that ends with a dot or a space;
 - none of `< > : " | ? *` and no character below U+0020 in a part, a server or a share. So there are no device paths and no streams;
 - no part whose name up to the first dot, without spaces at its end, is a device, in upper or lower case: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM` or `LPT` with one digit or one of `¹ ² ³`;
-- no `@` in the server, which would make Windows use HTTP, and no share named `pipe`, `mailslot` or `IPC$`.
+- no `@` in the server, which would make Windows use HTTP, and no share named `pipe`, `mailslot` or `IPC$`, in upper or lower case.
 
-Whoever is asked to open something on **a server that is not in use** asks the user first, because reaching it already sends a sign-in. This is decided from the text and from the list of connections on this computer, without touching the server. A mapped drive letter counts as its server.
+Every rule for a part holds for the server and the share as well. So `\\.\UNC\…`, `\\.\GLOBALROOT\…` and `\\?\…` are refused as servers named `.` and `?`.
+
+Whoever is about to touch a path from a request on **a server that is not in use** asks the user first, because reaching it already sends a sign-in. That holds for every action, also when it only looks whether something is there or reads its identity. Actions that answer without a window do not ask and do not touch it: `status` says `unknown` unless it can tell from what it has noted, and for `moved` the tab does not follow and counts as kept. This is decided from the text and from the list of connections on this computer, without touching the server. A mapped drive letter counts as its server.
 
 Nothing from a request ever becomes part of a command line.
 
@@ -135,7 +144,8 @@ Nothing from a request ever becomes part of a command line.
 
 **The receiver** makes the pipe
 - as the first one of that name, and gives up when there already is one;
-- with remote clients rejected; access for the current user only, and denied for NETWORK;
+- with remote clients rejected; the current user set as its owner, not left to Windows, which takes the group of administrators for some accounts; access for the current user only, and denied for NETWORK;
+- with an integrity label of its own level, which lets no lower level write;
 - with at most 4 connections at a time, off the thread of its window;
 - and reads the integrity level from the token of the caller. Another level than its own gets no answer.
 
