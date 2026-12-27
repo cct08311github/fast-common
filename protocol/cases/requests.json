@@ -149,6 +149,8 @@
     {"name": "size of a picture that overflows", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"image\":{\"width\":9007199254740991,\"height\":9007199254740991,\"pixels\":\"AAAA\"},\"source\":{\"program\":\"FastHub\"}}"},
     {"name": "source with a bad path", "code": 5, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"text\":\"a\",\"source\":{\"program\":\"FastPdf\",\"path\":\"a.pdf\"}}"},
     {"name": "show", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show\"}"},
-    {"name": "lock with unknown fields", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"reason\":\"a\"}"}
+    {"name": "lock with unknown fields", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"reason\":\"a\"}"},
+    {"name": "hide_results", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"hide_results\"}"},
+    {"name": "quick_note", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"quick_note\"}"}
   ]
 }

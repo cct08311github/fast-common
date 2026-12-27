@@ -36,14 +36,16 @@ pub enum Action {
     Collect(Files),
     Search(Search),
     ShowResults(ShowResults),
+    HideResults {},
     OpenItem(OpenItem),
     Capture(Capture),
+    QuickNote {},
     Lock {},
     Show {},
 }
 
 /// The names of all actions, as they stand in the text.
-pub const ACTIONS: [&str; 20] = [
+pub const ACTIONS: [&str; 22] = [
     "open",
     "compare",
     "merge",
@@ -60,8 +62,10 @@ pub const ACTIONS: [&str; 20] = [
     "collect",
     "search",
     "show_results",
+    "hide_results",
     "open_item",
     "capture",
+    "quick_note",
     "lock",
     "show",
 ];
@@ -318,7 +322,7 @@ impl Action {
                     && a.host_group.as_deref().is_none_or(|g| is_id(g, 128))
             }
             Self::Moved(a) => a.from.is_well_formed() && a.to.is_well_formed(),
-            Self::Reveal(_) | Self::Lock {} | Self::Show {} => true,
+            Self::Reveal(_) | Self::HideResults {} | Self::QuickNote {} | Self::Lock {} | Self::Show {} => true,
             Self::Search(a) => is_term(&a.text) && (1..=20).contains(&a.limit),
             Self::ShowResults(a) => is_term(&a.text) && a.width > 0 && a.height > 0,
             Self::OpenItem(a) => is_id(&a.id, 128),
@@ -355,7 +359,13 @@ impl Action {
             Self::Capture(a) => {
                 a.source.path.as_deref().into_iter().chain(a.files.iter().flatten().map(|f| f.path.as_str())).collect()
             }
-            Self::Search(_) | Self::ShowResults(_) | Self::OpenItem(_) | Self::Lock {} | Self::Show {} => Vec::new(),
+            Self::Search(_)
+            | Self::ShowResults(_)
+            | Self::OpenItem(_)
+            | Self::HideResults {}
+            | Self::QuickNote {}
+            | Self::Lock {}
+            | Self::Show {} => Vec::new(),
         }
     }
 }

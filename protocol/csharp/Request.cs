@@ -31,6 +31,8 @@ public sealed record Request(string Id, RequestAction Action)
         ["show_results"] = Fields.Default.ShowResultsAction,
         ["open_item"] = Fields.Default.OpenItemAction,
         ["capture"] = Fields.Default.CaptureAction,
+        ["hide_results"] = Fields.Default.HideResultsAction,
+        ["quick_note"] = Fields.Default.QuickNoteAction,
         ["lock"] = Fields.Default.LockAction,
         ["show"] = Fields.Default.ShowAction,
     };
@@ -100,6 +102,8 @@ public sealed record Request(string Id, RequestAction Action)
 [JsonSerializable(typeof(ShowResultsAction))]
 [JsonSerializable(typeof(OpenItemAction))]
 [JsonSerializable(typeof(CaptureAction))]
+[JsonSerializable(typeof(HideResultsAction))]
+[JsonSerializable(typeof(QuickNoteAction))]
 [JsonSerializable(typeof(LockAction))]
 [JsonSerializable(typeof(ShowAction))]
 internal sealed partial class Fields : JsonSerializerContext;

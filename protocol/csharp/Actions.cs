@@ -162,6 +162,16 @@ public sealed record CaptureAction(CaptureSource Source, string? Text = null, Ca
     internal override IEnumerable<string> Paths => (Source.Path is { } path ? [path] : Array.Empty<string>()).Concat((Files ?? []).Select(f => f.Path));
 }
 
+public sealed record HideResultsAction : RequestAction
+{
+    internal override bool IsWellFormed => true;
+}
+
+public sealed record QuickNoteAction : RequestAction
+{
+    internal override bool IsWellFormed => true;
+}
+
 public sealed record LockAction : RequestAction
 {
     internal override bool IsWellFormed => true;
