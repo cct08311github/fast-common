@@ -60,6 +60,8 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
 {
     private const string Space = "http://schemas.openxmlformats.org/markup-compatibility/2006";
     private const string Folder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
+    /// <summary>Far more namespaces than a choice of any program requires.</summary>
+    private const int MostRequired = 100;
 
     private sealed class Content
     {
@@ -127,7 +129,17 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
         return true;
     }
 
-    private static string[] Required(XmlReader reader) => (reader.GetAttribute("Requires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    private static string[] Required(XmlReader reader)
+    {
+        var value = reader.GetAttribute("Requires").AsSpan();
+        // One more than allowed: the last range then holds all the rest, and no string is made of it.
+        Span<Range> found = stackalloc Range[MostRequired + 1];
+        var count = value.Split(found, ' ', StringSplitOptions.RemoveEmptyEntries);
+        if (count > MostRequired) throw RefusedException.Damaged;
+        var names = new string[count];
+        for (var i = 0; i < count; i++) names[i] = value[found[i]].ToString();
+        return names;
+    }
 
     private bool Known(XmlReader reader) =>
         Required(reader) is { Length: > 0 } names && names.All(n => reader.LookupNamespace(n) is { } space && known.Contains(space));

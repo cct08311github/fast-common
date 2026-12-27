@@ -428,6 +428,17 @@ public sealed class OfficeTests
             + Alternate($"<mc:Choice xmlns:c='urn:again' Requires='c'/>")));
 
     [Fact]
+    public void A_choice_requires_at_most_100_names()
+    {
+        static string Names(int count) => "  " + string.Join("   ", Enumerable.Range(0, count).Select(i => $"n{i}")) + "   ";
+        Assert.Equal(Enumerable.Range(0, 100).Select(i => $"UnknownForm n{i}"), Noted(Alternate(Choice(Names(100)))));
+        foreach (var count in new[] { 101, 102, 1000 })
+            Assert.Contains("refused Damaged", Blocks.Of(Make.Word(Alternate(Choice(Names(count))))));
+        // A choice after the one that is read is not looked at.
+        Assert.Contains("end 1 None", Blocks.Of(Make.Word(Alternate(Choice("wps") + Choice(Names(101))))));
+    }
+
+    [Fact]
     public void A_long_namespace_is_noted_once_and_fast()
     {
         // As long as a text of an answer can be.

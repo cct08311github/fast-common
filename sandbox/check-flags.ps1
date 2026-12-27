@@ -64,8 +64,9 @@ foreach ($path in $File) {
             # The bit in the header only says what was asked of the linker; the table says that it was done. 0x100 is
             # CF_INSTRUMENTED, 0x400 FUNCTION_TABLE_PRESENT.
             if ($size -lt 0x94 -or ([BitConverter]::ToUInt32($bytes, $at + 0x90) -band 0x500) -ne 0x500) { $missing += 'GuardFlags' }
-        } elseif ($imports -notmatch '^(KERNEL32|ntdll)\.dll$') {
-            $missing += 'DependentLoadFlags 0x800 (no load config)'
+        } else {
+            # Without it Control Flow Guard does not take effect either.
+            $missing += 'DependentLoadFlags 0x800 (no load config)', 'GuardFlags (no load config)'
         }
     } catch {
         throw "$path cannot be checked. $_"

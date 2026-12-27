@@ -64,7 +64,8 @@ numbers!(SectionKind {
 numbers!(LineEnd { 0 None, 1 Lf, 2 CrLf, 3 Cr });
 numbers!(
     /// `UnknownForm` names, once for each part and namespace, a form the reader does not know. With one of it two
-    /// documents are never to be called equal: it says neither where the form stands nor what is in it.
+    /// documents are never to be called equal, nor their cells alone: it says neither where the form stands nor what is
+    /// in it.
     NoteKind { 1 Outside, 2 Macros, 3 Embedded, 4 Joined, 5 Name, 6 Formula, 7 UnknownForm }
 );
 numbers!(CellKind { 0 Empty, 1 Number, 2 Text, 3 Truth, 4 Error, 5 Date });
