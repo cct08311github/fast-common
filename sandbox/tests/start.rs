@@ -1,12 +1,15 @@
 #![cfg(windows)]
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{Read, Seek, Write};
+use std::mem::ManuallyDrop;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
@@ -105,6 +108,40 @@ fn it_does_not_get_the_variables_of_the_user() {
         // Windows puts the folder of the container in place of what was given.
         assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{output}");
     }
+}
+
+/// Only the two pipes are handed over, not whatever else the caller has marked to be inherited.
+#[test]
+fn it_does_not_inherit_other_handles() {
+    // Long and new each time, so that nothing else the program may find under the same number passes for it.
+    let secret: String = (0..4).map(|i| format!("{:016x}", RandomState::new().hash_one(i))).collect();
+    let path = child().with_file_name(format!("inherit-{}.txt", std::process::id()));
+    std::fs::write(&path, &secret).unwrap();
+    let mut file = File::open(&path).unwrap();
+    let handle = file.as_raw_handle();
+    // SAFETY: the handle is open.
+    let marked = unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    assert_ne!(marked, 0);
+
+    // The number does lead to the content where the handle is.
+    // SAFETY: open, and left open: `file` closes it.
+    let same = ManuallyDrop::new(unsafe { File::from_raw_handle(handle) });
+    let mut read = String::new();
+    (&*same).read_to_string(&mut read).unwrap();
+    assert_eq!(read, secret);
+
+    for kind in [Kind::Strict, Kind::Ordinary] {
+        // A handle that is inherited shares the position in the file.
+        file.rewind().unwrap();
+        let order = format!("peek\n{}\n", handle as usize);
+        let (code, output) = run("Fast.Test.Inherit", kind, order.as_bytes());
+        let output = String::from_utf8_lossy(&output);
+        println!("{kind:?}: {code:#X}");
+        assert!(output.starts_with("reading\n"), "{kind:?}: {code:#X} {output}");
+        assert!(!output.contains(&secret), "{kind:?}");
+    }
+    drop(file);
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

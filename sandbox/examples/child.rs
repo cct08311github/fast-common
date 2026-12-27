@@ -31,6 +31,13 @@ fn main() {
         }
         "leave" => std::fs::write(line(&mut input), "something").unwrap(),
         "look" => print!("{}", std::fs::read_to_string(line(&mut input)).unwrap_or("nothing".into())),
+        // Reads through a handle of the program that started this one, by its number. The first line shows that it got
+        // this far: a number that stands for nothing here ends the program.
+        "peek" => {
+            let handle = line(&mut input).parse().unwrap();
+            println!("reading");
+            print!("{}", peek(handle));
+        }
         "load" => {
             for name in line(&mut input).split(' ') {
                 println!("{name} {}", load(name));
@@ -38,6 +45,22 @@ fn main() {
         }
         _ => std::process::exit(3),
     }
+}
+
+/// What can be read there, or nothing.
+#[cfg(windows)]
+fn peek(handle: usize) -> String {
+    use std::os::windows::io::FromRawHandle;
+    // SAFETY: only read from, and never closed here.
+    let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(handle as _) });
+    let mut all = [0; 64];
+    let count = (&*file).read(&mut all).unwrap_or(0);
+    String::from_utf8_lossy(&all[..count]).into_owned()
+}
+
+#[cfg(not(windows))]
+fn peek(_: usize) -> String {
+    String::new()
 }
 
 /// 0, or the error number of Windows.

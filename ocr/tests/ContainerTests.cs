@@ -54,6 +54,31 @@ public sealed class ContainerTests(ITestOutputHelper log)
         finally { Isolated.Forget(name); }
     }
 
+    /// <summary>The ready message is all that comes, so its length is the least that the caller can allow.</summary>
+    [Theory]
+    [InlineData(ContainerKind.Strict)]
+    [InlineData(ContainerKind.Ordinary)]
+    public async Task Output_beyond_the_most_allowed_is_not_success(ContainerKind kind)
+    {
+        var folder = Folder();
+        var name = "Fast.Test.Ocr.Most." + kind;
+        async Task<Outcome> UpTo(int most)
+        {
+            using var program = Isolated.Start(Path.Combine(folder, "FastOcr.exe"), name, kind, 2L << 30, folder);
+            return await program.Exchange(ReadOnlyMemory<byte>.Empty, most, Patience);
+        }
+        try
+        {
+            var enough = await UpTo(Ready.Length);
+            Assert.Equal(0u, enough.Code);
+            Assert.Equal(Ready, enough.Output);
+            var cut = await UpTo(Ready.Length - 1);
+            Assert.Null(cut.Code);
+            Assert.True(cut.Output.Length < Ready.Length, $"{cut.Output.Length} bytes");
+        }
+        finally { Isolated.Forget(name); }
+    }
+
     [Theory]
     [InlineData(ContainerKind.Strict)]
     [InlineData(ContainerKind.Ordinary)]
