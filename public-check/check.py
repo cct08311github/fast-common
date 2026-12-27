@@ -289,7 +289,8 @@ def decoded(content):
     if b"\0" in content[:8000]:
         # Text inside programs and images: Windows stores it as UTF-16 at either offset.
         texts += [content.decode("utf-16-le", "replace"), content[1:].decode("utf-16-le", "replace")]
-    elif "\ufffd" in texts[0]:
+    elif texts[0].encode() != content:
+        # Not UTF-8. A UTF-8 file may hold the replacement character itself, so that is no sign of it.
         texts += [content.decode(name, "replace") for name in ("cp950", "gb18030")]
     return texts
 

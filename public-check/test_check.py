@@ -151,6 +151,12 @@ class Push(Repository):
                 self.refused("private-term 1: a.txt:1", **terms)
                 self.git("reset", "-q", "--hard", "origin/main")
 
+    def test_the_replacement_character_is_still_utf8(self):
+        text = "不信任\n\ufffd"
+        self.assertIn("涓", text.encode().decode("gb18030", "replace"))
+        self.commit({"a.txt": text})
+        self.passes(FAST_PRIVATE_TERMS="涓")
+
     def test_office_files(self):
         def package(name, parts):
             file = self.repo / name
