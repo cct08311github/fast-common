@@ -21,6 +21,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     /// <summary>Which limits were reached although reading went on.</summary>
     public Reached Reached { get; private set; }
 
+    private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text));
+
     public void Read(string main)
     {
         var links = Links.Of(package, main, limits);
@@ -49,8 +51,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         foreach (var (_, part) in Links.Of(package, main, limits).Inside(package, "connections").Take(1))
         {
             var name = "";
+            var forms = Forms();
             Xml.Read(package, part, limits, reader =>
             {
+                if (forms.Skips(reader)) return;
                 if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
                 if (reader.LocalName == "connection") name = reader.GetAttribute("name") ?? "";
                 foreach (var attribute in (ReadOnlySpan<string>)["connection", "command", "serverCommand", "url", "sourceFile", "odcFile"])
@@ -65,6 +69,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var names = new List<string>();
         StringBuilder? defined = null;
         var root = true;
+        // Excel names the folder of the file in a choice without a fallback, which is nothing to tell of.
+        var forms = new Alternatives(_ => { });
         Xml.Read(package, part, limits, reader =>
         {
             if (root && reader.NodeType == XmlNodeType.Element)
@@ -72,6 +78,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 if (!reader.Is("workbook", S)) throw new RefusedException(Refusal.Unknown);
                 root = false;
             }
+            if (forms.Skips(reader)) return;
             if (reader.NodeType == XmlNodeType.Element && reader.NamespaceURI == S)
             {
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
@@ -94,9 +101,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var own = new Dictionary<int, string>();
         var used = new List<int>();
         var inCells = false;
+        var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
-            if (reader.NamespaceURI != S) return;
+            if (forms.Skips(reader) || reader.NamespaceURI != S) return;
             if (reader.LocalName == "cellXfs") inCells = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
             if (reader.NodeType != XmlNodeType.Element) return;
             if (reader.LocalName == "numFmt") own[Xml.Number(reader.GetAttribute("numFmtId"))] = reader.GetAttribute("formatCode") ?? "";
@@ -121,9 +129,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var text = new TextOfItem();
         var full = false;
+        var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
-            if (full || !text.Take(reader, "si")) return;
+            if (full || forms.Skips(reader) || !text.Take(reader, "si")) return;
             var value = answer.Cut(text.Take());
             if (_shared.WrittenCount + (long)value.Length > limits.SharedTexts)
             {
@@ -140,8 +149,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         answer.Section(SectionKind.Comments, sheet);
         var text = new TextOfItem();
         var place = "";
+        var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
+            if (forms.Skips(reader)) return;
             if (reader.NodeType == XmlNodeType.Element && reader.Is("comment", S)) place = reader.GetAttribute("ref") ?? "";
             if (text.Take(reader, "comment")) answer.Paragraph([new(RunMarks.Reference, place), new(RunMarks.None, text.Take())]);
         });
@@ -151,30 +162,42 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var row = new List<RowCell>();
         var (hidden, ranges) = (new bool[Columns + 1], 0);
-        var shared = new Dictionary<string, string>();
+        // The originals of shared formulas by their id; null when two cells claim to be it.
+        var shared = new Dictionary<string, (string Text, int Row, int Column)?>();
         var (number, rowHidden, column, style) = (0, false, 0, 0);
         var (kind, value, formula, inner) = ("", new StringBuilder(), new StringBuilder(), new TextOfItem());
         StringBuilder? into = null;
         string? sharedId = null;
-        var (hasValue, inCell) = (false, false);
+        var (isShared, hasRange) = (false, false);
+        var (hasValue, inCell, inRow) = (false, false, false);
+        // What the cell has had already, and the length of its own text.
+        var (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
+        var forms = Forms();
 
         void EndCell()
         {
             inCell = false;
+            if (inline > 0 && value.Length > inline) throw RefusedException.Damaged;
             var text = formula.ToString();
             var marks = hidden[column] ? CellMarks.HiddenColumn : 0;
-            if (sharedId is not null)
+            var from = (Row: 0, Column: 0);
+            // A range claims to be the original, also without a text: then nobody can tell for this id.
+            if (isShared && hasRange && sharedId is not null) shared[sharedId] = text.Length > 0 && !shared.ContainsKey(sharedId) ? (text, number, column) : null;
+            if (isShared && text.Length == 0)
             {
-                if (text.Length > 0) shared.TryAdd(sharedId, text);
-                else if (shared.TryGetValue(sharedId, out var original)) (text, marks) = (original, marks | CellMarks.SharedFormula);
+                // Also without a known original the cell is said to have a formula: it must not look like a plain value.
+                marks |= CellMarks.SharedFormula;
+                if (sharedId is not null && shared.GetValueOrDefault(sharedId) is { } original) (text, from) = (original.Text, (original.Row, original.Column));
             }
-            if (!hasValue && text.Length == 0) return;
+            var taken = marks.HasFlag(CellMarks.SharedFormula);
+            if (!hasValue && text.Length == 0 && !taken) return;
             if (++_cells > limits.Answer.Cells) throw new ReachedException(Reached.Cells);
-            row.Add(MakeCell(column, kind, value.ToString(), text, marks, style));
+            row.Add(MakeCell(column, taken && !hasValue ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column });
         }
 
         Xml.Read(package, part, limits, reader =>
         {
+            if (forms.Skips(reader)) return;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
                 if (into is not null) into.Append(reader.Value);
@@ -192,43 +215,78 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 case "row":
                     if (start)
                     {
+                        if (inRow) throw RefusedException.Damaged;
                         // Numbers may be left out and then go on from the last one.
                         var next = Xml.Number(reader.GetAttribute("r"), number + 1);
                         if (next <= number || next > Rows) throw RefusedException.Damaged;
                         (number, rowHidden, column) = (next, Xml.IsTrue(reader.GetAttribute("hidden")), 0);
                         row.Clear();
                     }
+                    inRow = start && !empty;
                     if ((!start || empty) && row.Count > 0) answer.SheetRow(number, rowHidden, row);
                     break;
                 case "c":
                     if (start)
                     {
+                        if (!inRow || inCell) throw RefusedException.Damaged;
                         var at = reader.GetAttribute("r") is { } place ? ColumnOf(place, number) : column + 1;
                         if (at <= column || at > Columns) throw RefusedException.Damaged;
                         (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Xml.Number(reader.GetAttribute("s")), null, false, true);
+                        (isShared, hasRange) = (false, false);
+                        (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
                         value.Clear();
                         formula.Clear();
                     }
                     if (!start || empty) EndCell();
                     break;
                 case "v" when inCell:
+                    if (start && hasV) throw RefusedException.Damaged;
                     into = start && !empty ? value : null;
-                    hasValue = true;
+                    (hasValue, hasV) = (true, true);
                     break;
                 case "f" when inCell:
-                    if (start && reader.GetAttribute("t") == "shared") sharedId = reader.GetAttribute("si");
+                    if (start && hasFormula) throw RefusedException.Damaged;
+                    hasFormula = true;
+                    if (start && reader.GetAttribute("t") is { } form)
+                    {
+                        if (form == "shared") (isShared, sharedId, hasRange) = (true, reader.GetAttribute("si"), reader.GetAttribute("ref") is not null);
+                        else if (form != "normal") answer.Note(NoteKind.Formula, SpecialFormula(reader, column, number));
+                    }
                     into = start && !empty ? formula : null;
                     break;
                 case "mergeCell" when start: answer.Note(NoteKind.Joined, reader.GetAttribute("ref") ?? ""); break;
                 default:
+                    if (inCell && start && reader.LocalName == "is")
+                    {
+                        if (hasIs) throw RefusedException.Damaged;
+                        hasIs = true;
+                    }
                     if (inCell && inner.Take(reader, "is"))
                     {
-                        value.Append(inner.Take());
+                        var own = inner.Take();
+                        inline = own.Length;
+                        value.Append(own);
                         hasValue = true;
                     }
                     break;
             }
         });
+    }
+
+    /// <summary>What a formula of a special kind says about itself, which its text alone does not tell.</summary>
+    private static string SpecialFormula(XmlReader reader, int column, int row)
+    {
+        var note = new StringBuilder();
+        for (; column > 0; column = (column - 1) / 26) note.Insert(0, (char)('A' + (column - 1) % 26));
+        note.Append(row);
+        foreach (var name in (ReadOnlySpan<string>)["t", "ref", "dt2D", "dtr", "r1", "r2", "del1", "del2", "aca"])
+        {
+            if (reader.GetAttribute(name) is not { } value) continue;
+            // With these in a value, two different formulas could give the same note.
+            if (value.Any(c => c == '=' || char.IsWhiteSpace(c))) throw RefusedException.Damaged;
+            note.Append(' ').Append(name).Append('=').Append(value);
+        }
+        return note.ToString();
     }
 
     private RowCell MakeCell(int column, string kind, string value, string formula, CellMarks marks, int style)
@@ -263,7 +321,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     private sealed class TextOfItem
     {
         private readonly StringBuilder _text = new();
-        private bool _inText, _inHelp;
+        private bool _inItem, _inText, _inHelp;
 
         /// <summary>True at the end of the element <paramref name="item"/>.</summary>
         public bool Take(XmlReader reader, string item)
@@ -275,7 +333,10 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 return false;
             }
             if (reader.NamespaceURI != S) return false;
-            if (reader.LocalName == "t") _inText = start && !reader.IsEmptyElement;
+            // A text outside of an item, or an item inside another, would let the text of one reach the next.
+            if (start && (reader.LocalName == item ? _inItem : reader.LocalName == "t" && !_inItem)) throw RefusedException.Damaged;
+            if (reader.LocalName == item) _inItem = start && !reader.IsEmptyElement;
+            else if (reader.LocalName == "t") _inText = start && !reader.IsEmptyElement;
             else if (reader.LocalName == "rPh") _inHelp = start && !reader.IsEmptyElement;
             return reader.LocalName == item && (!start || reader.IsEmptyElement);
         }

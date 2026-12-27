@@ -25,7 +25,7 @@ internal static class Blocks
         SectionBlock b => $"{b.Kind} {(int)b.Marks} {b.Name}".TrimEnd(' '),
         ParagraphBlock b => $"p{b.Level}.{b.Depth}.{(int)b.End} {Runs(b.Runs)}".TrimEnd(' '),
         TableRowBlock b => $"tr{(b.First ? 1 : 0)} {string.Join(" | ", b.Cells.Select(Runs))}",
-        SheetRowBlock b => $"row {b.Number} {(b.Hidden ? 1 : 0)} {string.Join(" | ", b.Cells.Select(c => $"{c.Column}:{c.Kind}{(int)c.Marks} f{c.Format} '{c.Value}' ={c.Formula} ~{c.Shown}"))}",
+        SheetRowBlock b => $"row {b.Number} {(b.Hidden ? 1 : 0)} {string.Join(" | ", b.Cells.Select(c => $"{c.Column}:{c.Kind}{(int)c.Marks} f{c.Format} '{c.Value}' ={c.Formula} ~{c.Shown}{From(c)}"))}",
         FormatsBlock b => $"formats {string.Join(" | ", b.Formats)}",
         PartBlock b => $"part {(b.Read ? 1 : 0)} {b.Size} {b.Sha256[..8]} {b.Name}",
         NoteBlock b => $"{b.Kind} {b.Text}",
@@ -33,6 +33,16 @@ internal static class Blocks
         RefusedBlock b => $"refused {b.Reason}",
         _ => throw new InvalidDataException(),
     };
+
+    /// <summary>Where a formula is taken from, "?" when nobody can tell.</summary>
+    private static string From(Cell cell)
+    {
+        if (!cell.Marks.HasFlag(CellMarks.SharedFormula)) return "";
+        if (cell.TakenFrom is not var (row, column)) return " <?";
+        var letters = "";
+        for (; column > 0; column = (column - 1) / 26) letters = (char)('A' + (column - 1) % 26) + letters;
+        return $" <{letters}{row}";
+    }
 
     private static string Runs(IReadOnlyList<Run> runs) => string.Concat(runs.Select(r => r.Marks == RunMarks.None ? r.Text : $"<{r.Marks}:{r.Text}>"));
 }
@@ -67,9 +77,9 @@ internal static class Make
     public static string WordPart(string root, string content) =>
         $"<w:{root} xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main' xmlns:r='{Office}' xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:wps='http://schemas.microsoft.com/office/word/2010/wordprocessingShape' xmlns:new='urn:new'>{content}</w:{root}>";
 
-    public static byte[] Workbook(string sheet, string shared = "", string styles = "", string properties = "", string names = "", string? links = null, params (string Name, string Content)[] more) => Zip(
+    public static byte[] Workbook(string sheet, string shared = "", string styles = "", string properties = "", string names = "", string? links = null, string before = "", params (string Name, string Content)[] more) => Zip(
         [("_rels/.rels", Links("r1 officeDocument xl/workbook.xml")),
-        ("xl/workbook.xml", Sheet("workbook", $"<workbookPr {properties}/><sheets><sheet name='一' sheetId='1' r:id='r1'/><sheet name='二' sheetId='2' state='veryHidden' r:id='r2'/></sheets><definedNames>{names}</definedNames>")),
+        ("xl/workbook.xml", Sheet("workbook", $"{before}<workbookPr {properties}/><sheets><sheet name='一' sheetId='1' r:id='r1'/><sheet name='二' sheetId='2' state='veryHidden' r:id='r2'/></sheets><definedNames>{names}</definedNames>")),
         ("xl/_rels/workbook.xml.rels", Links("r1 worksheet worksheets/sheet1.xml", "r2 worksheet worksheets/sheet2.xml", "r3 sharedStrings sharedStrings.xml", "r4 styles styles.xml", links ?? "r8 none none.xml")),
         ("xl/sharedStrings.xml", Sheet("sst", shared)), ("xl/styles.xml", Sheet("styleSheet", styles)),
         ("xl/worksheets/sheet1.xml", Sheet("worksheet", sheet)), ("xl/worksheets/sheet2.xml", Sheet("worksheet", "<sheetData/>")), .. more]);

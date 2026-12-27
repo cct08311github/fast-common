@@ -19,7 +19,7 @@ public enum SectionMarks : byte { None = 0, Hidden = 1, VeryHidden = 2 }
 
 public enum LineEnd : byte { None = 0, Lf = 1, CrLf = 2, Cr = 3 }
 
-public enum NoteKind : byte { Outside = 1, Macros, Embedded, Joined, Name }
+public enum NoteKind : byte { Outside = 1, Macros, Embedded, Joined, Name, Formula, UnknownForm }
 
 [Flags]
 public enum RunMarks : ushort { None = 0, Inserted = 1, Deleted = 2, Hidden = 4, FieldCode = 8, LinkTarget = 16, Unreadable = 32, Reference = 64 }
@@ -53,7 +53,11 @@ public readonly record struct Run(RunMarks Marks, string Text);
 /// <param name="Column">From 1.</param>
 /// <param name="Format">An index into the last <see cref="FormatsBlock"/>, which is checked.</param>
 /// <param name="Shown">Empty when <paramref name="Value"/> is shown as it is. Never compare this.</param>
-public readonly record struct Cell(int Column, CellKind Kind, CellMarks Marks, int Format, string Value, string Formula, string Shown);
+/// <param name="TakenFrom">
+/// The cell the formula is taken from. Null without <see cref="CellMarks.SharedFormula"/>, and with it when that cell cannot
+/// be told: such a cell is equal to none, also not to one that looks the same.
+/// </param>
+public readonly record struct Cell(int Column, CellKind Kind, CellMarks Marks, int Format, string Value, string Formula, string Shown, (int Row, int Column)? TakenFrom);
 
 /// <summary>One block of the answer. All of it comes from the document and is as untrusted as that.</summary>
 public abstract record Block;

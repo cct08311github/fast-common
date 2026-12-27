@@ -59,9 +59,147 @@ public sealed class OfficeTests
             ["formats General | yyyy\"年\"m\"月\" | 0.00%", "Name total = 一!$A$1", "Sheet 0 一",
              "row 2 1 1:Text0 f0 '好的' = ~ | 3:Number1 f1 '45000' = ~2023-03-15 | 5:Number0 f2 '0.125' =1/8 ~12.50%",
              "row 3 0 1:Number0 f0 '1' =B3+1 ~ | 2:Text0 f0 'own' = ~",
-             "row 4 0 1:Number2 f0 '2' =B3+1 ~ | 2:Truth0 f0 '1' = ~TRUE | 3:Error1 f0 '#N/A' = ~ | 4:Text1 f0 'a' =\"a\" ~",
+             "row 4 0 1:Number2 f0 '2' =B3+1 ~ <A3 | 2:Truth0 f0 '1' = ~TRUE | 3:Error1 f0 '#N/A' = ~ | 4:Text1 f0 'a' =\"a\" ~",
              "Joined A2:B2", "Sheet 2 二"],
             Content(Make.Workbook(sheet, "<si><t>x</t></si><si><r><t>好</t></r><r><t>的</t></r><rPh><t>help</t></rPh></si>", styles, names: "<definedName name='total'>一!$A$1</definedName>"), "Workbook 0 0"));
+    }
+
+    private static string[] Sheet(string rows) => [.. Content(Make.Workbook($"<sheetData>{rows}</sheetData>"), "Workbook").Where(l => l.StartsWith("row ") || l.StartsWith("Formula "))];
+
+    private static string Original(string place, string formula, string id = "0") => $"<c r='{place}'><f t='shared' ref='{place}' si='{id}'>{formula}</f><v>1</v></c>";
+
+    private static string User(string place, string id = "0") => $"<c r='{place}'><f t='shared' si='{id}'/><v>1</v></c>";
+
+    [Fact]
+    public void A_shared_formula_says_where_it_is_taken_from()
+    {
+        // Not moved, and also a user with its start and end apart.
+        Assert.Equal(["row 1 0 28:Number0 f0 '1' =A1+1 ~", "row 2 0 1:Number2 f0 '1' =A1+1 ~ <AB1 | 2:Number2 f0 '1' =A1+1 ~ <AB1"],
+            Sheet($"<row>{Original("AB1", "A1+1")}</row><row>{User("A2")}<c><f t='shared' si='0'></f><v>1</v></c></row>"));
+        // A second original: nobody can tell for the cells after it.
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number0 f0 '1' =Y ~ | 4:Number2 f0 '1' = ~ <? | 5:Number0 f0 '1' =Z ~ | 6:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row>{Original("A1", "X")}{User("B1")}{Original("C1", "Y")}{User("D1")}{Original("E1", "Z")}{User("F1")}</row>"));
+        // The original comes after its user.
+        Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~"], Sheet($"<row>{User("A1")}{Original("B1", "X")}</row>"));
+        // Without an id on either side.
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
+            Sheet("<row><c><f t='shared' ref='A1'>X</f><v>1</v></c><c><f t='shared'/><v>1</v></c></row>"));
+        // Without a value and without an original it is still a cell, whatever kind it claims.
+        Assert.Equal(["row 1 0 1:Empty2 f0 '' = ~ <? | 2:Empty2 f0 '' = ~ <? | 3:Empty2 f0 '' = ~ <?"],
+            Sheet("<row><c><f t='shared' si='0'/></c><c t='s'><f t='shared'/></c><c t='str'><f t='shared' si='1'/></c></row>"));
+        // A text without a range is that of the cell alone.
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row><c><f t='shared' si='0'>X</f><v>1</v></c>{User("B1")}</row>"));
+        // A range without a text claims to be the original all the same: before the real one, after it, and alone.
+        const string Claim = "<c><f t='shared' ref='A1' si='0'/><v>1</v></c>";
+        Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~ | 3:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row>{Claim}{Original("B1", "X")}{User("C1")}</row>"));
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number2 f0 '1' = ~ <? | 4:Number2 f0 '1' = ~ <?"],
+            Sheet($"<row>{Original("A1", "X")}{User("B1")}{Claim}{User("D1")}</row>"));
+    }
+
+    [Fact]
+    public void Formulas_of_a_special_kind_are_noted()
+    {
+        Assert.Equal(["Formula B2 t=array ref=B2:B4 aca=1", "Formula C2 t=dataTable ref=C2 dt2D=1 dtr=0 r1=A1 r2=A2 del1=0 del2=1", "row 2 0 2:Number0 f0 '1' =A1:A3 ~ | 4:Number0 f0 '1' =B ~"],
+            Sheet("<row r='2'><c r='B2'><f aca='1' ref='B2:B4' t='array'>A1:A3</f><v>1</v></c><c><f del2='1' del1='0' r2='A2' r1='A1' dtr='0' dt2D='1' ref='C2' t='dataTable'/></c><c><f t='normal'>B</f><v>1</v></c></row>"));
+    }
+
+    [Theory]
+    [InlineData("<c><v>1</v></c>", "<c t='str'><v>1</v></c>")]
+    [InlineData("<c><f>A1</f><v>1</v></c>", "<c><f t='array' ref='A1'>A1</f><v>1</v></c>")]
+    [InlineData("<c><f t='dataTable' ref='A1' r1='B1'/><v>1</v></c>", "<c><f t='dataTable' ref='A1' r1='B2'/><v>1</v></c>")]
+    [InlineData("<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' ref='B1' si='1'>X</f></c><c><f t='shared' si='0'/></c>",
+        "<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' ref='B1' si='1'>X</f></c><c><f t='shared' si='1'/></c>")]
+    public void Different_cells_do_not_look_the_same(string one, string other) => Differ(Make.Workbook($"<sheetData><row>{one}</row></sheetData>"), Make.Workbook($"<sheetData><row>{other}</row></sheetData>"));
+
+    [Fact]
+    public void Different_workbooks_do_not_look_the_same()
+    {
+        const string sheet = "<sheetData><row><c><v>1</v></c></row></sheetData>";
+        Differ(Make.Workbook(sheet), Make.Workbook(sheet, properties: "date1904='1'"));
+        Differ(Make.Workbook(sheet, styles: "<cellXfs><xf numFmtId='9'/></cellXfs>"), Make.Workbook(sheet, styles: "<cellXfs><xf numFmtId='10'/></cellXfs>"));
+    }
+
+    /// <summary>Without the parts, whose sums differ anyway.</summary>
+    private static void Differ(byte[] one, byte[] other)
+    {
+        var (a, b) = (Blocks.Of(one).Where(l => !l.StartsWith("part ")).ToList(), Blocks.Of(other).Where(l => !l.StartsWith("part ")).ToList());
+        Assert.Equal(["end 1 None", "end 1 None"], [a[^1], b[^1]]);
+        Assert.NotEqual(a, b);
+    }
+
+    private const string Unknowns = "<mc:AlternateContent xmlns:x='urn:x' xmlns:y='urn:y'><mc:Choice Requires='x y'><mc:AlternateContent><mc:Choice Requires='x'/></mc:AlternateContent></mc:Choice><mc:Choice Requires='gone x'/><mc:Choice/></mc:AlternateContent>";
+
+    [Fact]
+    public void Only_unknown_forms_are_noted()
+    {
+        const string word = "<w:p><w:r><w:t>a</w:t></w:r>" + Unknowns + "<w:r><w:t>b</w:t></w:r></w:p>";
+        const string quiet = "<mc:AlternateContent/><mc:AlternateContent><mc:Choice Requires='new'/><mc:Fallback/></mc:AlternateContent>";
+        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "p0.0.0 ab"], Content(Make.Word(word + quiet), "Word"));
+        Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "tr1 c"],
+            Content(Make.Word($"<w:tbl><w:tr><w:tc>{Unknowns}<w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"), "Word"));
+
+        var slide = Make.Slide("sld", Unknowns.Replace("<mc:AlternateContent xmlns:x", "<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:x"));
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")), ("ppt/slides/slide1.xml", slide));
+        Assert.Equal(["Slide 0 1", "UnknownForm urn:x urn:y gone"], Content(file, "Slides"));
+    }
+
+    [Theory]
+    [InlineData((byte)1)]
+    [InlineData((byte)2)]
+    public void Many_cells_with_one_long_text_fill_a_block(byte mode)
+    {
+        var row = string.Concat(Enumerable.Repeat("<c t='s'><v>0</v></c>", 40));
+        var lines = Blocks.Of(Make.Workbook($"<sheetData><row>{row}</row></sheetData>", $"<si><t>{new string('a', Limits.TextLength)}</t></si>"), mode);
+        Assert.Equal("end 0 Answer", lines[^1]);
+        Assert.DoesNotContain(lines, l => l.StartsWith("row "));
+    }
+
+    [Fact]
+    public void A_block_has_at_most_32_MiB()
+    {
+        const int full = 33, frame = 9, cell = 22;
+        var text = new byte[Limits.TextLength];
+        text.AsSpan().Fill((byte)'a');
+        var rest = Answer.Longest - frame - (full + 1) * cell - full * text.Length;
+
+        List<RowCell> Row(int last) => [.. Enumerable.Range(1, full + 1).Select(c => new RowCell(c, CellKind.Text, 0, 0, text.AsMemory(0, c > full ? last : text.Length), "", ""))];
+
+        var output = new MemoryStream();
+        var answer = new Answer(output, Limits.ToShow);
+        answer.Ready();
+        answer.Document(DocumentKind.Workbook);
+        answer.Formats(["General"]);
+        var before = output.Length;
+        Assert.Equal(Reached.Answer, Assert.Throws<ReachedException>(() => answer.SheetRow(1, false, Row(rest + 1))).Limit);
+        Assert.Equal(before, output.Length);
+        answer.SheetRow(1, false, Row(rest));
+        Assert.Equal(before + 5 + Answer.Longest, output.Length);
+        answer.End(true, Reached.None);
+        Assert.Equal(full + 1, DocumentAnswer.Read(output.ToArray(), Purpose.Show, 0).OfType<SheetRowBlock>().Single().Cells.Count);
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 2, 1, 0, 0, 1, 0, 0, 0, 7 })] // another version
+    [InlineData(new byte[] { 1, 1, 0, 1, 1, 0, 0, 0, 7 })] // the byte that is 0
+    [InlineData(new byte[] { 1, 1, 0, 0, 2, 0, 0, 0, 7 })] // less than claimed
+    [InlineData(new byte[] { 1, 1, 0, 0, 1, 0, 0, 0, 7, 7 })] // more than claimed
+    public void Wrong_input_gets_only_ready(byte[] input)
+    {
+        var output = new MemoryStream();
+        Assert.False(Document.Read(new MemoryStream(input), output));
+        Assert.Equal([1, 1, 0, 0, 0, 1], output.ToArray());
+    }
+
+    [Fact]
+    public void A_document_that_claims_to_be_too_large_is_refused()
+    {
+        var output = new MemoryStream();
+        Assert.True(Document.Read(new MemoryStream([1, 1, 0, 0, .. BitConverter.GetBytes(Limits.Document + 1)]), output));
+        Assert.Equal(["ready 1", "refused TooLarge", "end 0 None"], Blocks.Lines(output.ToArray()));
     }
 
     [Theory]
@@ -136,7 +274,94 @@ public sealed class OfficeTests
     [InlineData("<row r='2'><c r='A2' t='s'><v>9</v></c></row>")]
     [InlineData("<row r='2'><c r='ZZZ2'/></row>")]
     [InlineData("<row r='9999999'/>")]
+    [InlineData("<c><v>1</v></c>")]
+    [InlineData("<row r='1'/><c r='A1'><v>1</v></c>")]
+    [InlineData("<row><c/></row><c><v>1</v></c>")]
+    [InlineData("<row><c><c/></c></row>")]
+    [InlineData("<row><row/></row>")]
+    [InlineData("<row><c><row r='5'/></c></row>")]
+    [InlineData("<row><c><f>A</f><f>B</f></c></row>")]
+    [InlineData("<row><c><f/><f t='shared' si='0'/></c></row>")]
+    [InlineData("<row><c><v>1</v><v>2</v></c></row>")]
+    [InlineData("<row><c><v/><v/></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is/><is/></c></row>")]
+    [InlineData("<row><c t='inlineStr'><v>1</v><is><t>a</t></is></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><t>a</t></is><v>1</v></c></row>")]
+    [InlineData("<row><c><f t='array' ref='A1 dt2D=1'/></c></row>")]
+    [InlineData("<row><c><f t='dataTable' r1='a=b'/></c></row>")]
+    [InlineData("<row><c><f t='dataTable' r2='&#9;'/></c></row>")]
+    [InlineData("<row><c><f t='array' aca='&#160;'/></c></row>")]
+    [InlineData("<row><c><f t='a b'/></c></row>")]
+    [InlineData("<row><c><t>x</t></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is/><t/></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><is/></is></c></row>")]
     public void Refused_sheets(string rows) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData>{rows}</sheetData>")));
+
+    [Theory]
+    [InlineData("<v/><is><t>a</t></is>", "Text0 f0 'a'")]
+    [InlineData("<is><t>a</t></is><v></v>", "Text0 f0 'a'")]
+    [InlineData("<v>a</v><is/>", "Text0 f0 'a'")]
+    public void One_value_beside_an_empty_one(string content, string cell) => Assert.Equal([$"row 1 0 1:{cell} = ~"], Sheet($"<row><c t='inlineStr'>{content}</c></row>"));
+
+    private const string Compatibility = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:x='urn:x'";
+
+    /// <summary>A choice that nobody here knows, with or without something to read instead.</summary>
+    private static string Forms(string choice, string? fallback = null) =>
+        $"<mc:AlternateContent {Compatibility}><mc:Choice Requires='x'>{choice}</mc:Choice>{(fallback is null ? "" : $"<mc:Fallback>{fallback}</mc:Fallback>")}</mc:AlternateContent>";
+
+    [Fact]
+    public void Forms_in_sheets()
+    {
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' = ~"], Sheet(Forms("<row r='1'><c><v>9</v></c></row><row r='2'/>", "<row r='1'><c><v>1</v></c></row>")));
+        var lines = Content(Make.Workbook($"<sheetData><row><c><v>1{Forms("2")}</v>{Forms("<f>A1</f>")}</c></row></sheetData>"), "Workbook");
+        Assert.Equal(["formats General", "Sheet 0 一", "UnknownForm urn:x", "UnknownForm urn:x", "row 1 0 1:Number0 f0 '1' = ~", "Sheet 2 二"], lines);
+    }
+
+    [Fact]
+    public void Forms_in_the_other_parts_of_a_workbook()
+    {
+        static string Item(string text) => $"<si><t>{text}</t></si>";
+        static string Style(int format) => $"<cellXfs><xf numFmtId='{format}'/></cellXfs>";
+        var comments = Make.Sheet("comments", $"<commentList><comment ref='A1'><text>{Forms("<t>no</t>")}<t>yes</t></text></comment></commentList>");
+        var file = Make.Workbook("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>", shared: Forms(Item("choice"), Item("fallback")) + Forms(Item("lost")),
+            styles: Forms(Style(9), Style(10)) + Forms(Style(9)), links: "r9 connections connections.xml",
+            more: [("xl/connections.xml", Make.Sheet("connections", Forms("<connection name='a' url='b'/>"))),
+                ("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml")), ("xl/comments1.xml", comments)]);
+        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:x", "formats 0.00%", "Sheet 0 一", "row 1 0 1:Text0 f0 'fallback' = ~",
+            "Comments 0 一", "UnknownForm urn:x", "p0.0.0 <Reference:A1>yes", "Sheet 2 二", "UnknownForm urn:x"], Content(file, "Workbook"));
+    }
+
+    [Fact]
+    public void The_folder_that_Excel_names_is_not_noted()
+    {
+        const string folder = "<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Choice xmlns:x15='http://schemas.microsoft.com/office/spreadsheetml/2010/11/main' Requires='x15'>"
+            + "<x15ac:absPath url='C:\\a\\' xmlns:x15ac='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'/><definedNames><definedName name='no'>1</definedName></definedNames></mc:Choice></mc:AlternateContent>";
+        var file = Make.Workbook("<sheetData/>", before: "<fileVersion appName='xl'/>" + folder);
+        Assert.Equal(["formats General", "Sheet 0 一", "Sheet 2 二"], Content(file, "Workbook"));
+    }
+
+    [Theory]
+    [InlineData("<t>x</t><si><t>a</t></si>", "")]
+    [InlineData("<si><t>a</t></si><t/>", "")]
+    [InlineData("<si><si><t>a</t></si></si>", "")]
+    [InlineData("", "<t>x</t><comment ref='A1'><text><t>a</t></text></comment>")]
+    [InlineData("", "<comment ref='A1'><text/></comment><t>x</t>")]
+    [InlineData("", "<comment ref='A1'><comment ref='B1'/></comment>")]
+    public void Texts_outside_of_their_item_are_refused(string shared, string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments(shared, comments)));
+
+    [Fact]
+    public void Rich_texts_in_all_three_places()
+    {
+        const string rich = "<r><rPr><b/></rPr><t>a</t></r><r><t>b</t></r><rPh sb='0' eb='1'><t>help</t></rPh>";
+        var lines = Blocks.Of(WithComments($"<si>{rich}</si>", $"<commentList><comment ref='A1'><text>{rich}</text></comment></commentList>",
+            $"<row><c t='s'><v>0</v></c><c t='inlineStr'><is>{rich}</is></c></row>"));
+        Assert.Contains("row 1 0 1:Text0 f0 'ab' = ~ | 2:Text0 f0 'ab' = ~", lines);
+        Assert.Contains("p0.0.0 <Reference:A1>ab", lines);
+        Assert.Equal("end 1 None", lines[^1]);
+    }
+
+    private static byte[] WithComments(string shared, string comments, string rows = "") => Make.Workbook($"<sheetData>{rows}</sheetData>", shared,
+        more: [("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml")), ("xl/comments1.xml", Make.Sheet("comments", comments))]);
 
     private const string Comments = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
 

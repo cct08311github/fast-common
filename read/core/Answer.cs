@@ -5,7 +5,7 @@ using System.Text;
 namespace Fast.Read;
 
 /// <summary>A cell before it is written. The value has been through <see cref="Answer.Cut"/>.</summary>
-internal readonly record struct RowCell(int Column, CellKind Kind, CellMarks Marks, int Format, ReadOnlyMemory<byte> Value, string Formula, string Shown);
+internal readonly record struct RowCell(int Column, CellKind Kind, CellMarks Marks, int Format, ReadOnlyMemory<byte> Value, string Formula, string Shown, int FromRow = 0, int FromColumn = 0);
 
 /// <summary>Writes the blocks of section 2 and keeps to the limits of section 5.</summary>
 internal sealed class Answer(Stream output, Limits limits)
@@ -56,6 +56,9 @@ internal sealed class Answer(Stream output, Limits limits)
             Text(cell.Value.Span);
             Text(cell.Formula);
             Text(cell.Shown);
+            if (!cell.Marks.HasFlag(CellMarks.SharedFormula)) continue;
+            Number((uint)cell.FromRow);
+            Number((uint)cell.FromColumn);
         }
     });
 

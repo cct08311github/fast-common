@@ -52,10 +52,11 @@ internal static class Xml
 /// Which parts of an <c>mc:AlternateContent</c> are read: the first choice whose namespaces are known, otherwise the
 /// fallback. Asked for every element before anything else looks at it.
 /// </summary>
-internal sealed class Alternatives(params string[] known)
+/// <param name="unread">Told what the choices required when nothing was read, so that the place does not look empty.</param>
+internal sealed class Alternatives(Action<string> unread, params string[] known)
 {
     private const string Space = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-    private readonly Stack<bool> _taken = new();
+    private readonly Stack<(bool Taken, OrderedDictionary<string, bool>? Required)> _open = new();
     private int _skipBelow = -1;
 
     /// <summary>Whether this node belongs to an alternative that is not read, or is one of the marks around them.</summary>
@@ -73,20 +74,28 @@ internal sealed class Alternatives(params string[] known)
         var start = reader.NodeType == XmlNodeType.Element;
         switch (reader.LocalName)
         {
-            case "AlternateContent" when start && !reader.IsEmptyElement: _taken.Push(false); break;
-            case "AlternateContent" when !start: _ = _taken.TryPop(out _); break;
-            case "Choice" or "Fallback" when start && _taken.TryPop(out var taken):
-                var read = !taken && (reader.LocalName == "Fallback" || Known(reader));
-                _taken.Push(taken || read);
+            case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(default); break;
+            case "AlternateContent" when !start:
+                if (_open.TryPop(out var done) && !done.Taken) unread(done.Required is null ? "" : string.Join(' ', done.Required.Keys));
+                break;
+            case "Choice" or "Fallback" when start && _open.TryPop(out var content):
+                var read = !content.Taken && (reader.LocalName == "Fallback" || Known(reader));
+                if (!read && !content.Taken && reader.LocalName == "Choice")
+                {
+                    content.Required ??= [];
+                    foreach (var name in Required(reader)) content.Required.TryAdd(reader.LookupNamespace(name) ?? name, true);
+                }
+                _open.Push((content.Taken || read, content.Required));
                 if (!read && !reader.IsEmptyElement) _skipBelow = reader.Depth;
                 break;
         }
         return true;
     }
 
+    private static string[] Required(XmlReader reader) => (reader.GetAttribute("Requires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
     private bool Known(XmlReader reader) =>
-        (reader.GetAttribute("Requires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } names
-        && names.All(n => reader.LookupNamespace(n) is { } space && known.Contains(space));
+        Required(reader) is { Length: > 0 } names && names.All(n => reader.LookupNamespace(n) is { } space && known.Contains(space));
 }
 
 /// <summary>What a part refers to. Names are only looked up in the package, never used on a disk.</summary>

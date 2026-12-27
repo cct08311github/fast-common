@@ -18,11 +18,24 @@ Eight bytes, then the document up to the end of the input. Numbers are little-en
 | 3 | 0 |
 | 4–7 | the length of the document |
 
+The reader ends with 0 when it has given an answer, a refusal included; with 2 when the input breaks these rules, and then only **ready** has come; and with 3 after an error of its own.
+
 ## 2. The answer
 
 Blocks: one byte for the type, four for the length of what follows, and that many bytes. Inside, a **text** is four bytes for its length in bytes and then UTF-8; a **list** is four bytes for the number and then the entries. A block is at most 32 MiB, and a row has at most 16,384 cells.
 
-The caller ends the view and says nothing about equality when a type is unknown, a length does not fit, the answer has more than section 5 allows, a text is not valid UTF-8, something follows the last block, the last block is not **end**, or the exit code is not 0. Control and direction characters are replaced for showing only.
+**An answer is wrong as a whole** when any of these holds. The parsers here check all of it:
+
+- the first block is not **ready** with version 1, or it comes again;
+- the second is none of **document**, **refused** and **end**, or **document** comes again;
+- a type, kind, reason or encoding is unknown, a mark is set that this text does not name, or a yes or no is neither 0 nor 1;
+- a length or the number of entries of a list does not fit into what is there, or a block has more than its content;
+- a text is not valid UTF-8;
+- the number of a row is not 1 to 1,048,576; the columns of its cells do not rise or are not 1 to 16,384; a cell refers to a format that the last **formats** before it does not have; or the place of another cell does not fit (see below);
+- something other than **end** follows **refused**; **end** says complete after **refused**, without a **document** or with a limit that was reached;
+- the answer has more than section 5 allows, something follows **end**, there is no **end**, or the exit code is not 0.
+
+A caller that gets a wrong answer ends the view, takes away what it has shown of it and says nothing about equality. It does the same after **refused**, and then says why. Control and direction characters are replaced for showing only.
 
 | Type | Name | Content |
 |---|---|---|
@@ -40,13 +53,25 @@ The caller ends the view and says nothing about equality when a type is unknown,
 
 A **run** is a `u16` with marks and a text. Marks: 1 inserted, 2 deleted, 4 hidden, 8 field code, 16 target of the link before it, 32 bytes that are no text in this encoding, written as hexadecimal digits, 64 reference to a note or comment.
 
-A **cell** is `u32` column from 1; `u8` kind: 0 empty, 1 number, 2 text, 3 yes or no, 4 error, 5 date as text; `u8` marks: 1 = the column is hidden, 2 = the formula is taken from another cell; `u32` index into the formats; text: stored value; text: formula; text: how it is shown, empty when that is the stored value. **Compared are formula, stored value and format**, never what is shown.
+A **cell** is `u32` column from 1; `u8` kind: 0 empty, 1 number, 2 text, 3 yes or no, 4 error, 5 date as text; `u8` marks: 1 = the column is hidden, 2 = the formula is taken from another cell; `u32` index into the formats; text: stored value; text: formula; text: how it is shown, empty when that is the stored value. Only with mark 2 there follow `u32` row and `u32` column of the cell that the formula is taken from.
+
+A formula with mark 2 is given **as it stands in that other cell**; its relative references are not moved. So `A1+1` taken from B1 means `A2+1` in B2. Row and column are 0 when the other cell cannot be told: it is not there, comes later, or two cells claim to be it. The formula is empty then, and nobody knows what this cell calculates.
+
+A cell with neither value nor formula is left out, also when it has a format. So is a row without cells.
 
 **Kinds of section**: 1 body, 2 header, 3 footer, 4 footnotes, 5 endnotes, 6 comments, 7 text box, 8 sheet, 9 slide, 10 notes of a slide.
 
-**Kinds of note**: 1 a link to something outside the document, 2 macros, 3 an embedded object, 4 cells joined into one, 5 the name of a part of the workbook, with what it stands for.
+**Kinds of note**: 1 a link to something outside the document, 2 macros, 3 an embedded object, 4 cells joined into one, 5 the name of a part of the workbook, with what it stands for, 6 a formula of a special kind, such as one for several cells or a data table: the cell, then a space and `name=value` for each of its attributes `t`, `ref`, `dt2D`, `dtr`, `r1`, `r2`, `del1`, `del2`, `aca` that is there, in this order. It comes before the row of the cell, if the cell has one: with neither value nor formula it is left out. 7 a place whose content is only there in forms that this reader does not know: what they are named by, parted by a space.
 
 A block is complete as soon as it has arrived, and the parsers here can hand on each one while the reader still works. Only **end** and the exit code show that it was all right; until then a program may show the blocks but conclude nothing. An answer to "only cells" can have 2 GB and is always read this way.
+
+### What may be called equal
+
+Two documents only when both answers have ended with **complete**, no limit reached, no refusal and exit code 0. Anything else is "not known", also when all blocks that came are equal.
+
+Two **cells** are equal when these are: the kind; the stored value; the **text** of the format, not its index, which counts within one answer only; the formula; and with mark 2 also the row and column it is taken from. A cell with mark 2 and place 0 is equal to none. How it is shown is never compared. The same formula can be stored in two ways, on its own or taken from another cell; that counts as a difference, because telling it apart from a real one would need a parser for formulas.
+
+Two **workbooks** or sheets are equal only when besides the cells also these are: the mark for dates from 1904, without which one number is two dates; the names and marks of the sheets; the marks for hidden rows and columns; and all notes. Whoever leaves one of these out says so to the user, as "the cells are equal". What is in the parts that were not read shows only in their SHA-256.
 
 ## 3. What is read
 
@@ -54,17 +79,23 @@ Read and marked: body text, tables, headers, footers, foot- and endnotes, commen
 
 Named with size and SHA-256, but not read: macros, embedded objects, stores of pivot tables, custom XML, properties such as the author, pictures, charts, SmartArt, masters.
 
+Of tables only cells and their text are given: not how many columns or rows a cell of a Word table spans, and not how a table in a cell is built, whose rows become lines with tabs. A line feed or tab in a text can be one of the document or one of these.
+
 Not recognised: white or tiny text. The caller does not suggest that all hidden content was found.
 
 ## 4. How it is read
 
-**ZIP.** Refused as damaged: encrypted entries; methods other than stored and deflate; a name, size or method that differs between the entry and the directory; more than one possible end record; entries that overlap; equal names, ignoring case; a real size or CRC-32 other than claimed. The kind of an Office document is taken from the folder of its main part (`word`, `xl`, `ppt`), as every common program writes it; others are refused as unknown. Unpacking goes on to the natural end of the data, whatever the entry claims.
+**ZIP.** An encrypted entry is refused as with a password (2). Refused as damaged: methods other than stored and deflate; a name, size or method that differs between the entry and the directory; more than one possible end record; entries that overlap; equal names, ignoring case; a real size or CRC-32 other than claimed. Sizes behind the data (data descriptor) and ZIP64 are read; the entry itself may then leave them open, but what it says must be right. The kind of an Office document is taken from the folder of its main part (`word`, `xl`, `ppt`), as every common program writes it; others are refused as unknown. Unpacking goes on to the natural end of the data, whatever the entry claims.
 
-**XML.** No document type definitions, no resolver, a limit on characters and depth. Names in the file are only looked up in the list of entries. The strict form of OOXML and unknown main parts are refused, never shown as empty. In `mc:AlternateContent` the first choice that is known is read, otherwise the fallback, never both.
+**XML.** No document type definitions, no resolver, a limit on characters and depth. Names in the file are only looked up in the list of entries. The strict form of OOXML and unknown main parts are refused, never shown as empty. In `mc:AlternateContent` the first choice that is known is read, otherwise the fallback, never both. When there is neither, a note of kind 7 says so; not in the main part of a workbook, where Excel keeps the folder of the file in this way.
+
+**Sheets.** Refused as damaged, because it could be read in two ways: a cell outside of a row or inside another cell, a cell with two formulas or two values, text outside of the cell, shared text or comment that it would belong to, rows or columns that do not rise, and white space or `=` in an attribute that a note of kind 6 names.
 
 **Plain text** is decoded strictly. Bytes that do not fit are given as hexadecimal digits with their mark, so that two unreadable places are equal only when their bytes are.
 
 ## 5. Limits
+
+MB and GB are 1,000,000 and 1,000,000,000 bytes, MiB is 1,048,576. The characters of a text are counted in UTF-16 units; a surrogate pair is never cut apart.
 
 | Bit | Limit | To show | Only cells |
 |---|---|---|---|
@@ -73,11 +104,13 @@ Not recognised: white or tiny text. The caller does not suggest that all hidden 
 | | one part / all parts unpacked | 200 MB / 500 MB, refused above | 2 GB / 2 GB |
 | | depth of XML | 256, refused above | the same |
 | 1 | shared texts of a workbook | 100 MB | 200 MB |
-| 2 | answer | 100 MB | 2 GB |
+| 2 | answer; also one block of 32 MiB, so that a row of many long texts ends the reading | 100 MB | 2 GB |
 | 4 | blocks | 3 million | 20 million |
 | 8 | one text | 1 million characters, the rest is left out | the same |
-| 16 | cells | 2 million, 16,384 in a row | 100 million, 16,384 in a row |
+| 16 | cells | 2 million, 16,384 in a row | 100 million, 16,384 in a row; the 2 GB are reached before, as a cell has at least 22 bytes |
 
-The parsers know what was asked and take no more than this, plus the two last blocks: the reader is not trusted to stop.
+The parsers know what was asked and take no more bytes, blocks, cells and bytes of a block than this, plus the two last blocks: the reader is not trusted to stop. They do not count the characters of one text; the block is its limit there.
+
+The reader has no clock. How long it may take and how much memory it may use is for the caller to set when it starts it, see `sandbox/`; a reader that was ended has no exit code 0.
 
 A limit that was reached makes the answer incomplete; what came before it may be shown as such.

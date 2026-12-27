@@ -27,13 +27,17 @@ public sealed class AnswerTests
     private static Cases Make()
     {
         var word = Tests.Make.Word("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>字</w:t></w:r><w:del><w:r><w:delText>x</w:delText></w:r></w:del></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>", ("word/vbaProject.bin", "abc"));
-        var sheet = Tests.Make.Workbook("<cols><col min='2' max='2' hidden='1'/></cols><sheetData><row r='3' hidden='1'><c r='A3' s='0'><v>1.5</v></c><c r='B3' t='str'><f>A3</f><v>好</v></c></row></sheetData>", styles: "<cellXfs><xf numFmtId='9'/></cellXfs>", properties: "date1904='1'");
+        var sheet = Tests.Make.Workbook("<cols><col min='2' max='2' hidden='1'/></cols><sheetData><row r='3' hidden='1'><c r='A3' s='0'><v>1.5</v></c><c r='B3' t='str'><f>A3</f><v>好</v></c></row>" +
+            "<row r='4'><c r='A4'><f t='shared' ref='A4:B4' si='0'>A3*2</f><v>3</v></c><c r='B4'><f t='shared' si='0'/><v>3</v></c><c r='C4'><f t='shared' si='9'/></c><c r='D4'><f t='array' ref='D4:D5'>A3:A4</f><v>1.5</v></c></row></sheetData>", styles: "<cellXfs><xf numFmtId='9'/></cellXfs>", properties: "date1904='1'");
         byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray()];
         var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
         static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
         static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
         static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
+        // A cell that takes its formula, with its place; and the same with a formula "a".
+        static byte[] Taken(uint row, uint column) => [.. Cell(1, marks: 2), .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
+        static byte[] WithFormula(uint row, uint column) => [1, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, (byte)'a', 0, 0, 0, 0, .. BitConverter.GetBytes(row), .. BitConverter.GetBytes(column)];
         byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1), formats = Block(7, 1, 0, 0, 0, 0, 0, 0, 0);
         (string Why, byte[][] Blocks)[] wrong =
         [
@@ -51,6 +55,10 @@ public sealed class AnswerTests
             ("a cell without formats", [ready, text, Row([1, 0, 0, 0, .. Cell(1)]), end]), ("columns out of order", [ready, text, formats, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(0)]), end]),
             ("a format that is not there", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
             ("row 0", [ready, text, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
+            ("a place without a row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 1)]), end]), ("a place without a column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 0)]), end]),
+            ("no place but a formula", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1_048_577, 1)]), end]),
+            ("a place right of the last column", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
+            ("a note of kind 0", [ready, text, Block(9, 0, 0, 0, 0, 0), end]), ("a note of kind 8", [ready, text, Block(9, 8, 0, 0, 0, 0), end]),
         ];
         return new(good, [.. wrong.Select(w => new Bad(w.Why, Convert.ToHexStringLower(w.Blocks.SelectMany(b => b).ToArray())))]);
     }

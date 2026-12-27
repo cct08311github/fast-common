@@ -106,7 +106,9 @@ public static class DocumentAnswer
                 var before = 0;
                 for (var i = 0; i < row.Length; i++)
                 {
-                    row[i] = new(c.Number(AnswerLimits.Columns, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3), c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
+                    var (column, kind, marks) = (c.Number(AnswerLimits.Columns, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3));
+                    var (format, value, formula, shown) = (c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
+                    row[i] = new(column, kind, marks, format, value, formula, shown, marks.HasFlag(CellMarks.SharedFormula) ? c.Place(formula) : null);
                     if (row[i].Format >= formats) throw new WrongAnswerException();
                     before = row[i].Column;
                 }
@@ -116,7 +118,7 @@ public static class DocumentAnswer
                 for (var i = 0; i < list.Length; i++) list[i] = c.Text();
                 return new FormatsBlock(list);
             case 8: return new PartBlock(c.Byte(1) == 1, c.Long(), Convert.ToHexStringLower(c.Take(HashLength)), c.Text());
-            case 9: return new NoteBlock((NoteKind)c.Byte(5, 1), c.Text());
+            case 9: return new NoteBlock((NoteKind)c.Byte(7, 1), c.Text());
             case 10: return new EndBlock(c.Byte(1) == 1, (Reached)c.Number(31));
             case 11: return new RefusedBlock((Refusal)c.Byte(4, 1));
             default: throw new WrongAnswerException();
@@ -143,6 +145,14 @@ public static class DocumentAnswer
 
         public int Number(int most, int least = 0) =>
             BinaryPrimitives.ReadUInt32LittleEndian(Take(4)) is var value && value >= least && value <= most ? (int)value : throw new WrongAnswerException();
+
+        /// <summary>Where a formula is taken from. 0 and 0 say that nobody can tell, and then there is no formula either.</summary>
+        public (int Row, int Column)? Place(string formula)
+        {
+            var (row, column) = (Number(1_048_576), Number(AnswerLimits.Columns));
+            if (row > 0 && column > 0) return (row, column);
+            return row == 0 && column == 0 && formula.Length == 0 ? null : throw new WrongAnswerException();
+        }
 
         public long Long() => BinaryPrimitives.ReadInt64LittleEndian(Take(8)) is >= 0 and var value ? value : throw new WrongAnswerException();
 

@@ -9,6 +9,7 @@ const BLOCK_HEAD: usize = 5;
 const LONGEST_BLOCK: usize = 32 << 20;
 /// The most cells of one row, in a table as in a sheet.
 const COLUMNS: u32 = 16_384;
+const ROWS: u32 = 1_048_576;
 /// What may come although a limit was reached: how it ended.
 const LAST_BYTES: u64 = 100;
 const LAST_BLOCKS: u32 = 2;
@@ -61,7 +62,7 @@ numbers!(SectionKind {
     1 Body, 2 Header, 3 Footer, 4 Footnotes, 5 Endnotes, 6 Comments, 7 TextBox, 8 Sheet, 9 Slide, 10 SlideNotes
 });
 numbers!(LineEnd { 0 None, 1 Lf, 2 CrLf, 3 Cr });
-numbers!(NoteKind { 1 Outside, 2 Macros, 3 Embedded, 4 Joined, 5 Name });
+numbers!(NoteKind { 1 Outside, 2 Macros, 3 Embedded, 4 Joined, 5 Name, 6 Formula, 7 UnknownForm });
 numbers!(CellKind { 0 Empty, 1 Number, 2 Text, 3 Truth, 4 Error, 5 Date });
 numbers!(
     /// Why a document is not read.
@@ -114,6 +115,9 @@ pub struct Cell<'a> {
     pub hidden_column: bool,
     /// The formula is taken from another cell.
     pub shared_formula: bool,
+    /// Row and column of the cell the formula is taken from. None without `shared_formula`, and with it when that cell
+    /// cannot be told: such a cell is equal to none, also not to one that looks the same.
+    pub taken_from: Option<(u32, u32)>,
     /// An index into the last `Formats`, which is checked.
     pub format: usize,
     pub value: &'a str,
@@ -401,7 +405,7 @@ impl<'a> Content<'a> {
             },
             5 => Block::TableRow { first: self.byte(1)? == 1, cells: self.list(4, COLUMNS, Self::runs)? },
             6 => {
-                let (number, hidden) = (self.number(1, 1_048_576)?, self.byte(1)? == 1);
+                let (number, hidden) = (self.number(1, ROWS)?, self.byte(1)? == 1);
                 let mut before = 0;
                 let cells = self.list(22, COLUMNS, |content| {
                     let cell = content.cell(before, formats)?;
@@ -414,7 +418,7 @@ impl<'a> Content<'a> {
             8 => {
                 Block::Part { read: self.byte(1)? == 1, size: self.size()?, sha256: self.take(32)?, name: self.text()? }
             }
-            9 => Block::Note { kind: NoteKind::from(self.byte(5)?)?, text: self.text()? },
+            9 => Block::Note { kind: NoteKind::from(self.byte(7)?)?, text: self.text()? },
             10 => Block::End { complete: self.byte(1)? == 1, reached: self.number(0, 31)? },
             11 => Block::Refused(Refusal::from(self.byte(4)?)?),
             _ => return Err(Wrong),
@@ -427,16 +431,29 @@ impl<'a> Content<'a> {
         if format >= formats {
             return Err(Wrong);
         }
+        let (value, formula, shown) = (self.text()?, self.text()?, self.text()?);
+        let shared_formula = marks & 2 != 0;
+        let taken_from = if shared_formula { self.place(formula)? } else { None };
         Ok(Cell {
             column,
             kind,
             hidden_column: marks & 1 != 0,
-            shared_formula: marks & 2 != 0,
+            shared_formula,
+            taken_from,
             format,
-            value: self.text()?,
-            formula: self.text()?,
-            shown: self.text()?,
+            value,
+            formula,
+            shown,
         })
+    }
+
+    /// Where a formula is taken from. 0 and 0 say that nobody can tell, and then there is no formula either.
+    fn place(&mut self, formula: &str) -> Result<Option<(u32, u32)>, Wrong> {
+        match (self.number(0, ROWS)?, self.number(0, COLUMNS)?) {
+            (0, 0) if formula.is_empty() => Ok(None),
+            (0, _) | (_, 0) => Err(Wrong),
+            place => Ok(Some(place)),
+        }
     }
 
     fn take(&mut self, count: usize) -> Result<&'a [u8], Wrong> {

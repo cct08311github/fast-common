@@ -63,7 +63,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     {
         answer.Section(kind, part);
         var links = Links.Of(package, part, limits);
-        var known = new Alternatives(Shapes, "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
+        var known = new Alternatives(text => answer.Note(NoteKind.UnknownForm, text), Shapes, "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
         var story = new Story(answer, _styles, links, kind, part);
         var (root, understood) = (true, false);
         Xml.Read(package, part, limits, reader =>

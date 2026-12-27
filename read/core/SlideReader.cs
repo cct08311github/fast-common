@@ -49,7 +49,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     private void ReadPart(SectionKind kind, string part, string name)
     {
         var links = Links.Of(package, part, limits);
-        var known = new Alternatives("http://schemas.microsoft.com/office/drawing/2010/main");
+        var known = new Alternatives(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main");
         var runs = new Runs();
         List<List<Run>>? cells = null;
         List<Run>? cell = null;

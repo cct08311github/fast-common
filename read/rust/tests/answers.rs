@@ -1,5 +1,5 @@
 //! The same answers as the parser in C#, see `read/tests/AnswerTests.cs`.
-use fast_read::{blocks, question, reached, read, run, Block, Encoding, Purpose, Run, Wrong};
+use fast_read::{blocks, question, reached, read, run, Block, Cell, Encoding, Purpose, Run, Wrong};
 
 #[derive(serde::Deserialize)]
 struct Cases {
@@ -45,6 +45,20 @@ fn runs(runs: &[Run]) -> String {
         .collect()
 }
 
+/// Where a formula is taken from, "?" when nobody can tell.
+fn from(cell: &Cell) -> String {
+    if !cell.shared_formula {
+        return String::new();
+    }
+    let Some((row, mut column)) = cell.taken_from else { return " <?".into() };
+    let mut letters = String::new();
+    while column > 0 {
+        letters.insert(0, char::from(b'A' + ((column - 1) % 26) as u8));
+        column = (column - 1) / 26;
+    }
+    format!(" <{letters}{row}")
+}
+
 /// As `Blocks.Line` in the tests in C#.
 fn line(block: &Block) -> String {
     let number = |b: bool| u8::from(b);
@@ -68,7 +82,11 @@ fn line(block: &Block) -> String {
                 .iter()
                 .map(|c| {
                     let marks = number(c.hidden_column) + 2 * number(c.shared_formula);
-                    format!("{}:{:?}{marks} f{} '{}' ={} ~{}", c.column, c.kind, c.format, c.value, c.formula, c.shown)
+                    let from = from(c);
+                    format!(
+                        "{}:{:?}{marks} f{} '{}' ={} ~{}{from}",
+                        c.column, c.kind, c.format, c.value, c.formula, c.shown
+                    )
                 })
                 .collect();
             format!("row {row} {} {}", number(*hidden), cells.join(" | "))
