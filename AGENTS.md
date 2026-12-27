@@ -15,8 +15,9 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 ## 建置與測試
 
 - Rust：`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`。
-- 資料：`python3 look/make.py --check`、`python3 data/check.py`、`python3 public-check/test_check.py`、`cargo deny --locked check`。
-- C#（需要 .NET SDK 10.0.1xx）：先 `cargo build --locked --release -p fast-protocol --example peer`，再 `dotnet run -c Release --project protocol/csharp.tests`；`read/tests`、`ocr/tests` 同樣方式。
+- 資料：`python3 look/make.py --check`、`python3 look/test_make.py`、`python3 data/check.py`、`python3 data/test_check.py`、`python3 public-check/test_check.py`、`cargo deny --locked check`。
+- C#（需要 .NET SDK 10.0.1xx）：先 `cargo build --locked --release -p fast-protocol --example peer`，再 `dotnet run -c Release --project protocol/csharp.tests`；`log/csharp.tests`、`read/tests`、`ocr/tests` 同樣方式。
+- 還原 C# 套件時只接受鎖定檔的內容；要更新鎖定檔，用 `dotnet restore Fast.slnx -p:RestoreLockedMode=false`。
 - 隔離、FastPage 與 FastProbe 只能在 Windows 檢查，見 `.github/workflows/check.yml` 的 `readers` 與 `probe`。
 
 ## 這個儲存庫要注意的事
@@ -24,7 +25,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 - **FastProbe 在目標電腦證實隔離可用之前，任何工具都不可啟動或內含 FastRead、FastOcr、FastPage。**
 - 隔離區載不進 `ole32`、`user32`、`gdi32`。C# 讀取程式要匯入 `sandbox/csharp/Fast.Sandbox.Reader.targets`，並用 `sandbox/check-reader.ps1` 檢查。PDFium 需要的 `gdi32`、`user32` 用 `page/without-windows` 代替。
 - `data/version-names.json` 還會改，先不要使用；`folding.txt` 可以用。
-- 必要檢查是 `rust (ubuntu-latest)`、`rust (windows-latest)`、`data-and-supply-chain`、`csharp`；改名稱前要先改主線規則。
+- 必要檢查是 `rust (ubuntu-latest)`、`rust (windows-latest)`、`data-and-supply-chain`、`csharp`；改名稱前要先改主線規則。**`readers`、`probe`、`ocr-runtime` 不是必要檢查，GitHub 不會擋；定出送審提交、合併或換提交之前，要自己確認它們也通過。** 不可用 `needs` 讓必要檢查等它們，因為被略過的檢查會算通過。
 
 ## 接力規則（八個儲存庫相同）
 

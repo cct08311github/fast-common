@@ -5,7 +5,7 @@
 ## 2026-12-27 的變更（Claude）
 
 - 錯誤日誌（PR #13）與畫面元件（PR #4）都已用 merge commit 合進工作分支。工具固定用某個提交，所以 PR #1 日後合到 `main` 也要用 merge commit，不可 squash 或 rebase。
-- **使用 C# `PipeServer` 的工具請換到 `cc4c323` 或之後的提交。** 先前呼叫端若在等待開始之前就離開，那個位置會永久失效，四個都失效後管道不再回應。先加了會失敗的測試，再修正，Windows 檢查由紅轉綠。Rust 版沒有這個問題。`721c7cd` 與 `6970c99` 保留可供還原。
+- **使用 C# `PipeServer` 的工具請換到 `cc4c323` 或之後的提交。** 先前呼叫端若在等待開始之前就離開，那個位置會永久失效，四個都失效後管道不再回應。先加了會失敗的測試，再修正，Windows 檢查由紅轉綠。Rust 版沒有這個問題。`721c7cd` 與 `6970c99` 保留可供還原，但兩者都含上述已知缺陷。
 - 協定新增兩個動作 `hide_results` 與 `quick_note`，其他不變，仍是第 1 版。
 - `sandbox`：拒絕把磁碟根目錄、共用資料夾根目錄或連結開放給容器，容器名稱只收固定字元。FastPage 的讀取端也自己檢查圖片大小。
 - `ui`：九個新圖示、清單的分組標題。
@@ -35,7 +35,7 @@
 ## FastOcr 的 Windows 驗收
 
 - [原先失敗](https://github.com/cct08311github/fast-common/actions/runs/51949711416/job/160618656217) 發生在第一次讀圖之前。[定位記錄](https://github.com/cct08311github/fast-common/actions/runs/51957192170/job/160642080659) 顯示嚴格隔離下，Windows 無法為原套件的 ONNX Runtime DLL 建立啟動環境（activation context）。檔案與匯入的程式庫均可讀。請勿延長逾時、放寬隔離或修改已簽署的檔案。
-- 使用與 C# 套件相同版本的 Microsoft ONNX Runtime 1.32.0 原始碼，在連結時省略不需要的 DLL 資訊清單，保留 x64、ASLR、NX、CFG。依 [OCR 建置說明](../ocr/SPEC.md#2-building-the-windows-reader) 在 Windows x64 用乾淨的私人工作目錄執行 `./ocr/pack.ps1`。第一次建置需要 C++ 工具和網路，請預留時間。
+- 使用與 C# 套件相同版本的 Microsoft ONNX Runtime 1.32.0 原始碼，在連結時省略不需要的 DLL 資訊清單，保留 x64、ASLR、NX、CFG。依 [OCR 建置說明](../ocr/SPEC.md#3-building-the-windows-reader) 在 Windows x64 用乾淨的私人工作目錄執行 `./ocr/pack.ps1`。第一次建置需要 C++ 工具和網路，請預留時間。
 - [Windows 測試](https://github.com/cct08311github/fast-common/actions/runs/51966853555/job/160689336507)（`15b94b0`）FastRead 51、FastOcr 13、FastPage 3、協定 13 項全過。兩種隔離都只回 9 位元組就緒訊息並在空輸入結束時正常退出，連讀兩次、逾時終止與後續拒讀通過。嚴格隔離 309 毫秒就緒，兩次讀圖 2191、1781 毫秒。這是一台測試機的結果。
 - [建置工作](https://github.com/cct08311github/fast-common/actions/runs/51966853555/job/160672502131) 會把檔案交給同一次執行中的讀取測試，保留一天。已核對壓縮檔摘要、原生 DLL、LICENSE、NOTICES 和 README。跨工作傳遞不依賴快取。封裝也會核對檔案雜湊和相依的程式庫。最終分支和合回後的驗收紀錄見 [#10](https://github.com/cct08311github/fast-common/issues/10) 及 [PR #11](https://github.com/cct08311github/fast-common/pull/11)。
 - macOS arm64 的 FastOcr 9 項模型測試通過，4 項需 Windows。Gemini 分三輪審查定位與修正至 `15b94b0`。此範圍不涵蓋共用庫整體發版。
