@@ -60,6 +60,125 @@ public sealed class LogTests
         Assert.Equal(["version=1.2.3 kind=error stage=Save at=a.cs:1 type=TimeoutException hr=0x80131505"], Lines());
     }
 
+    /// <summary>A real timeout of HttpClient and others arrives as a cancellation.</summary>
+    [Fact]
+    public void ATimeoutThatLooksLikeACancellationIsNoted()
+    {
+        var log = Open();
+        log.Error("Save", new TaskCanceledException(Secret, new TimeoutException(Secret)), null, "a.cs", 1);
+        log.Error("Save", new AggregateException(new OperationCanceledException(), new OperationCanceledException(Secret, new TimeoutException())), null, "a.cs", 2);
+        log.Error("Save", new OperationCanceledException(Secret, new IOException()), null, "a.cs", 3);
+        log.Close();
+        Assert.Equal([
+            "version=1.2.3 kind=error stage=Save at=a.cs:1 type=TaskCanceledException hr=0x8013153B inner=TimeoutException hr=0x80131505",
+            "version=1.2.3 kind=error stage=Save at=a.cs:2 type=OperationCanceledException hr=0x8013153B inner=TimeoutException hr=0x80131505",
+        ], Lines());
+    }
+
+    [Fact]
+    public void OnlyTheNameOfASourceFileIsNoted()
+    {
+        var log = Open();
+        log.Error("Save", null, 1, $@"C:\Users\{Secret}\{Secret}.docx", 3);
+        log.Error("Save", null, 1, $"/{Secret}/{Secret}", 4);
+        log.Error("Save", null, 1, "/a/Session.CS", 5);
+        log.Close();
+        Assert.Equal(["at=?:3", "at=?:4", "at=Session.CS:5"], Lines().Select(line => line.Split(' ')[3]));
+    }
+
+    private const string Deep = "LogTests." + nameof(FailSoDeepThatTheNamesOfTheCallsDoNotFitInOneLine);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void FailSoDeepThatTheNamesOfTheCallsDoNotFitInOneLine(int depth, Exception error)
+    {
+        if (depth == 0) throw error;
+        FailSoDeepThatTheNamesOfTheCallsDoNotFitInOneLine(depth - 1, error);
+        GC.KeepAlive(error);
+    }
+
+    private static Exception ThrownDeep(Exception error)
+    {
+        try { FailSoDeepThatTheNamesOfTheCallsDoNotFitInOneLine(20, error); }
+        catch (Exception e) { return e; }
+        throw new InvalidOperationException();
+    }
+
+    /// <summary>The names in each stack of a line, the outermost exception first.</summary>
+    private static string[][] Stacks(string line) =>
+        [.. line.Split(' ').Where(part => part.StartsWith("stack=", StringComparison.Ordinal)).Select(part => part[6..].Split(','))];
+
+    [Fact]
+    public void LongStacksTakeNothingFromWhatFollowsThem()
+    {
+        var log = Open();
+        var error = ThrownDeep(new IOException(Secret, ThrownDeep(new InvalidOperationException(Secret, ThrownDeep(new Win32Exception(5, Secret))))));
+        for (var i = 0; i < 10; i++) log.Error("Save", error, null, "a.cs", 1);
+        log.Close();
+        var line = Lines()[^1];
+        Assert.Matches(@"^version=1\.2\.3 kind=error stage=Save at=a\.cs:1 type=IOException hr=0x80131620 stack=\S+ inner=InvalidOperationException hr=0x80131509 stack=\S+ inner=Win32Exception hr=0x80004005 win32=5 stack=\S+ count=10$", line);
+        // With the time and the end of the line.
+        Assert.InRange(25 + line.Length + 1, ErrorLog.MostBytes - Deep.Length, ErrorLog.MostBytes);
+        var stacks = Stacks(line);
+        Assert.All(stacks, stack => Assert.All(stack, name => Assert.Equal(Deep, name)));
+        Assert.InRange(stacks.Max(stack => stack.Length) - stacks.Min(stack => stack.Length), 0, 1);
+    }
+
+    [Fact]
+    public void RoomThatOneStackLeavesGoesToTheOthers()
+    {
+        var log = Open();
+        var inner = ThrownDeep(new InvalidOperationException(Secret));
+        log.Error("Save", Thrown(new IOException(Secret, inner)), null, "a.cs", 1);
+        log.Error("Save", inner, null, "a.cs", 2);
+        log.Close();
+        var lines = Lines();
+        var (two, one) = (Stacks(lines[0]), Stacks(lines[1]));
+        Assert.Equal(["LogTests.Thrown"], two[0]);
+        // Far more than half of what a single stack gets.
+        Assert.InRange(two[1].Length, one[0].Length - 2, one[0].Length);
+        Assert.All(lines, line => Assert.InRange(25 + line.Length + 1, ErrorLog.MostBytes - Deep.Length, ErrorLog.MostBytes));
+    }
+
+    [Theory]
+    [InlineData("half a line", "half a line\n")]
+    [InlineData("a line\n", "a line\n")]
+    [InlineData("", "")]
+    public void ALineThatWasCutOffIsEndedFirst(string before, string kept)
+    {
+        Directory.CreateDirectory(Path.Combine(_folder, "Logs"));
+        File.WriteAllText(LogFile, before);
+        var log = Open();
+        log.Error("Save", null, 1, "a.cs", 1);
+        log.Close();
+        var text = File.ReadAllText(LogFile);
+        Assert.StartsWith(kept + "20", text);
+    }
+
+    [Fact]
+    public void AThreadThatHangsWhileItWritesHoldsUpNoOther()
+    {
+        var log = Open();
+        using ManualResetEventSlim held = new(), release = new();
+        var hanging = new Thread(() =>
+        {
+            lock (log.Writing)
+            {
+                held.Set();
+                release.Wait();
+            }
+        });
+        hanging.Start();
+        held.Wait(TestContext.Current.CancellationToken);
+        var other = new Thread(() => log.Error("Save", null, 1, "a.cs", 1)) { IsBackground = true };
+        other.Start();
+        var returned = other.Join(TimeSpan.FromSeconds(10));
+        release.Set();
+        hanging.Join();
+        other.Join();
+        log.Close();
+        Assert.True(returned);
+    }
+
     [Fact]
     public void AnErrorThatRepeatsIsCounted()
     {
@@ -170,6 +289,25 @@ public sealed class LogTests
         else Directory.CreateSymbolicLink(link, elsewhere);
         Assert.Null(ErrorLog.Open(_folder, Version));
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Theory]
+    [InlineData("errors.log")]
+    [InlineData("running")]
+    public void AFileThatIsALinkIsRefused(string name)
+    {
+        var logs = Directory.CreateDirectory(Path.Combine(_folder, "Logs")).FullName;
+        var elsewhere = _folder + "-elsewhere";
+        File.WriteAllText(elsewhere, "as it was");
+        try { File.CreateSymbolicLink(Path.Combine(logs, name), elsewhere); }
+        catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
+        {
+            // Not every person of Windows may make one.
+            Assert.Null(Environment.GetEnvironmentVariable("GITHUB_ACTIONS"));
+            return;
+        }
+        Assert.Null(ErrorLog.Open(_folder, Version));
+        Assert.Equal("as it was", File.ReadAllText(elsewhere));
     }
 
     /// <summary>Everything together, with a real crash of this very program started once more.</summary>

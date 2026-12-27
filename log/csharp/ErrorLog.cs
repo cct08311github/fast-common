@@ -25,13 +25,16 @@ public sealed partial class ErrorLog
 
     private static ErrorLog? _current;
 
-    private readonly Lock _gate = new();
+    /// <summary>Two locks, so that a write that hangs holds up no count.</summary>
+    private readonly Lock _counting = new(), _writing = new();
     private readonly Dictionary<(string Stage, string File, int Line, string Cause), int> _seen = [];
     private readonly FileStream _file, _running;
     private readonly string _version;
     private int _noted;
 
     private ErrorLog(FileStream file, FileStream running, string version) => (_file, _running, _version) = (file, running, version);
+
+    internal Lock Writing => _writing;
 
     /// <summary>
     /// Starts the log of the program below its own folder, such as <c>%LOCALAPPDATA%\FastRemote</c>. Until then, and if
@@ -97,6 +100,8 @@ public sealed partial class ErrorLog
             // be read counts as too large.
             try { if (file.Length > TooLarge) log._noted = MostErrors; }
             catch (Exception) { log._noted = MostErrors; }
+            // The last run may have stopped in the middle of a line.
+            if (EndsWithinALine(file, path)) file.Write("\n"u8);
             log.Begin();
             return log;
         }
@@ -106,6 +111,20 @@ public sealed partial class ErrorLog
             running?.Dispose();
             return null;
         }
+    }
+
+    /// <summary>What cannot be read counts as cut off: an empty line does no harm.</summary>
+    private static bool EndsWithinALine(FileStream file, string path)
+    {
+        try
+        {
+            if (file.Length == 0) return false;
+            using var read = OpenReal(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (read is null) return true;
+            read.Seek(-1, SeekOrigin.End);
+            return read.ReadByte() != '\n';
+        }
+        catch (Exception) { return true; }
     }
 
     /// <summary>Looks at how the last run ended.</summary>
@@ -142,7 +161,7 @@ public sealed partial class ErrorLog
         try
         {
             // It has been told; the next start need not say it again.
-            if (Write("crash", " stage=Unhandled" + Describe(error))) Finish();
+            if (Write("crash", " stage=Unhandled", error)) Finish();
         }
         catch (Exception) { }
     }
@@ -155,7 +174,7 @@ public sealed partial class ErrorLog
             var cause = error is null ? $"0x{code:X8}" : $"{error.GetType()} 0x{error.HResult:X8}";
             int count;
             var isFull = false;
-            lock (_gate)
+            lock (_counting)
             {
                 var key = (stage, file, line, cause);
                 count = _seen.GetValueOrDefault(key) + 1;
@@ -168,8 +187,10 @@ public sealed partial class ErrorLog
                 Write("full", "");
                 return;
             }
-            var place = file.Length == 0 ? "" : $" at={Plain(file[(file.LastIndexOfAny(['/', '\\']) + 1)..])}:{line}";
-            Write("error", $" stage={Plain(stage)}{place}{(code is null ? "" : $" code=0x{code:X8}")}{Describe(error)}{(count > 1 ? $" count={count}" : "")}");
+            // A caller could hand over the path of a document; only the name of a source file is noted.
+            var name = file[(file.LastIndexOfAny(['/', '\\']) + 1)..];
+            var place = file.Length == 0 ? "" : $" at={(name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? Plain(name) : "?")}:{line}";
+            Write("error", $" stage={Plain(stage)}{place}{(code is null ? "" : $" code=0x{code:X8}")}", error, count > 1 ? $" count={count}" : "");
         }
         catch (Exception) { /* Not even a full disk may turn an error into a crash. */ }
     }
@@ -183,45 +204,69 @@ public sealed partial class ErrorLog
     /// <summary>What a person called off is no error. Of a group the first real failure counts.</summary>
     private static Exception? FirstFailure(Exception error) => error switch
     {
-        AggregateException group when group.InnerExceptions.Count > 0 => group.Flatten().InnerExceptions.FirstOrDefault(e => e is not OperationCanceledException),
-        OperationCanceledException => null,
+        AggregateException group when group.InnerExceptions.Count > 0 => group.Flatten().InnerExceptions.FirstOrDefault(e => !IsCalledOff(e)),
+        _ when IsCalledOff(error) => null,
         _ => error,
     };
+
+    /// <summary>A timeout of HttpClient and others arrives as a cancellation with the timeout inside.</summary>
+    private static bool IsCalledOff(Exception error) => error is OperationCanceledException { InnerException: not TimeoutException };
 
     private static string Now() => DateTime.UtcNow.ToString(TimeFormat, CultureInfo.InvariantCulture);
 
     /// <summary>Not even a crash waits for the disk: Windows keeps what was written when the program ends.</summary>
-    private bool Write(string kind, string details)
+    private bool Write(string kind, string before, Exception? error = null, string after = "")
     {
-        var line = $"{Now()} version={Plain(_version)} kind={kind}{details}";
+        var line = $"{Now()} version={Plain(_version)} kind={kind}{before}";
+        line += Describe(error, MostBytes - 1 - line.Length - after.Length) + after;
         if (line.Length >= MostBytes) line = line[..(MostBytes - 1)];
         var bytes = Encoding.ASCII.GetBytes(line + "\n");
         // A thread that hangs while it writes must not keep the program from ending.
-        if (!_gate.TryEnter(1000)) return false;
+        if (!_writing.TryEnter(1000)) return false;
         try
         {
             _file.Write(bytes);
             return true;
         }
         catch (Exception) { return false; }
-        finally { _gate.Exit(); }
+        finally { _writing.Exit(); }
     }
 
-    /// <summary>The kinds, numbers and calls of an exception and those that led to it.</summary>
-    private static string Describe(Exception? error)
+    /// <summary>
+    /// The kinds, numbers and calls of an exception and those that led to it. When not all fits into the room, only calls
+    /// are left out: the layers share what the rest leaves, and one that needs less leaves it to those after it.
+    /// </summary>
+    private static string Describe(Exception? error, int room)
     {
-        var text = new StringBuilder();
+        var layers = new List<(string About, List<string> Calls)>();
         for (var depth = 0; depth < 3 && error is not null; depth++, error = error.InnerException)
         {
-            text.Append(depth == 0 ? " type=" : " inner=").Append(Plain(error.GetType().Name));
-            text.Append(CultureInfo.InvariantCulture, $" hr=0x{error.HResult:X8}");
-            if (error is Win32Exception windows) text.Append(CultureInfo.InvariantCulture, $" win32={windows.NativeErrorCode}");
-            if (Frames(error) is { Length: > 0 } frames) text.Append(" stack=").Append(frames);
+            var about = string.Create(CultureInfo.InvariantCulture, $"{(depth == 0 ? " type=" : " inner=")}{Plain(error.GetType().Name)} hr=0x{error.HResult:X8}");
+            if (error is Win32Exception windows) about += string.Create(CultureInfo.InvariantCulture, $" win32={windows.NativeErrorCode}");
+            layers.Add((about, Frames(error)));
+        }
+        room -= layers.Sum(layer => layer.About.Length);
+        var stacks = layers.Count(layer => layer.Calls.Count > 0);
+        var text = new StringBuilder();
+        foreach (var (about, calls) in layers)
+        {
+            text.Append(about);
+            if (calls.Count == 0) continue;
+            var share = room / stacks--;
+            var stack = new StringBuilder();
+            foreach (var call in calls)
+            {
+                var next = stack.Length == 0 ? " stack=" : ",";
+                if (stack.Length + next.Length + call.Length > share) break;
+                stack.Append(next).Append(call);
+            }
+            room -= stack.Length;
+            text.Append(stack);
         }
         return text.ToString();
     }
 
-    private static string Frames(Exception error)
+    private static List<string> Frames(Exception error)
     {
         try
         {
@@ -236,9 +281,9 @@ public sealed partial class ErrorLog
                 else if (frame.GetNativeImageBase() is var image && image != 0 && frame.GetNativeIP() - image is var offset and > 0 && offset <= int.MaxValue)
                     calls.Add(string.Create(CultureInfo.InvariantCulture, $"{offset:X}"));
             }
-            return string.Join(',', calls);
+            return calls;
         }
-        catch (Exception) { return ""; }
+        catch (Exception) { return []; }
     }
 
     /// <summary>Our own names are plain. Should one not be, it still cannot break the line.</summary>

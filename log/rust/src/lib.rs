@@ -118,6 +118,9 @@ pub fn start(folder: &Path, version: &'static str) -> bool {
 /// Notes crashes of all threads: panics and, on Windows, errors outside Rust. What happened before still happens
 /// afterwards. A program that ends itself in its own way calls [`panicked`] and [`faulted`] instead. It must also see
 /// to it that it ends when something goes wrong once more while it does so.
+///
+/// The program has to be built with `panic = "abort"`, as every panic is taken for its end: one that is caught would
+/// still clear the mark of the run, and is not among the errors whose number is limited.
 pub fn catch_crashes() {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |about| {
@@ -128,7 +131,8 @@ pub fn catch_crashes() {
     windows::catch_faults();
 }
 
-/// Notes a panic. Its message is left out, as it may quote what was being worked on.
+/// Notes a panic. Its message is left out, as it may quote what was being worked on. As with [`catch_crashes`], the
+/// program has to be built with `panic = "abort"`.
 pub fn panicked(at: Option<&Location<'_>>) {
     if let Some(log) = LOG.get() {
         log.crash(|line| {
@@ -209,6 +213,10 @@ impl Log {
         // As if the run had noted all that it may: the first error gets the line that says so. A file whose size cannot
         // be read counts as too large.
         let noted = if file.metadata().is_ok_and(|about| about.len() <= TOO_LARGE) { 0 } else { MOST_ERRORS };
+        // The last run may have stopped in the middle of a line. If it cannot be told, an empty line does no harm.
+        if file.metadata().map_or(true, |about| about.len() > 0) && !matches!(last_byte(&path), Ok(b'\n')) {
+            let _ = (&file).write_all(b"\n");
+        }
         let log = Log {
             file,
             running: open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok(),
@@ -307,6 +315,14 @@ impl Log {
         tell(&mut line);
         (&self.file).write_all(line.end()).is_ok()
     }
+}
+
+fn last_byte(path: &Path) -> io::Result<u8> {
+    let mut file = open_real(OpenOptions::new().read(true), path)?;
+    file.seek(io::SeekFrom::End(-1))?;
+    let mut byte = [0];
+    file.read_exact(&mut byte)?;
+    Ok(byte[0])
 }
 
 fn is_power_of_ten(mut count: u32) -> bool {

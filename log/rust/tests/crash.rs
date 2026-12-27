@@ -12,8 +12,11 @@ fn crash_as_told() {
     fast_log::catch_crashes();
     match how.to_str().unwrap() {
         "panic" => panic!("the password is sesame"),
+        // The harness does not see a panic of another thread, so this says how it ended.
         "thread" => {
-            let _ = std::thread::spawn(|| panic!("the password is sesame")).join();
+            if std::thread::spawn(|| panic!("the password is sesame")).join().is_err() {
+                std::process::exit(101);
+            }
         }
         "kill" => std::process::abort(),
         #[cfg(windows)]
@@ -40,12 +43,14 @@ fn endless(depth: u64) -> u64 {
 }
 
 fn run(folder: &Path, how: &str) -> String {
-    Command::new(std::env::current_exe().unwrap())
+    let done = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "crash_as_told", "--nocapture"])
         .env(HOW, how)
         .env("FAST_LOG_TEST_FOLDER", folder)
         .output()
         .unwrap();
+    // Only the run that notes an error ends as it should.
+    assert_eq!(done.status.success(), how == "error", "{how}: {}", done.status);
     let text = std::fs::read_to_string(folder.join("Logs/errors.log")).unwrap();
     assert!(!text.contains("sesame"), "{text}");
     text
