@@ -30,8 +30,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         answer.Document(DocumentKind.Workbook, marks: _from1904 ? DocumentMarks.From1904 : 0);
         // Notes may not come before the document, whose marks are only known after its main part.
         foreach (var text in unknown) answer.Note(NoteKind.UnknownForm, text);
-        foreach (var (_, part) in links.Inside(package, "styles").Take(1)) ReadStyles(part);
-        foreach (var (_, part) in links.Inside(package, "sharedStrings").Take(1)) ReadShared(part);
+        if (links.Only(package, "styles") is { } styles) ReadStyles(styles);
+        if (links.Only(package, "sharedStrings") is { } texts) ReadShared(texts);
         // Without styles every cell has the general format.
         if (_formats.Count == 0) _formats.Add(NumberFormats.BuiltIn(0));
         answer.Formats(_formats);
@@ -50,19 +50,17 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     /// <summary>Where the workbook gets data from. The texts are given as they stand there.</summary>
     public void ReadConnections(string main)
     {
-        foreach (var (_, part) in Links.Of(package, main, limits).Inside(package, "connections").Take(1))
+        if (Links.Of(package, main, limits).Only(package, "connections") is not { } part) return;
+        var name = "";
+        var forms = Forms();
+        Xml.Read(package, part, limits, reader =>
         {
-            var name = "";
-            var forms = Forms();
-            Xml.Read(package, part, limits, reader =>
-            {
-                if (forms.Skips(reader)) return;
-                if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
-                if (reader.LocalName == "connection") name = reader.GetAttribute("name") ?? "";
-                foreach (var attribute in (ReadOnlySpan<string>)["connection", "command", "serverCommand", "url", "sourceFile", "odcFile"])
-                    if (reader.GetAttribute(attribute) is { Length: > 0 } value) answer.Note(NoteKind.Outside, $"{name}, {attribute}: {value}");
-            });
-        }
+            if (forms.Skips(reader)) return;
+            if (reader.NodeType != XmlNodeType.Element || reader.NamespaceURI != S) return;
+            if (reader.LocalName == "connection") name = reader.GetAttribute("name") ?? "";
+            foreach (var attribute in (ReadOnlySpan<string>)["connection", "command", "serverCommand", "url", "sourceFile", "odcFile"])
+                if (reader.GetAttribute(attribute) is { Length: > 0 } value) answer.Note(NoteKind.Outside, $"{name}, {attribute}: {value}");
+        });
     }
 
     private (List<(string Name, string Id, SectionMarks Marks)> Sheets, List<string> Names, List<string> Unknown) ReadWorkbook(string part)
@@ -120,7 +118,11 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             {
                 case "numFmts" or "cellXfs" when position.Depth != 1: throw RefusedException.Damaged;
                 // Outside of its list a format is that of a conditional one, not of cells; a style of another list has no cells.
-                case "numFmt" when position.Under("numFmts"): own[Xml.Number(reader.GetAttribute("numFmtId"))] = reader.GetAttribute("formatCode") ?? ""; break;
+                case "numFmt" when position.Under("numFmts"):
+                    var (defined, code) = (Xml.Number(reader.GetAttribute("numFmtId")), reader.GetAttribute("formatCode") ?? "");
+                    // With two codes for one id, programs could differ in which they take; the same one again reads one way.
+                    if (!own.TryAdd(defined, code) && own[defined] != code) throw RefusedException.Damaged;
+                    break;
                 case "xf" when position.Under("cellXfs"): used.Add(Xml.Number(reader.GetAttribute("numFmtId"))); break;
             }
         });
@@ -388,6 +390,9 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     /// <summary>Where an element stands in a part, the alternatives around it left aside.</summary>
     private struct Place
     {
+        // What a part has at most once (maxOccurs 1 in the schema): with two, programs could differ in which counts.
+        private static readonly string[] Single = ["workbookPr", "sheets", "definedNames", "numFmts", "cellXfs", "sheetData", "mergeCells", "commentList"];
+        private int _had;
         /// <summary>The last element at depth 1, the parent of all at depth 2; null for one of another namespace.</summary>
         private string? _list;
         public int Depth;
@@ -395,7 +400,12 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         public void Note(XmlReader reader, Alternatives forms)
         {
             Depth = reader.Depth - forms.Added;
-            if (Depth == 1 && reader.NodeType == XmlNodeType.Element) _list = reader.NamespaceURI == S ? reader.LocalName : null;
+            if (Depth != 1 || reader.NodeType != XmlNodeType.Element) return;
+            _list = reader.NamespaceURI == S ? reader.LocalName : null;
+            var one = Array.IndexOf(Single, _list);
+            if (one < 0) return;
+            if ((_had & 1 << one) != 0) throw RefusedException.Damaged;
+            _had |= 1 << one;
         }
 
         public readonly bool In(string list) => Depth == 2 && _list == list;
@@ -438,6 +448,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         // Where the item stands, and the element whose children its runs and texts are.
         private int _depth, _holds;
         private const int Nowhere = -10, Past = -20;
+        // Whether the item has had a text of its own (1), and the run it is in one (2).
+        private int _had;
 
         public bool InText => _inText;
 
@@ -464,6 +476,13 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             if (start && _inItem && !_inHelp
                 && reader.LocalName switch { "r" => depth != _holds + 1, "t" => depth != _holds + 1 && !(_inRun && depth == _holds + 2), _ => false })
                 throw RefusedException.Damaged;
+            // The item and each run have one text; of two, programs could differ in which they take.
+            if (start && _inItem && !_inHelp && reader.LocalName == "t")
+            {
+                var its = depth == _holds + 1 ? 1 : 2;
+                if ((_had & its) != 0) throw RefusedException.Damaged;
+                _had |= its;
+            }
             if (reader.LocalName == holder)
             {
                 if (start && _inItem && depth == _depth + 1)
@@ -474,8 +493,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 }
                 else if (!start && depth == _holds) _holds = Past;
             }
-            if (reader.LocalName == item) (_inItem, _inRun, _depth, _holds) = (start && !reader.IsEmptyElement, false, depth, holder is null ? depth : Nowhere);
-            else if (reader.LocalName == "r") _inRun = start && !reader.IsEmptyElement;
+            if (reader.LocalName == item) (_inItem, _inRun, _depth, _holds, _had) = (start && !reader.IsEmptyElement, false, depth, holder is null ? depth : Nowhere, 0);
+            else if (reader.LocalName == "r") (_inRun, _had) = (start && !reader.IsEmptyElement, _had & 1);
             else if (reader.LocalName == "t") _inText = start && !reader.IsEmptyElement;
             else if (reader.LocalName == "rPh") _inHelp = start && !reader.IsEmptyElement;
             return reader.LocalName == item && (!start || reader.IsEmptyElement);

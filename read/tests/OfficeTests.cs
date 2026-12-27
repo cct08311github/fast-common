@@ -796,6 +796,123 @@ public sealed class OfficeTests
     [InlineData($"<x:a {Other}><comment ref='A1'/></x:a>")]
     public void A_wrapped_comment_is_refused(string comments) => Assert.Contains("refused Damaged", Blocks.Of(WithComments("", comments)));
 
+    /// <summary>A workbook with <paramref name="content"/> in one of the places of which a part has only so many.</summary>
+    private static byte[] In(string place, string content) => place switch
+    {
+        "workbook" => Make.Workbook("<sheetData/>", before: content),
+        "styles" => Make.Workbook("<sheetData/>", styles: content),
+        "sheet" => Make.Workbook(content),
+        "comments" => WithComments("", content),
+        "shared" => Make.Workbook("<sheetData/>", $"<si>{content}</si>"),
+        "inline" => Row($"<c t='inlineStr'><is>{content}</is></c>"),
+        _ => WithComments("", $"<commentList><comment ref='A1'><text>{content}</text></comment></commentList>"),
+    };
+
+    [Theory]
+    // Each time beside the one that the part has anyway.
+    [InlineData("workbook", "<workbookPr date1904='1'/>")]
+    [InlineData("workbook", "<workbookPr/>")]
+    [InlineData("workbook", "<sheets/>")]
+    [InlineData("workbook", "<definedNames/>")]
+    [InlineData("styles", "<numFmts/><numFmts/>")]
+    [InlineData("styles", "<cellXfs><xf numFmtId='0'/></cellXfs><cellXfs/>")]
+    [InlineData("styles", "<numFmts><numFmt numFmtId='170' formatCode='0'/><numFmt numFmtId='170' formatCode='0.0'/></numFmts>")]
+    [InlineData("styles", "<numFmts><numFmt numFmtId='170' formatCode='0'/><numFmt numFmtId='0170' formatCode='0.0'/></numFmts>")]
+    [InlineData("sheet", "<sheetData/><sheetData/>")]
+    [InlineData("sheet", "<sheetData><row><c><v>1</v></c></row></sheetData><sheetData/>")]
+    [InlineData("sheet", "<sheetData/><mergeCells/><mergeCells/>")]
+    [InlineData("comments", "<commentList/><commentList/>")]
+    [InlineData("shared", "<t>a</t><t>b</t>")]
+    [InlineData("shared", "<t/><t>b</t>")]
+    [InlineData("shared", "<r><t>a</t><t>b</t></r>")]
+    [InlineData("inline", "<t>a</t><t>b</t>")]
+    [InlineData("inline", "<r><t>a</t><t/></r>")]
+    [InlineData("comment", "<t>a</t><t>b</t>")]
+    [InlineData("comment", "<r><t>a</t><t>b</t></r>")]
+    public void A_second_one_of_what_there_is_only_one_of_is_refused(string place, string content) =>
+        Assert.Contains("refused Damaged", Blocks.Of(In(place, content)));
+
+    [Theory]
+    [InlineData("styles", "<numFmts><numFmt numFmtId='170' formatCode='0'/><numFmt numFmtId='171' formatCode='0'/></numFmts><cellXfs><xf numFmtId='170'/><xf numFmtId='170'/></cellXfs>")]
+    [InlineData("styles", "<numFmts><numFmt numFmtId='170' formatCode='0'/><numFmt numFmtId='170' formatCode='0'/></numFmts>")]
+    [InlineData("sheet", "<cols><col min='1' max='1'/></cols><cols><col min='2' max='2'/></cols><sheetData/>")]
+    [InlineData("shared", "<t>a</t><r><t>b</t></r><r><t>c</t></r><rPh><t>d</t></rPh><rPh><t>e</t></rPh>")]
+    [InlineData("comment", "<r><t>a</t></r><r><t>b</t></r><t>c</t>")]
+    public void What_there_may_be_several_of_is_read(string place, string content) =>
+        Assert.DoesNotContain("refused Damaged", Blocks.Of(In(place, content)));
+
+    [Theory]
+    [InlineData("styles", "<numFmts/>")]
+    [InlineData("styles", "<cellXfs/>")]
+    [InlineData("sheet", "<sheetData/>")]
+    [InlineData("sheet", "<mergeCells/>")]
+    [InlineData("comments", "<commentList/>")]
+    [InlineData("shared", "<t>a</t>")]
+    [InlineData("comment", "<r><t>a</t></r>")]
+    public void One_in_each_of_two_alternatives_is_one(string place, string content) =>
+        Assert.DoesNotContain("refused Damaged", Blocks.Of(In(place, Forms(content, content))));
+
+    /// <summary>A workbook or Word document with one more link to a part of a kind that it has at most once.</summary>
+    private static byte[] LinkedTwice(string document, string kind, string target)
+    {
+        if (kind == "officeDocument")
+            return Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument word/document.xml", $"r2 officeDocument word/{target}")),
+                ("word/document.xml", Make.WordPart("document", "<w:body/>")), ("word/other.xml", Make.WordPart("document", "<w:body/>")));
+        if (kind == "connections")
+            return Make.Workbook("<sheetData/>", links: $"r9 connections connections.xml;r10 connections {target}",
+                more: [("xl/connections.xml", Make.Sheet("connections", "")), ("xl/other.xml", Make.Sheet("connections", ""))]);
+        if (document == "workbook")
+            return Make.Workbook("<sheetData/>", links: $"r9 {kind} {target}", more: [("xl/other.xml", Make.Sheet(kind == "styles" ? "styleSheet" : "sst", ""))]);
+        return Make.Word("<w:p/>", ("word/styles.xml", Make.WordPart("styles", "")), ("word/other.xml", Make.WordPart("styles", "")),
+            ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml", $"r2 {kind} {target}")));
+    }
+
+    [Theory]
+    [InlineData("workbook", "styles")]
+    [InlineData("workbook", "sharedStrings")]
+    [InlineData("word", "styles")]
+    [InlineData("workbook", "connections")]
+    [InlineData("word", "officeDocument")]
+    public void Two_parts_of_a_kind_that_there_is_one_of_are_refused(string document, string kind) =>
+        Assert.Contains("refused Damaged", Blocks.Of(LinkedTwice(document, kind, "other.xml")));
+
+    [Theory]
+    [InlineData("workbook", "styles", "styles.xml")]
+    [InlineData("workbook", "styles", "Styles.xml")]
+    [InlineData("workbook", "sharedStrings", "./sharedStrings.xml")]
+    [InlineData("word", "styles", "styles.xml")]
+    [InlineData("workbook", "connections", "connections.xml")]
+    [InlineData("word", "officeDocument", "document.xml")]
+    public void Two_links_to_one_part_are_one(string document, string kind, string target) =>
+        Assert.DoesNotContain("refused Damaged", Blocks.Of(LinkedTwice(document, kind, target)));
+
+    private static string Style(string id, string content = "") => $"<w:style {id}>{content}</w:style>";
+
+    private const string Named = "w:styleId='a'", Heading = "<w:pPr><w:outlineLvl w:val='0'/></w:pPr>", Vanish = "<w:rPr><w:vanish/></w:rPr>";
+
+    private static List<string> WithStyles(string styles) =>
+        Blocks.Of(Make.Word("<w:p/>", ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))));
+
+    [Theory]
+    [InlineData(Heading, "<w:pPr><w:outlineLvl w:val='1'/></w:pPr>")]
+    [InlineData(Heading, "")]
+    [InlineData(Vanish, "<w:rPr><w:vanish w:val='0'/></w:rPr>")]
+    [InlineData("<w:basedOn w:val='b'/>", "<w:basedOn w:val='c'/>")]
+    public void Two_styles_of_one_id_that_say_different_things_are_refused(string one, string other) =>
+        Assert.Contains("refused Damaged", WithStyles(Style(Named, one) + Style(Named, other)));
+
+    [Fact]
+    public void A_style_without_content_is_one_that_says_nothing() =>
+        Assert.Contains("refused Damaged", WithStyles($"<w:style {Named}/>" + Style(Named, Vanish)));
+
+    [Theory]
+    [InlineData(Named, Heading, Named, Heading + "<w:name w:val='x'/>")]
+    [InlineData(Named, "", Named, "<w:name w:val='x'/>")]
+    [InlineData("", Heading, "", Vanish)]
+    [InlineData("w:styleId=''", Heading, "w:styleId=''", Vanish)]
+    public void Styles_that_read_one_way_are_read(string id, string one, string otherId, string other) =>
+        Assert.DoesNotContain("refused Damaged", WithStyles(Style(id, one) + Style(otherId, other) + $"<w:style {Named.Replace('a', 'z')}/><w:style {Named.Replace('a', 'z')}/><w:style/>"));
+
     [Fact]
     public void A_format_outside_of_the_list_is_not_one_of_the_cells()
     {

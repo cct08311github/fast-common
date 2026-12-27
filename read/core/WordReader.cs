@@ -18,7 +18,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     public void Read(string main)
     {
         var links = Links.Of(package, main, limits);
-        foreach (var (_, part) in links.Inside(package, "styles").Take(1)) ReadStyles(part);
+        if (links.Only(package, "styles") is { } styles) ReadStyles(styles);
         Story(SectionKind.Body, main);
         foreach (var (kind, section) in ((string, SectionKind)[])
             [("header", SectionKind.Header), ("footer", SectionKind.Footer), ("footnotes", SectionKind.Footnotes), ("endnotes", SectionKind.Endnotes), ("comments", SectionKind.Comments)])
@@ -36,6 +36,16 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         // What a table style says for a part of the table, such as its first row, is not said for the whole style.
         var inPart = false;
         var forms = Forms();
+
+        // Without an id, or with an empty one, a style is not one that can be named.
+        void Keep()
+        {
+            if (id is not { Length: > 0 }) return;
+            var said = (level, hidden, basedOn);
+            // With two of one id that say different things, programs could differ in which they take.
+            if (!styles.TryAdd(id, said) && styles[id] != said) throw RefusedException.Damaged;
+        }
+
         Xml.Read(package, part, limits, reader =>
         {
             if (forms.Skips(reader) || reader.NamespaceURI != W) return;
@@ -43,12 +53,16 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
             else if (inPart) return;
             else if (reader.NodeType == XmlNodeType.Element)
             {
-                if (reader.LocalName == "style") (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
+                if (reader.LocalName == "style")
+                {
+                    (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
+                    if (reader.IsEmptyElement) Keep();
+                }
                 else if (reader.LocalName == "basedOn") basedOn = reader.GetAttribute("val", W);
                 else if (reader.LocalName == "outlineLvl") level = Level(reader);
                 else if (reader.LocalName == "vanish") hidden = reader.IsOn(W);
             }
-            else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" } && id is not null) styles[id] = (level, hidden, basedOn);
+            else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" }) Keep();
         });
         foreach (var (name, own) in styles)
         {

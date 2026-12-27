@@ -3,6 +3,7 @@
 # are built, or where: with CARGO_TARGET_DIR the scripts would take what an earlier build left in target/release.
 # RUSTUP_TOOLCHAIN goes before rust-toolchain.toml. The variables for C and C++ are read by the CMake of
 # ocr/build-runtime.ps1 and by the cc crate, also with HOST_ or TARGET_ in front or the name of a target behind.
+# The cc crate has settings of its own that start with CRATE_CC_.
 # CMake also takes defaults from variables of its own, such as for the toolchain, the generator and the build type.
 # The settings file of this repository must be there and be read: the build must start in the repository or below it.
 # Nor may Cargo have another settings file: one can turn off what [profile.release] says, and the finished files would
@@ -15,8 +16,8 @@
 param([string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
-    $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*)$' -or
-    $_.Name -match '^((HOST|TARGET)_)?(CC|CXX|AR|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_.+)?$'
+    $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*)$' -or
+    $_.Name -match '^((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_.+)?$'
 } | ForEach-Object Name | Sort-Object
 if ($set) { throw "Unset $($set -join ', ') first." }
 
@@ -48,6 +49,8 @@ $other = @(foreach ($folder in $folders) {
 }) | Select-Object -Unique
 if ($other) { throw "Cargo would also read $($other -join ', '). Move these files away, then build again." }
 
+# The host is asked for too: the same version for another one, such as windows-gnu, would build differently. These
+# scripts build for x64 Windows alone.
 # `rustup override set` goes before rust-toolchain.toml and is no variable of the environment.
 # rustup picks the toolchain by the folder it is run in, so rustc is asked where Cargo is going to be started, not in $root.
 $pin = "$root/rust-toolchain.toml"
@@ -55,9 +58,11 @@ if (-not ((Test-Path -LiteralPath $pin) -and (Get-Content -LiteralPath $pin -Raw
     throw "$pin does not name a version."
 }
 $channel = $Matches[1]
-$said = "$(rustc --version)"
-if ($LASTEXITCODE -ne 0 -or -not $said.StartsWith("rustc $channel (", [StringComparison]::Ordinal)) {
-    throw "Rust $channel is needed, but rustc --version ended with $LASTEXITCODE and said: $said"
+$triple = 'x86_64-pc-windows-msvc'
+$said = @(rustc -vV) -join "`n"
+if ($LASTEXITCODE -ne 0 -or -not $said.StartsWith("rustc $channel (", [StringComparison]::Ordinal) -or
+    $said -cnotmatch "(?m)^host: $triple\r?$") {
+    throw "Rust $channel for $triple is needed, but rustc -vV ended with $LASTEXITCODE and said: $said"
 }
 
 $release = "$PSScriptRoot/../target/release"

@@ -92,6 +92,15 @@ fn a_program_is_started_once_and_then_asked() {
     let status = Request { id: "r3".into(), action: Action::Status(files) };
     let result = start_with(&peer(), &status);
     assert!(matches!(result, Err(Failed::NoAnswer)), "{result:?}");
+    // A program that ended with nothing to say would look the same, so what the second process prints is looked at.
+    let mut command = Command::new(peer());
+    let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    child.0.stdin.take().unwrap().write_all(&status.to_text().unwrap()).unwrap();
+    let mut printed = Vec::new();
+    child.0.stdout.take().unwrap().read_to_end(&mut printed).unwrap();
+    assert_eq!(child.0.wait().unwrap().code(), Some(0));
+    let printed: serde_json::Value = serde_json::from_slice(&printed).unwrap();
+    assert_eq!((&printed["code"], &printed["request_id"]), (&9.into(), &"r3".into()));
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
     // Started again although it is open: the second process passes the request on.

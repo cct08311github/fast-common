@@ -1,4 +1,5 @@
-"""Really runs check-flags.ps1 on small made up programs and own-flags.ps1 in made up repositories.
+"""Really runs check-flags.ps1 on small made up programs, and own-flags.ps1 and the pack.ps1 files in made up
+repositories.
 
 Each script starts one pwsh for all of its cases, as starting it is slow. Without pwsh the tests fail.
 """
@@ -10,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import unittest
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,7 +40,7 @@ function Set-Or-Remove($name, $value) {
 }
 # Stands in for the compiler, with what the case wants it to say.
 function global:rustc {
-    if ($args.Count -ne 1 -or $args[0] -cne '--version') { throw "rustc was asked: $args" }
+    if ($args.Count -ne 1 -or $args[0] -cne '-vV') { throw "rustc was asked: $args" }
     $global:asked = $PWD.ProviderPath
     $global:LASTEXITCODE = $global:compiler.code
     $global:compiler.said
@@ -68,14 +70,23 @@ ConvertTo-Json $results
 
 
 PINNED = "1.97.0"
-COMPILER = {"said": f"rustc {PINNED} (made-up 2026-01-01)", "code": 0}
+HOST = "x86_64-pc-windows-msvc"
+
+
+def told(version=PINNED, host=HOST):
+    """What rustc -vV says, cut down to what counts and one line on each side."""
+    lines = [f"rustc {version} (made-up 2026-01-01)", "binary: rustc"] + ([f"host: {host}"] if host else [])
+    return "\n".join([*lines, f"release: {version}"])
+
+
+COMPILER = {"said": told(), "code": 0}
 
 
 def clean_environment():
     """Without what own-flags.ps1 refuses, which a computer that builds may have."""
     return {name: value for name, value in os.environ.items()
-            if not re.match("(?i)(CARGO_|CMAKE_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
-                            "((HOST|TARGET)_)?(CC|CXX|AR|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_|$))", name)}
+            if not re.match("(?i)(CARGO_|CMAKE_|CRATE_CC_|RUSTC|RUSTFLAGS|RUSTUP_TOOLCHAIN|_?LINK_?$|_?CL_?$|"
+                            "((HOST|TARGET)_)?(CC|CXX|AR|ARFLAGS|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS)(_|$))", name)}
 
 
 def run(folder, cases, **environment):
@@ -276,7 +287,8 @@ VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC
              "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_",
              "CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "HOST_CC", "HOST_CXXFLAGS", "TARGET_AR",
              "TARGET_CFLAGS", "CC_x86_64-pc-windows-msvc", "CFLAGS_x86_64_pc_windows_msvc",
-             "TARGET_LDFLAGS_x86_64-pc-windows-msvc", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR", "CMAKE_BUILD_TYPE")
+             "TARGET_LDFLAGS_x86_64-pc-windows-msvc", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR", "CMAKE_BUILD_TYPE",
+             "ARFLAGS", "HOST_ARFLAGS", "TARGET_ARFLAGS", "ARFLAGS_x86_64-pc-windows-msvc", "CRATE_CC_NO_DEFAULTS")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
          "without_windows.dll", "other.dll", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
          "deps/fast_sandbox.dll.lib", "deps/fast_sandbox_other.dll", "deps/without_com-0123456789abcdef.lib",
@@ -301,12 +313,16 @@ SETTINGS = {
 }
 
 
-# Name: what rustc --version says and how it ends.
+# Name: what rustc -vV says and how it ends.
 OTHER_COMPILERS = {
-    "other-version": ("rustc 1.96.0 (made-up 2026-01-01)", 0),
+    "other-version": (told("1.96.0"), 0),
     "compiler-fails": (COMPILER["said"], 1),
-    "longer-number": (f"rustc {PINNED}1 (made-up 2026-01-01)", 0),
-    "beta": (f"rustc {PINNED}-beta (made-up 2026-01-01)", 0),
+    "longer-number": (told(f"{PINNED}1"), 0),
+    "beta": (told(f"{PINNED}-beta"), 0),
+    "gnu-host": (told(host="x86_64-pc-windows-gnu"), 0),
+    "arm64-host": (told(host="aarch64-pc-windows-msvc"), 0),
+    "longer-host": (told(host=f"{HOST}-other"), 0),
+    "no-host": (told(host=None), 0),
 }
 
 
@@ -332,6 +348,150 @@ class Output(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(results[name]["passed"], name)
                 self.assertIn("parameter 'Output'", results[name]["said"])
+
+
+# Stands in for everything that a pack.ps1 takes from outside, and notes at each publish which finished names are there.
+# With Fail the publish of the folder of that name fails.
+PACK = r"""
+param([string]$Script, [string]$Log, [string]$Fail)
+# The stand-in of the driver is for own-flags.ps1 alone, and Compress-Archive asks for more than it knows.
+Remove-Item Function:Test-Path
+# A warning would be printed among the results; what it warns of, the test sees for itself.
+$global:WarningPreference = $WarningPreference = 'SilentlyContinue'
+$global:log = $Log
+$global:fail = $Fail
+function global:cargo { $global:LASTEXITCODE = 0 }
+function global:dotnet {
+    $from = Split-Path $args[1] -Leaf
+    $to = $args[[array]::IndexOf($args, '-o') + 1]
+    $there = 'FastOcr', 'FastPage', 'FastProbe', 'FastProbe.zip' |
+        Where-Object { Microsoft.PowerShell.Management\Test-Path -LiteralPath "artifacts/$_" }
+    Add-Content -LiteralPath $global:log "$to|$($there -join ',')"
+    New-Item "$to/licenses" -ItemType Directory -Force | Out-Null
+    foreach ($name in 'FastOcr.exe', 'FastPage.exe', 'FastProbe.exe', 'pdfium.dll') { Set-Content "$to/$name" $from }
+    $global:LASTEXITCODE = [int]((Split-Path $to -Leaf) -eq $global:fail)
+}
+function global:tar {
+    New-Item "$($args[-1])/bin", "$($args[-1])/licenses" -ItemType Directory -Force | Out-Null
+    Set-Content "$($args[-1])/bin/pdfium.dll", "$($args[-1])/licenses/LICENSE" 'made up'
+    $global:LASTEXITCODE = 0
+}
+function global:Expand-Archive($Path, $To) {
+    New-Item "$To/rapidocr/models" -ItemType Directory -Force | Out-Null
+    foreach ($kind in 'det', 'rec') { Set-Content "$To/rapidocr/models/PP-OCRv6_${kind}_small.onnx" 'made up' }
+}
+function global:Invoke-WebRequest { throw 'Nothing is downloaded here.' }
+# The sums that the scripts expect of the downloads; any two other files are alike.
+function global:Get-FileHash([Parameter(Position = 0)]$Path, $LiteralPath, $Algorithm) {
+    $sum = switch (Split-Path "$Path$LiteralPath" -Leaf) {
+        'rapidocr-3.10.1.zip' { '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d' }
+        'pdfium-8230.tgz' { '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa' }
+        default { 'same' }
+    }
+    [pscustomobject]@{ Path = "$Path$LiteralPath"; Hash = $sum }
+}
+& $Script
+"""
+# The licences that probe/pack.ps1 takes from the packages.
+PACKAGED = ("skiasharp.nativeassets.win32/3.119.4/LICENSE.txt",
+            "skiasharp.nativeassets.win32/3.119.4/THIRD-PARTY-NOTICES.txt", "harfbuzzsharp/8.3.1.3/LICENSE.txt",
+            "avalonia.angle.windows.natives/2.1.27548.20260419/LICENSE",
+            "microsoft.dotnet.ilcompiler/10.0.16/THIRD-PARTY-NOTICES.TXT")
+
+
+class Pack(unittest.TestCase):
+    """The pack.ps1 files run in made up repositories, in which the other scripts do nothing."""
+
+    # The folder that fails, for each of them the last one that is published.
+    SCRIPTS = {"ocr": "FastOcr.part", "page": "FastPage.part", "probe": "reader"}
+
+    @classmethod
+    def setUpClass(cls):
+        folder = fresh("pack")
+        cls.folder = folder
+        (folder / "pack.ps1").write_text(PACK, "utf-8")
+        cases = []
+        for tool, last in cls.SCRIPTS.items():
+            # ocr/pack.ps1 asks Visual Studio by the path of a program, which can be made up only outside of Windows.
+            if tool == "ocr" and os.name == "nt":
+                continue
+            for name, fail in ((tool, ""), (f"{tool}-fails", last)):
+                repository = folder / name
+
+                def put(path, content="made up", at=repository):
+                    (at / path).parent.mkdir(parents=True, exist_ok=True)
+                    (at / path).write_text(content, "utf-8")
+
+                for script in ("sandbox/own-flags.ps1", "sandbox/check-flags.ps1", "sandbox/check-reader.ps1",
+                               "ocr/check-runtime.ps1", "ocr/build-runtime.ps1"):
+                    put(script, "")
+                (repository / tool).mkdir(exist_ok=True)
+                shutil.copy(HERE.parent / tool / "pack.ps1", repository / tool)
+                put("ocr/licenses/README.txt")
+                put("probe/licenses.txt")
+                for file in PACKAGED:
+                    put(f"packages/{file}")
+                put("target/release/without_windows.dll")
+                for file in ("ort/onnxruntime.dll", "rapidocr-3.10.1.zip", "pdfium-8230.tgz"):
+                    put(f"artifacts/{file}")
+                # What an earlier run has left under the finished names and beside them.
+                for file in ("FastOcr", "FastOcr.part", "FastPage", "FastPage.part", "FastProbe", "FastProbe.part"):
+                    if file.lower().startswith(f"fast{tool}"):
+                        put(f"artifacts/{file}/old.txt")
+                if tool == "probe":
+                    put("artifacts/FastProbe.zip")
+                    put("artifacts/FastProbe.part.zip")
+                runtime = repository / "vs" / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+                redist = repository / "redist"
+                for dll in ("vcruntime140", "vcruntime140_1", "msvcp140", "msvcp140_1"):
+                    put(f"redist/{dll}.dll")
+                put("vs/Microsoft Visual Studio/Installer/vswhere.exe", f"#!/bin/sh\necho '{redist / 'msvcp140.dll'}'\n")
+                runtime.chmod(0o755)
+                cases.append({"name": name, "script": str(folder / "pack.ps1"), "cwd": str(repository), "real": True,
+                              "arguments": {"Script": str(repository / tool / "pack.ps1"),
+                                            "Log": str(repository / "published.txt"), "Fail": fail},
+                              "env": {"ProgramFiles(x86)": str(repository / "vs"),
+                                      "NUGET_PACKAGES": str(repository / "packages")}, "compiler": COMPILER})
+        cls.results = run(folder, cases)
+
+    def published(self, name):
+        return [line.split("|") for line in (self.folder / name / "published.txt").read_text("utf-8").splitlines()]
+
+    def made(self, name):
+        """What is in artifacts under a finished name or beside one."""
+        return sorted(path.name for path in (self.folder / name / "artifacts").glob("Fast*"))
+
+    def test_the_names_come_last(self):
+        for tool in self.SCRIPTS:
+            if tool not in self.results:
+                continue
+            with self.subTest(tool):
+                result = self.results[tool]
+                self.assertTrue(result["passed"], result["said"])
+                for to, there in self.published(tool):
+                    self.assertIn(".part", to)
+                    self.assertEqual(there, "", to)
+        self.assertEqual(self.made("page"), ["FastPage"])
+        self.assertEqual(self.made("probe"), ["FastProbe", "FastProbe.zip"])
+        for folder in ("page/artifacts/FastPage", "probe/artifacts/FastProbe"):
+            self.assertFalse((self.folder / folder / "old.txt").exists(), folder)
+        with zipfile.ZipFile(self.folder / "probe" / "artifacts" / "FastProbe.zip") as packed:
+            names = [name.replace("\\", "/") for name in packed.namelist()]
+        self.assertIn("FastProbe/FastProbe.exe", names)
+        self.assertEqual({name.split("/")[0] for name in names}, {"FastProbe"})
+        if "ocr" in self.results:
+            self.assertEqual(self.made("ocr"), ["FastOcr"])
+            self.assertTrue((self.folder / "ocr" / "artifacts" / "FastOcr" / "msvcp140.dll").is_file())
+
+    def test_a_run_that_fails_leaves_nothing(self):
+        for tool in self.SCRIPTS:
+            name = f"{tool}-fails"
+            if name not in self.results:
+                continue
+            with self.subTest(tool):
+                self.assertFalse(self.results[name]["passed"], self.results[name]["said"])
+                self.assertIn("The build of", self.results[name]["said"])
+                self.assertEqual(self.made(name), [])
 
 
 class OwnFlags(unittest.TestCase):
@@ -490,7 +650,7 @@ class OwnFlags(unittest.TestCase):
     def test_another_compiler_than_the_pinned_one(self):
         for name, (said, code) in OTHER_COMPILERS.items():
             with self.subTest(name):
-                self.refused(name, f"Rust {PINNED} is needed, but rustc --version ended with {code} and said: {said}")
+                self.refused(name, f"Rust {PINNED} for {HOST} is needed, but rustc -vV ended with {code} and said: {said}")
 
     def test_no_version_to_compare_with(self):
         for name in ("no-pin-file", "no-version-pinned"):

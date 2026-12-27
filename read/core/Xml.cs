@@ -225,6 +225,18 @@ internal sealed class Links
     public IEnumerable<(string Id, string Part)> Inside(Package package, string kind) =>
         _byId.Where(l => l.Value.Kind == kind && !l.Value.Outside && package.Has(l.Value.Target)).Select(l => (l.Key, l.Value.Target));
 
+    /// <summary>
+    /// The part of a kind of which a document has one at most, or null. With two, programs could differ in which they
+    /// take; several links to one part are one.
+    /// </summary>
+    public string? Only(Package package, string kind) =>
+        Inside(package, kind).Select(l => l.Part).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray() switch
+        {
+            [] => null,
+            [var one] => one,
+            _ => throw RefusedException.Damaged,
+        };
+
     private static string Resolve(string folder, string target)
     {
         var parts = new List<string>();

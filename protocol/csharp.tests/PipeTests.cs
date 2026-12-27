@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 using FileInformation = Fast.Protocol.PipeClient.FileInformation;
@@ -176,6 +177,8 @@ public sealed class PipeTests
             Assert.Equal(("start", "start-1"), Came(await PipeClient.StartWith(file, Word with { Id = "start-1" })));
             // The second process waits for `status` no longer than any caller does; the open one answers after 3 s.
             Assert.Equal(new Reply(Delivery.NoAnswer), await PipeClient.StartWith(file, new(new StatusAction(Files))));
+            // A program that ended with nothing to say would look the same, so what the second process prints is looked at.
+            await TheSecondProcessSaysThatThereWasNoAnswer(file);
             Assert.Equal(("pipe", "pipe-2"), Came(await PipeClient.Ask(program, file, Word with { Id = "pipe-2" })));
             // Started again although it is open: the second process passes the request on.
             Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
@@ -204,6 +207,23 @@ public sealed class PipeTests
             }
         }
         finally { _ = await PipeClient.Ask(program, file, ending); }
+    }
+
+    private static async Task TheSecondProcessSaysThatThereWasNoAnswer(string file)
+    {
+        var stop = TestContext.Current.CancellationToken;
+        var status = new Request("printed", new StatusAction(Files));
+        using var process = Process.Start(new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(status.ToText().Text!, stop);
+            process.StandardInput.Close();
+            var printed = await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
+            using var answer = JsonDocument.Parse(printed);
+            Assert.Equal((9, "printed", 0), (answer.RootElement.GetProperty("code").GetInt32(), answer.RootElement.GetProperty("request_id").GetString(), process.ExitCode));
+        }
+        finally { if (!process.HasExited) process.Kill(); }
     }
 
     /// <summary>

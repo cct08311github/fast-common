@@ -161,6 +161,7 @@ jobs:
       - run: python sandbox/test_flags.py
       - run: ./sandbox/own-flags.ps1 -Builds fast_sandbox, without_com
       - run: cargo build --locked --release -p fast-sandbox -p without-com
+      # without_com is a static library alone, so the build has no finished file of it to look at.
       - run: ./sandbox/check-flags.ps1 -File target/release/fast_sandbox.dll
       - run: dotnet build read/tests -c Release --no-restore
       - run: dotnet build ocr/tests -c Release --no-restore

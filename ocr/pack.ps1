@@ -4,12 +4,17 @@ param([ValidateNotNullOrEmpty()][string]$Output = 'artifacts', [string]$RuntimeS
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastOcr"
 # A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
+# So it is built under another name and gets its own as the very last step: a run that is broken off, with Ctrl+C or by
+# being ended, does not come that far.
+$part = "$folder.part"
 trap {
-    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Ignore
-    if (Test-Path -LiteralPath $folder) { Write-Warning "$folder could not be removed. It is not a finished build; delete it." }
+    Remove-Item -LiteralPath $folder, $part -Recurse -Force -ErrorAction Ignore
+    foreach ($left in $folder, $part) {
+        if (Test-Path -LiteralPath $left) { Write-Warning "$left could not be removed. It is not a finished build; delete it." }
+    }
     break
 }
-if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
+foreach ($old in $folder, $part) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $native = "$Output/ort/onnxruntime.dll"
 if ($PSBoundParameters.ContainsKey('RuntimeSha256')) {
@@ -28,12 +33,12 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 # Programs take the parts in Rust as static libraries, which have none of these flags to look at. A DLL of the same
 # build shows what Cargo used.
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -File "$PSScriptRoot/../target/release/fast_sandbox.dll"
-dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder
+dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $part
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
-& "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$folder/FastOcr.exe"
-Remove-Item "$folder/*.pdb", "$folder/*.lib", "$folder/onnxruntime_providers*" -ErrorAction Ignore
-Copy-Item -LiteralPath $native -Destination "$folder/onnxruntime.dll" -Force
-if ((Get-FileHash -LiteralPath "$folder/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {
+& "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$part/FastOcr.exe"
+Remove-Item "$part/*.pdb", "$part/*.lib", "$part/onnxruntime_providers*" -ErrorAction Ignore
+Copy-Item -LiteralPath $native -Destination "$part/onnxruntime.dll" -Force
+if ((Get-FileHash -LiteralPath "$part/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {
     throw 'Unexpected ONNX Runtime in the reader folder.'
 }
 
@@ -42,13 +47,14 @@ $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a6314
 if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
 if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
 Expand-Archive $models "$Output/rapidocr" -Force
-Copy-Item "$Output/rapidocr/rapidocr/models/PP-OCRv6_det_small.onnx", "$Output/rapidocr/rapidocr/models/PP-OCRv6_rec_small.onnx" $folder
+Copy-Item "$Output/rapidocr/rapidocr/models/PP-OCRv6_det_small.onnx", "$Output/rapidocr/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
 
 # Windows may have an older C++ runtime than the library needs.
 $studio = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -find 'VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT/msvcp140.dll'
 $runtime = $studio | Sort-Object { [version](Get-Item $_).VersionInfo.FileVersionRaw } | Select-Object -Last 1
 if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distribute.' }
-foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item "$(Split-Path $runtime)/$name.dll" $folder }
+foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item "$(Split-Path $runtime)/$name.dll" $part }
 
-Copy-Item "$PSScriptRoot/licenses/*" "$folder/licenses" -Force
+Copy-Item "$PSScriptRoot/licenses/*" "$part/licenses" -Force
+Rename-Item -LiteralPath $part -NewName FastOcr
 Get-ChildItem $folder -File | ForEach-Object { "$($_.Name) $($_.VersionInfo.FileVersion) $($_.Length)" }

@@ -58,7 +58,7 @@ internal static class Document
     private static Reached ReadOffice(Package package, bool onlyCells, Answer answer)
     {
         var limits = onlyCells ? Limits.OnlyCells : Limits.ToShow;
-        var main = Links.Of(package, "", limits).Inside(package, "officeDocument").Select(l => l.Part).FirstOrDefault() ?? throw new RefusedException(Refusal.Unknown);
+        var main = Links.Of(package, "", limits).Only(package, "officeDocument") ?? throw new RefusedException(Refusal.Unknown);
         var reached = Reached.None;
         // The kind stands in the name of the folder in every file that Office writes; the root element is checked by each reader.
         switch (main.Split('/')[0].ToLowerInvariant())
