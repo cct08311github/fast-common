@@ -90,8 +90,14 @@ public sealed partial class PipeServer : IDisposable
             // Whatever goes wrong here concerns this caller only.
             catch (Exception) { }
             try { pipe.Disconnect(); }
-            // The caller was gone before it was noticed. The pause keeps a lasting error from using up a processor.
-            catch (Exception e) when (e is IOException or InvalidOperationException) { await Task.Delay(50, CancellationToken.None); }
+            catch (Exception e) when (e is IOException or InvalidOperationException)
+            {
+                // The caller was gone before it was noticed. .NET does not count it as connected and so does nothing, but
+                // to Windows it still has the place, which would never be free again.
+                _ = DisconnectNamedPipe(pipe.SafePipeHandle);
+                // This keeps a lasting error from using up a processor.
+                await Task.Delay(50, CancellationToken.None);
+            }
         }
     }
 
@@ -116,6 +122,7 @@ public sealed partial class PipeServer : IDisposable
 
     [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static unsafe partial SafePipeHandle CreateNamedPipeW(string name, uint access, uint mode, uint places, uint output, uint input, uint limit, Security* security);
+    [LibraryImport("kernel32")] private static partial int DisconnectNamedPipe(SafePipeHandle pipe);
     [LibraryImport("advapi32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial int ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out nint descriptor, nint size);
     [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
