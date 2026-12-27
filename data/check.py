@@ -1,4 +1,5 @@
-"""Checks that folding.txt is whole, that the cases beside it hold and that version-names.json is whole.
+"""Checks that folding.txt is whole, that the cases beside it hold, each of them there once,
+and that version-names.json is whole.
 
 Of both JSON files it also checks that no key stands twice, that version is a positive whole number and that the top
 level has no unknown key; of version-names.json, that expect gives a text for same, possible and different. 說明 and
@@ -79,6 +80,7 @@ need(not any(0xD800 <= point < 0xE000 for point in points), "a class has a surro
 folded = {point: one[0] for one in classes for point in one}
 cases = load("folding-cases.json")
 need(isinstance(cases, dict), "folding-cases.json is not an object")
+tried = set()
 for kind in ("equal", "unequal"):
     need(isinstance(cases.get(kind), list) and cases[kind], f"there are no {kind} cases")
     for pair in cases[kind]:
@@ -88,6 +90,9 @@ for kind in ("equal", "unequal"):
         same = [folded.get(ord(c), ord(c)) for c in a] == [folded.get(ord(c), ord(c)) for c in b]
         need(same == (kind == "equal"), f"{kind}: {a!r} {b!r}")
         need(a != b, f"{kind}: both sides are {a!r}, which tries nothing")
+        # Swapped it tries the same.
+        need(frozenset(pair) not in tried, f"{kind}: {a!r} {b!r} is there already")
+        tried.add(frozenset(pair))
 top_level("folding-cases.json", cases, ("equal", "unequal"))
 
 ids, pairs = set(), set()

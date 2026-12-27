@@ -3,7 +3,7 @@
 #
 # A data line is one class: code points in hex, separated by one space. Every one of them is folded to the first.
 # A UTF-16 unit that no line names stays as it is. Folding is per UTF-16 unit; surrogates are never changed.
-# Text after "#" is a comment.
+# Text after "#" is a comment; the spaces before the "#" are not part of the line either.
 #
 # version: 1
 # made: 2026-12-24 on macOS 27.3.1 with ICU 78.1 (Unicode CLDR data in it)
@@ -17,7 +17,7 @@
 # classes: 4600
 # pairs: 5599
 # sha256: bf24f363a9f811dc5d0d7f965ff497cc4dddce199fa870765544b1e1ffdac86d
-#   (of the data lines without comments, in this order, each followed by one line feed)
+#   (of the data lines without their comments and the spaces before "#", in this order, each followed by one line feed)
 0020 00A0 2000 2001 2002 2003 2004 2005 2006 2007 2008 2009 200A 202F 205F 3000  # 
 0021 FE15 FE57 FF01  # !︕﹗！
 0022 FF02  # "＂

@@ -18,7 +18,8 @@ For **finding** only: filtering, searching, selecting, commands. It never decide
 name is taken or that a name is safe.
 
 - A data line of `folding.txt` is one class: code points in hex, one space apart. All of them fold to the first one.
-  Text after `#` is a comment.
+  Text after `#` is a comment. The SHA-256 is of the data lines alone, each without its comment and the spaces before
+  `#`, followed by one line feed.
 - A UTF-16 unit that no line names folds to itself. One unit always becomes one unit, so a place in folded text is the
   same place in the text. Surrogates never change, so nothing outside the Basic Multilingual Plane is folded, also not
   its upper and lower case.
@@ -35,6 +36,7 @@ name is taken or that a name is safe.
   "？" to "?". Whoever checks a name, as for `~$` or for what Windows allows, checks it **as it is**, before folding.
 
 `folding-cases.json`: `{"version":1,"equal":[["發","发"]],"unequal":[["甲","乙"]]}`; fold both, then compare.
+No pair stands twice, also not with its sides swapped.
 
 Made by `tools/make-folding.py` of FastFiles from data that macOS brings along. Licences:
 `licenses/FastPdf-folding.txt` (MIT) and `licenses/Unicode.txt` (Unicode License v3). Both name `FoldingTable.cs`, the

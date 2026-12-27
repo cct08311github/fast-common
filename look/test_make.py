@@ -208,6 +208,40 @@ class Make(unittest.TestCase):
                 self.refuses("look.json is not an object")
                 self.assertEqual(self.made(), made)
 
+    def test_argument_that_is_not_known(self):
+        # With a change that would be written.
+        self.change(lambda look: look["colors"]["ink"].__setitem__(2, "Other words"))
+        before = self.made()
+        for options in (("--chek",), ("-check",), ("--check=1",), ("--check", "x"), ("--check", "--check"), ("",)):
+            with self.subTest(options):
+                self.refuses("make.py takes --check or nothing", *options)
+                self.assertEqual(self.made(), before)
+
+    def test_size_out_of_range(self):
+        for value in (0, -1, 1001, 10**30):
+            with self.subTest(value):
+                self.refused_whole(lambda look: look["sizes"]["text"].__setitem__(0, value),
+                                   "text is not a whole number from 1 to 1000")
+
+    def test_sizes_at_the_ends_of_the_range(self):
+        def change(look):
+            look["sizes"]["text"][0], look["sizes"]["small"][0] = 1, 1000
+
+        self.change(change)
+        self.assertEqual(self.make().returncode, 0)
+
+    def test_name_that_C_sharp_gives_every_type(self):
+        color = ["000000", "000000", "x"]
+        members = ("equals", "finalize", "get_hash_code", "get_type", "memberwise_clone", "reference_equals", "to_string")
+        cases = [("colors", name, color, "Palette") for name in
+                 (*members, "clone", "deconstruct", "equality_contract", "print_members", "palette")]
+        cases += [("sizes", name, [1, "x"], "Shared") for name in (*members, "shared")]
+        for group, name, value, type_name in cases:
+            made = "".join(part.capitalize() for part in name.split("_"))
+            with self.subTest(name, group=group):
+                self.refused_whole(lambda look: look[group].__setitem__(name, value),
+                                   f"{made} would stand twice in {type_name} of C#")
+
     def refused_whole(self, change, message):
         shutil.copy(HERE / "look.json", self.place)
         self.malformed(change, message)

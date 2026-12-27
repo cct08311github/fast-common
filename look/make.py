@@ -17,6 +17,8 @@ KEYWORDS = frozenset("""
     operator out override params priv private protected pub public readonly ref return sbyte sealed self short sizeof
     stackalloc static string struct super switch this throw trait true try type typeof uint ulong unchecked unsafe
     unsized ushort use using virtual void volatile where while yield""".split())
+# The members of object in C#. A made member by one of these names would hide it, which the build refuses (not for Finalize).
+OBJECT = ("Equals", "Finalize", "GetHashCode", "GetType", "MemberwiseClone", "ReferenceEquals", "ToString")
 
 
 def luminance(color):
@@ -72,8 +74,8 @@ def malformed(look):
                 yield f"{name!r} has a quote, a backslash, a control, format or surrogate character, or no text"
             if group == "colors" and not all(type(color) is str and re.fullmatch("[0-9A-F]{6}", color) for color in values):
                 yield f"{name} is not two colors of six hex digits"
-            if group == "sizes" and type(values[0]) is not int:
-                yield f"{name} is not a whole number"
+            if group == "sizes" and not (type(values[0]) is int and 1 <= values[0] <= 1000):
+                yield f"{name} is not a whole number from 1 to 1000"
     # Nothing to compare would pass the check of the contrast.
     if not look["contrast"]:
         yield "contrast is empty"
@@ -106,9 +108,9 @@ def incomplete(look):
     places = {
         "the constants of Rust": ["LIGHT", "DARK", *(f"FONT_{n.upper()}" for n in fonts),
                                   *(n.upper() for n in sizes), *(f"KEY_{n.upper()}" for n in keys)],
-        "Palette of C#": ["Palette", "Light", "Dark", "Deconstruct", "EqualityContract", "Equals", "GetHashCode",
-                          "PrintMembers", "ToString", *map(pascal, colors)],
-        "Shared of C#": ["Shared", *(f"Font{pascal(n)}" for n in fonts), *map(pascal, sizes),
+        "Palette of C#": ["Palette", "Light", "Dark", "Clone", "Deconstruct", "EqualityContract", "PrintMembers",
+                          *OBJECT, *map(pascal, colors)],
+        "Shared of C#": ["Shared", *OBJECT, *(f"Font{pascal(n)}" for n in fonts), *map(pascal, sizes),
                          *(f"Key{pascal(n)}" for n in keys)],
     }
     for place, names in places.items():
@@ -197,17 +199,22 @@ public static class Shared
 def main():
     # A message may quote what the console cannot write.
     sys.stdout.reconfigure(errors="backslashreplace")
+    # A mistyped --check must not write the files.
+    if sys.argv[1:] not in ([], ["--check"]):
+        print(f"make.py takes --check or nothing, not {' '.join(sys.argv[1:])!r}")
+        return 1
+    check = sys.argv[1:] == ["--check"]
     look = json.loads((HERE / "look.json").read_text("utf-8"), object_pairs_hook=once)
     problems = list(malformed(look)) or list(incomplete(look))
     if problems:
         print("\n".join(problems))
         return 1
     problems = list(too_weak(look))
-    if problems and "--check" not in sys.argv:
+    if problems and not check:
         print("\n".join(problems))
         return 1
     for file, text in ((HERE / "rust/src/lib.rs", rust(look)), (HERE / "csharp/Look.cs", csharp(look))):
-        if "--check" not in sys.argv:
+        if not check:
             file.write_text(text, "utf-8", newline="\n")
         elif file.read_text("utf-8") != text:
             problems.append(f"{file.relative_to(HERE)} is not up to date")

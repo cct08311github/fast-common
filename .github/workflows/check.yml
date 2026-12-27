@@ -139,7 +139,7 @@ jobs:
             artifacts/ort/onnxruntime-*.txt
             artifacts/ort/README.txt
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   # The real readers in the container.
   readers:

@@ -128,9 +128,32 @@ class Check(unittest.TestCase):
         self.names(lambda cases: cases.clear())
         self.refused("there are no version name cases")
 
-    def test_case_without_b(self):
-        self.names(lambda cases: cases[0].pop("b"))
-        self.refused("b is missing or no text")
+    def test_case_without_one_of_its_texts(self):
+        file = self.place / "version-names.json"
+        whole = file.read_bytes()
+        for key in ("id", "a", "b", "expect", "why"):
+            for what, change in (("missing", lambda case: case.pop(key)),
+                                 ("empty", lambda case: case.update({key: ""})),
+                                 ("no text", lambda case: case.update({key: 1}))):
+                with self.subTest(key, what=what):
+                    file.write_bytes(whole)
+                    self.names(lambda cases: change(cases[0]))
+                    self.refused(f"{key} is missing or no text")
+
+    def test_folding_case_twice(self):
+        file = self.place / "folding-cases.json"
+        whole = file.read_bytes()
+        for kind in ("equal", "unequal"):
+            for step in (1, -1):
+                with self.subTest(kind, step=step):
+                    file.write_bytes(whole)
+                    a, b = json.loads(whole)[kind][0][::step]
+                    self.cases(lambda cases: cases[kind].append([a, b]))
+                    self.refused(f"{kind}: {a!r} {b!r} is there already")
+
+    def test_class_of_one_unit(self):
+        self.another_class("E000")
+        self.refused("is no data line")
 
     def test_swapped_pair_with_another_answer(self):
         def again(cases):
