@@ -1,4 +1,4 @@
-//! An error is also noted when no memory is left, so noting it may not ask for any.
+//! What went wrong is also noted when no memory is left, or when it is damaged, so noting it may not ask for any.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -23,7 +23,7 @@ unsafe impl GlobalAlloc for Counted {
 static MEMORY: Counted = Counted;
 
 #[test]
-fn an_error_is_noted_without_asking_for_memory() {
+fn errors_and_crashes_are_noted_without_asking_for_memory() {
     let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("memory");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -34,7 +34,13 @@ fn an_error_is_noted_without_asking_for_memory() {
         fast_log::error("Keys", code);
     }
     assert_eq!(ASKED.get(), before);
+    fast_log::panicked(Some(std::panic::Location::caller()));
+    assert_eq!(ASKED.get(), before);
+    #[cfg(windows)]
+    fast_log::faulted(-1073741819, 1);
+    assert_eq!(ASKED.get(), before);
 
     let text = std::fs::read_to_string(folder.join("Logs").join("errors.log")).unwrap();
-    assert!(text.contains("stage=Keys"), "{text}");
+    assert!(text.contains("stage=Keys") && text.contains("stage=Panic"), "{text}");
+    assert!(!cfg!(windows) || text.contains("stage=Fault code=0xC0000005"), "{text}");
 }

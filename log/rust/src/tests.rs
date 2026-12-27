@@ -100,6 +100,20 @@ fn a_run_without_an_end_is_noted_by_the_next() {
 }
 
 #[test]
+fn each_of_several_runs_without_an_end_is_noted() {
+    let folder = folder();
+    for version in ["1", "2", "3"] {
+        drop(Log::open(&folder, version).unwrap());
+    }
+    let lines = read(&folder);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (line, version) in lines.iter().zip(["2", "3"]) {
+        let before = line.strip_prefix(&format!("version={version} kind=interrupted previousStart=")).unwrap();
+        assert!(before.starts_with("20") && before.ends_with('Z') && before.len() == 24, "{before}");
+    }
+}
+
+#[test]
 fn a_crash_that_was_noted_is_not_noted_as_interrupted() {
     let folder = folder();
     let log = Log::open(&folder, "1").unwrap();
