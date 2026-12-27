@@ -32,7 +32,7 @@ What is not a number is in no range. It also refuses another version, more lines
 
 **What is left out.** The reader looks at no more than 3,000 places that look like text, and leaves out lines of which it is not sure enough. The answer does not say so. A caller never says that it has found all text of a picture. An answer that would be longer than 32 MiB is refused by the caller like any wrong one.
 
-**Time.** The reader has no clock. The caller waits 30 s for the first answer and sets a limit for each picture. After a wrong answer, one that comes too late or an end of the program, this reader is ended and never asked again; the lines of earlier pictures stay valid. The caller may start a new reader for the other pictures, but does not send it the same picture again by itself.
+**Time.** The reader has no clock. The caller waits 30 s for the first answer and sets a limit for each picture. After a wrong answer, one that comes too late or an end of the program, this reader is ended and never asked again; the lines of earlier pictures stay valid. The caller may start a new reader for the other pictures, but does not send it the same picture again by itself. It starts a new one at most once after a picture has failed; when a picture fails in that one too, it reports the failure and starts no other by itself.
 
 The answer is taken only from a reader that `sandbox/` has started and checked, in either of its two kinds of container: *strict*, or *ordinary*, where the strict one cannot be had. Which of them held is in what FastProbe reports.
 

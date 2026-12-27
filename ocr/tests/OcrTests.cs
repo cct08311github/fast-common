@@ -168,7 +168,46 @@ public sealed class OcrTests(ITestOutputHelper log)
         }
     }
 
+    // Simplified characters
+
+    [Fact]
+    public void A_character_that_is_also_traditional_is_left_as_it_is()
+    {
+        // In use in Taiwan as they are, though a simplified text means another character by them.
+        const string both = "峰床秘群雇霉灶痴晒并么粽肴苧虱台后里面系干了于", simplified = "听儿坏扑与优体";
+        const string forms = "峯牀祕羣僱黴竈癡曬並併麼糉餚薴蝨臺後裏麵係幹瞭於聽兒壞撲與優體";
+        string[] characters = ["", .. (both + simplified + forms).Select(c => c.ToString())];
+        var (traditional, only) = LineReader.Forms(characters);
+        Assert.Equal(simplified, string.Concat(traditional.Keys.Order().Select(c => characters[c])));
+        foreach (var form in "聽兒壞撲與優體") Assert.Contains(form.ToString(), only);
+        // 苧 is also what the simplified 苎 stands for.
+        foreach (var character in both.Replace("苧", "")) Assert.DoesNotContain(character.ToString(), only);
+    }
+
     // Finding lines
+
+    [Theory]
+    [InlineData(1.25, 0.8, 0.3)]
+    [InlineData(0.9, 1.1, -0.6)]
+    [InlineData(1.25, 0.8, 0)]
+    public void A_tilted_line_is_found_in_a_picture_of_other_proportions(double x, double y, double angle)
+    {
+        var small = new Box(100, 50, 400, 8, angle);
+        var large = small.Stretch(x, y);
+        // The ends of the line are where they are in the picture.
+        foreach (var end in (double[])[-1, 0, 1])
+        {
+            var (fromX, fromY) = small.At(end * small.Width / 2, 0);
+            var (toX, toY) = large.At(end * large.Width / 2, 0);
+            Assert.Equal(fromX * x, toX, 9);
+            Assert.Equal(fromY * y, toY, 9);
+        }
+        // The upper edge stays the upper edge: how far it is from the line, at a right angle.
+        var (edgeX, edgeY) = small.At(0, -small.Height / 2);
+        var (dx, dy) = (edgeX * x - large.X, edgeY * y - large.Y);
+        Assert.Equal(large.Height / 2, Math.Abs(dy * Math.Cos(large.Angle) - dx * Math.Sin(large.Angle)), 9);
+        if (angle == 0) Assert.Equal(new Box(100 * x, 50 * y, 400 * x, 8 * y, 0), large);
+    }
 
     [Fact]
     public void The_smallest_box_follows_a_tilted_line()

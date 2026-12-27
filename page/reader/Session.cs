@@ -25,6 +25,12 @@ internal sealed unsafe class Session(Stream input, Stream output)
     private long _asked;
     // The other side no longer wants the page. It takes any question after that as a breach and ends this program.
     private bool _unwanted;
+    // Something that PDFium asked for did not come. It goes on without it, so what it makes then lacks something.
+    private bool _missing;
+    // PDFium keeps in the document what it made without it, a font for one, so the document is loaded anew for the next page.
+    private bool _stale;
+    private FileAccessStruct* _access;
+    private string? _password;
     // The font that was found last. PDFium takes what it needs of a font before it looks for another one.
     private int _font, _fontLength, _fontStart;
 
@@ -51,6 +57,7 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
     private void Open()
     {
+        _missing = false;
         _length = BinaryPrimitives.ReadInt64LittleEndian(Take(8));
         var secret = new byte[BinaryPrimitives.ReadUInt16LittleEndian(Take(2))];
         input.ReadExactly(secret);
@@ -62,16 +69,18 @@ internal sealed unsafe class Session(Stream input, Stream output)
         // PDFium keeps a pointer to it as long as the document is open, which is until this program ends.
         var access = (FileAccessStruct*)NativeMemory.Alloc((nuint)sizeof(FileAccessStruct));
         *access = new() { Length = new((nuint)_length), GetBlock = &GetBlock };
-        _document = Pdfium.FPDF_LoadCustomDocument(access, secret.Length == 0 ? null : Encoding.UTF8.GetString(secret));
+        _access = access;
+        _password = secret.Length == 0 ? null : Encoding.UTF8.GetString(secret);
+        _document = Load();
         if (_document == 0)
         {
             NativeMemory.Free(access);
-            Fail(Pdfium.FPDF_GetLastError().Value switch { 4 => PageFailure.Password, 5 => PageFailure.Locked, _ => PageFailure.Damaged });
+            Fail(_missing ? PageFailure.Damaged : Pdfium.FPDF_GetLastError().Value switch { 4 => PageFailure.Password, 5 => PageFailure.Locked, _ => PageFailure.Damaged });
             return;
         }
         var size = stackalloc float[2];
         var count = Pdfium.FPDF_GetPageCount(_document);
-        if (count is < 1 or > PageTalk.MostPages || Pdfium.FPDF_GetPageSizeByIndexF(_document, 0, size) == 0 || !(size[0] is > 0 and <= PageTalk.MostPoints) || !(size[1] is > 0 and <= PageTalk.MostPoints))
+        if (count is < 1 or > PageTalk.MostPages || Pdfium.FPDF_GetPageSizeByIndexF(_document, 0, size) == 0 || !(size[0] is > 0 and <= PageTalk.MostPoints) || !(size[1] is > 0 and <= PageTalk.MostPoints) || _missing)
         {
             Pdfium.FPDF_CloseDocument(_document);
             NativeMemory.Free(access);
@@ -91,13 +100,34 @@ internal sealed unsafe class Session(Stream input, Stream output)
     {
         // Loading the next page asks for its data already.
         _unwanted = false;
+        _missing = false;
         var numbers = Take(29);
         var (page, x, y, width, height, all, down) = (Number(numbers, 0), Number(numbers, 1), Number(numbers, 2), Number(numbers, 3), Number(numbers, 4), Number(numbers, 5), Number(numbers, 6));
         var turns = numbers[28] & 3;
         // The other side keeps to this as well.
         if (width is < 1 or > PageTalk.MostSide || height is < 1 or > PageTalk.MostSide || (long)width * height > PageTalk.MostPixels) throw new InvalidDataException();
         var size = width * height * 4;
-        if (_pixels.Length < size) _pixels = GC.AllocateUninitializedArray<byte>(size, pinned: true);
+        if (_pixels.Length < size)
+        {
+            // The old ones can go before there are new ones.
+            _pixels = [];
+            _pixels = GC.AllocateUninitializedArray<byte>(size, pinned: true);
+        }
+        if (_stale)
+        {
+            // Loading may miss something again, which marks the new one.
+            _stale = false;
+            var anew = Load();
+            if (anew == 0)
+            {
+                _stale = true;
+                Fail(PageFailure.Page);
+                return;
+            }
+            if (_page != 0) Pdfium.FPDF_ClosePage(_page);
+            Pdfium.FPDF_CloseDocument(_document);
+            (_document, _page) = (anew, 0);
+        }
         if (_page == 0 || _pageNumber != page)
         {
             if (_page != 0) Pdfium.FPDF_ClosePage(_page);
@@ -119,10 +149,13 @@ internal sealed unsafe class Session(Stream input, Stream output)
             Pdfium.FPDF_RenderPage_Close(_page);
             Pdfium.FPDFBitmap_Destroy(bitmap);
         }
-        // It pauses only when the other side no longer wants the page.
-        if (state != Pdfium.Drawn)
+        // It pauses only when the other side no longer wants the page. What could not be read, or was not asked for any more
+        // then, is missing in the page that PDFium holds, so the page does not stay.
+        if (state != Pdfium.Drawn || _missing || _unwanted || _stale)
         {
-            Fail(state == Pdfium.Paused ? PageFailure.Stopped : PageFailure.Page);
+            Pdfium.FPDF_ClosePage(_page);
+            _page = 0;
+            Fail(state == Pdfium.Paused || _unwanted ? PageFailure.Stopped : PageFailure.Page);
             return;
         }
         output.WriteByte((byte)Say.Answer);
@@ -130,6 +163,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
         static int Number(ReadOnlySpan<byte> numbers, int index) => BinaryPrimitives.ReadInt32LittleEndian(numbers[(index * 4)..]);
     }
+
+    private nint Load() => Pdfium.FPDF_LoadCustomDocument(_access, _password);
 
     private void Fail(PageFailure failure) => output.Write([(byte)Say.Failure, (byte)failure]);
 
@@ -141,6 +176,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
 
     private void Read(long at, Span<byte> target)
     {
+        // Past the end there is nothing to ask for, and the loop would not come to one.
+        if (at < 0 || target.Length > _length - at) throw new IOException();
         while (target.Length > 0)
         {
             var (start, offset) = (at / Block * Block, (int)(at % Block));
@@ -178,13 +215,28 @@ internal sealed unsafe class Session(Stream input, Stream output)
             _current!.Read((long)at.Value, new(target, checked((int)count.Value)));
             return 1;
         }
-        catch (Exception) { return 0; }
+        catch (Exception)
+        {
+            _current!.Missed();
+            return 0;
+        }
+    }
+
+    /// <summary>Nothing is asked for once the page is unwanted, and that alone is not a failure of the document.</summary>
+    private void Missed()
+    {
+        _stale = true;
+        _missing |= !_unwanted;
     }
 
     /// <summary>Asks for a font of this name or one that can take its place. The number of the font, or 0 when there is none.</summary>
     private int FindFont(int weight, bool italic, int charset, int pitch, ReadOnlySpan<byte> name)
     {
-        if (_unwanted) return 0;
+        if (_unwanted)
+        {
+            _stale = true;
+            return 0;
+        }
         if (name.Length > byte.MaxValue) name = name[..byte.MaxValue];
         var ask = _numbers.AsSpan(0, 15);
         ask[0] = (byte)Say.FontPlease;
@@ -256,7 +308,11 @@ internal sealed unsafe class Session(Stream input, Stream output)
             if (target != null) me.ReadFont(from, new(target, (int)Math.Min(room.Value, (nuint)size)));
             return new((nuint)size);
         }
-        catch (Exception) { return default; }
+        catch (Exception)
+        {
+            _current!.Missed();
+            return default;
+        }
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

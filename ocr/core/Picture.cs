@@ -51,6 +51,17 @@ internal readonly record struct Box(double X, double Y, double Width, double Hei
     /// <summary>The same place, read in another direction.</summary>
     public Box Turn(int quarters) => new(X, Y, quarters % 2 == 0 ? Width : Height, quarters % 2 == 0 ? Height : Width, Angle + quarters * Math.PI / 2);
 
+    /// <summary>
+    /// The same place in a picture that is x times as wide and y times as high. The box follows its line; when x and y
+    /// differ, its sides would no longer be at right angles, so the height is measured across the line.
+    /// </summary>
+    public Box Stretch(double x, double y)
+    {
+        var (sin, cos) = Math.SinCos(Angle);
+        var along = Math.Sqrt(cos * x * cos * x + sin * y * sin * y);
+        return new(X * x, Y * y, Width * along, Height * x * y / along, Math.Atan2(sin * y, cos * x));
+    }
+
     /// <summary>From the middle of the box along the line and across it.</summary>
     public (double X, double Y) At(double along, double across)
     {
