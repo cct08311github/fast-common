@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手。Codex（2026-12-27 00:05 UTC+8）處理 [#10](https://github.com/cct08311github/fast-common/issues/10) 的 FastOcr 嚴格隔離啟動。合併前看 [PR #11](https://github.com/cct08311github/fast-common/pull/11) 的 `codex/10-fastocr-strict`，合併後請在 `claude/project-thread-j934em` 更新。此次沒有改 `ui/`。
+**接力棒：** 進行中。Claude（2026-12-27 16:10 UTC+8），在 `claude/project-thread-j934em` 修正管道、隔離與讀取程式。`log/`（PR #13）與 `ui/`（PR #4）不在這次範圍。
 
 最後更新於 2026-12-27，Codex。接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。
 
