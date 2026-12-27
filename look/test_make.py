@@ -1,6 +1,7 @@
 """Each test copies this folder, changes look.json and really runs make.py."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -191,8 +192,8 @@ class Make(unittest.TestCase):
         def put(group, value):
             return lambda look: look.__setitem__(group, value)
 
-        changes = [(without(group), f"the group {group!r} is missing") for group in ("colors", "contrast", "fonts", "sizes", "keys")]
-        changes += [(put(group, []), f"{group} is not an object") for group in ("colors", "contrast", "fonts", "sizes", "keys")]
+        changes = [(without(group), f"the group {group!r} is missing") for group in ("colors", "contrast", "no_contrast", "fonts", "sizes", "keys")]
+        changes += [(put(group, []), f"{group} is not an object") for group in ("colors", "contrast", "no_contrast", "fonts", "sizes", "keys")]
         changes.append((put("shadows", {}), "'shadows' is not a known group"))
         for change, message in changes:
             with self.subTest(message):
@@ -206,6 +207,51 @@ class Make(unittest.TestCase):
                 (self.place / "look.json").write_text(text, "utf-8")
                 self.refuses("look.json is not an object")
                 self.assertEqual(self.made(), made)
+
+    def refused_whole(self, change, message):
+        shutil.copy(HERE / "look.json", self.place)
+        self.malformed(change, message)
+
+    def test_keyword_as_a_name(self):
+        for group, name, value in (("colors", "type", ["000000", "000000", "x"]), ("sizes", "loop", [1, "x"]),
+                                   ("fonts", "string", ["x", "x"]), ("keys", "lock", ["x", "x"])):
+            with self.subTest(name):
+                self.refused_whole(lambda look: look[group].__setitem__(name, value), f"{name!r} is a keyword of Rust or C#")
+
+    def test_names_that_meet_in_a_made_file(self):
+        color = ["000000", "000000", "x"]
+        for group, name, value, message in (
+                ("sizes", "font_main", [1, "x"], "FONT_MAIN would stand twice in the constants of Rust"),
+                ("sizes", "key_find", [1, "x"], "KeyFind would stand twice in Shared of C#"),
+                ("sizes", "light", [1, "x"], "LIGHT would stand twice in the constants of Rust"),
+                ("sizes", "shared", [1, "x"], "Shared would stand twice in Shared of C#"),
+                ("sizes", "text_", [1, "x"], "Text would stand twice in Shared of C#"),
+                ("colors", "marker__ink", color, "MarkerInk would stand twice in Palette of C#"),
+                ("colors", "light", color, "Light would stand twice in Palette of C#"),
+                ("colors", "equals", color, "Equals would stand twice in Palette of C#")):
+            with self.subTest(name, group=group):
+                self.refused_whole(lambda look: look[group].__setitem__(name, value), message)
+
+    def test_color_that_nothing_compares(self):
+        self.refused_whole(lambda look: look["colors"].__setitem__("spare", ["000000", "000000", "x"]),
+                           "spare is in no contrast pair and not in no_contrast")
+        self.refused_whole(lambda look: look["no_contrast"].clear(), "line is in no contrast pair and not in no_contrast")
+
+    def test_no_contrast_of_another_shape(self):
+        for name, why, message in (("no_such", "x", "no_contrast names 'no_such', which is no color"),
+                                   ("line", "", "no_contrast 'line' does not say why"),
+                                   ("line", 1, "no_contrast 'line' does not say why")):
+            with self.subTest(message):
+                self.refused_whole(lambda look: look["no_contrast"].__setitem__(name, why), message)
+
+    def test_message_that_the_console_cannot_write(self):
+        # A console that knows ASCII alone, and a name that is written out without quotes.
+        self.change(lambda look: look["colors"].__setitem__("\u00e9\ud800", ["1", "1", "x"]))
+        done = subprocess.run([sys.executable, "make.py"], cwd=self.place, capture_output=True, text=True, timeout=60,
+                              env={**os.environ, "PYTHONIOENCODING": "ascii"})
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertIn("\\xe9\\ud800 is not two colors", done.stdout)
 
     def test_signs_of_xml_are_escaped(self):
         def change(look):

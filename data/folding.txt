@@ -12,8 +12,8 @@
 # source, Han: ICU transforms Hant-Hans and Hans-Hant, plus 5 links written by hand in the script:
 #   账=帐, 画=划, 覆=复, 擡=抬, 峯=峰
 # source, case: simple upper case of ICU (u_toupper)
-# licence: width and symbols MIT, Copyright (c) 2026 cct08311github (../licenses/FastPdf-folding.txt);
-#   data from ICU under the Unicode License v3 (../licenses/Unicode.txt)
+# licence: width and symbols MIT, Copyright (c) 2026 cct08311github (licenses/FastPdf-folding.txt);
+#   data from ICU under the Unicode License v3 (licenses/Unicode.txt)
 # classes: 4600
 # pairs: 5599
 # sha256: bf24f363a9f811dc5d0d7f965ff497cc4dddce199fa870765544b1e1ffdac86d

@@ -26,6 +26,9 @@ name is taken or that a name is safe.
   add a case function of the language.
 - Left out: what needs two units (half width kana with a voiced mark, "½", "ﬁ", "ß"), accents written as separate marks,
   and words that differ between Taiwan and the mainland ("軟體", "软件").
+- "ß" is not found as "ss", because one unit always becomes one unit. It is not found as "ẞ" either: case here is the
+  simple upper case of ICU, and that gives "ß" no capital.
+- Composed and separate forms are not made alike: "é" as one unit and "e" with U+0301 are two texts.
 - Characters that ICU gives one Simplified form are one ("乾", "幹", "干"), so more is found than is meant. It is not every
   pair that a dictionary knows; what is one stands in the table and nowhere else.
 - Folded text is only for comparing. It is never a name or a path and never reaches the file system: "：" folds to ":" and
