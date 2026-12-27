@@ -209,7 +209,8 @@ class CheckFlags(unittest.TestCase):
 
 VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER",
              "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP", "CARGO_BUILD_RUSTFLAGS", "CARGO_TARGET_DIR",
-             "CARGO_PROFILE_RELEASE_LTO", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_")
+             "CARGO_PROFILE_RELEASE_LTO", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS",
+             "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER", "RUSTUP_TOOLCHAIN", "LINK", "_LINK_", "CL", "_CL_")
 BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_sandbox.pdb", "without_com.lib",
          "without_windows.dll", "other.dll", "deps/fast_sandbox.dll")
 BUILDS = ["fast_sandbox", "without_com"]
@@ -270,6 +271,11 @@ class OwnFlags(unittest.TestCase):
             case(variable, env={variable: "x"})
         for name, (settings, start, _) in SETTINGS.items():
             case(name, settings, start)
+        case("from-elsewhere", start="elsewhere")
+        other = folder / "from-elsewhere" / "elsewhere" / "target" / "release"
+        other.mkdir(parents=True)
+        for file in REMOVED:
+            (other / file).write_text("other", "utf-8")
         case("relative-home", ["elsewhere/kept/config.toml"], "elsewhere", env={"CARGO_HOME": "kept"})
         case("default-home", env={"CARGO_HOME": None})
         case("surrounding-repository", real=True)
@@ -287,6 +293,14 @@ class OwnFlags(unittest.TestCase):
         cases.clear()
         case("user-profile", env={"CARGO_HOME": None})
         cls.results.update(run(folder, cases, HOME=clean, USERPROFILE=str(folder / "profile")))
+        # Set but empty, as it comes from the process around pwsh; asked first whether pwsh sees such a variable there.
+        cases.clear()
+        case("empty-variable")
+        probe = folder / "sees-empty.ps1"
+        probe.write_text("[bool](Get-ChildItem Env: | Where-Object Name -eq 'RUSTFLAGS')", "utf-8")
+        cases.append({**cases[0], "name": "sees-empty", "script": str(probe), "arguments": {}})
+        cases.reverse()
+        cls.results.update(run(folder, cases, HOME=clean, USERPROFILE=clean, RUSTFLAGS=""))
 
     def left(self, name):
         release = self.folder / name / "up" / "repo" / "target" / "release"
@@ -305,6 +319,17 @@ class OwnFlags(unittest.TestCase):
     def test_clean_removes_only_what_was_named(self):
         self.assertEqual(self.results["clean"], {"passed": True, "said": ""})
         self.assertEqual(self.left("clean"), set(BUILT) - REMOVED)
+
+    def test_from_elsewhere_the_files_of_the_repository_are_removed(self):
+        self.assertEqual(self.results["from-elsewhere"], {"passed": True, "said": ""})
+        self.assertEqual(self.left("from-elsewhere"), set(BUILT) - REMOVED)
+        other = self.folder / "from-elsewhere" / "elsewhere" / "target" / "release"
+        self.assertEqual({file.name for file in other.iterdir()}, REMOVED)
+
+    def test_a_variable_that_is_set_but_empty(self):
+        # Where pwsh does not see an empty variable at all, there is nothing for the script to refuse.
+        if self.results["sees-empty"]["said"] == "True":
+            self.refused("empty-variable", "Unset RUSTFLAGS first.")
 
     def test_without_builds_nothing_is_removed(self):
         self.assertEqual(self.results["no-builds"], {"passed": True, "said": ""})

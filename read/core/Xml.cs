@@ -98,10 +98,14 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
             if (left) return true;
         }
         var start = reader.NodeType == XmlNodeType.Element;
-        // The alternatives and nothing else stand directly in an AlternateContent; anywhere else programs could differ in
-        // what they read. Only what is read is checked.
-        if (start && (_open.TryPeek(out var around) && reader.Depth == around.Depth + 1) != (reader.NamespaceURI == Space && reader.LocalName is "Choice" or "Fallback"))
+        // The alternatives and nothing else but white space stand directly in an AlternateContent; anywhere else programs
+        // could differ in what they read. Only what is read is checked.
+        var directly = _open.TryPeek(out var around) && reader.Depth == around.Depth + 1;
+        if (start && directly != (reader.NamespaceURI == Space && reader.LocalName is "Choice" or "Fallback")
+            || directly && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA)
             throw RefusedException.Damaged;
+        // The white space there is no part of a text around.
+        if (directly && reader.NodeType is XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace) return true;
         if (reader.NamespaceURI != Space) return false;
         switch (reader.LocalName)
         {

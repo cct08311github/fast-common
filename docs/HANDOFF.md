@@ -7,13 +7,13 @@
 ## 現況
 
 - 功能都在工作分支上：`protocol`、`look`、`data`、`sandbox`、`read`、`ocr`、`probe`、`ui`、`log`、`public-check`。`page` 是試作。
-- 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。Gemini 還沒審全部程式碼，不可發佈。
+- 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。Fable 已審完全部程式碼，之後每段差異也都複查過。
 - 送外部審查的提交編號寫在 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明。
 - 只有一個檔案要由使用者自己確認：`ocr/tests/page.gray.gz`，自造的測試圖片，SHA-256 `250b4d20a2399e04bccb884380216651b27b4af08dc6f86b8057403da25ff1cf`。
 
 ## 下一步
 
-1. 用 PR #1 說明裡的提交送完整的外部審查，要包含 Gemini。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
+1. 用 PR #1 說明裡的提交送完整的外部審查，這是合併到 `main` 的關卡。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
 2. 使用者確認上面那個檔案後，請各工具把固定的提交換成審過的那一個。
 3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再把其他七個儲存庫的 `.githooks/pre-push` 換成新的一份：提交編號用第 1 步審完後定出的那一個，SHA-256 是那個提交裡 `public-check/check.py` 的，並把 `set -- pre-push` 改成 `set -- pre-push "$2"`。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。
 4. 等使用者在目標電腦執行 FastProbe 的結果，再和 FastPdf 商定 `page/DESIGN.md`。
@@ -25,7 +25,7 @@
 - 用 C# `PipeServer` 的工具必須換到 `cc4c323` 或之後。
 - `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`，有 `UnknownForm` 時不可說兩份文件相同。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。
-- 收件端現在拿到整個要求，含編號：Rust 的 `Receiver::take(Request)` 與 `Incoming::Mine(Request, Reply)`，C# 的 `IReceiver.Take(Request)` 與 `StandardRequest.Request`（原本是 `Action`）。答案的編號仍由函式庫填。用 `--request` 啟動時，輸入 5 秒沒有結束就以結束碼 2 結束，寫答案也最多等 5 秒；轉送 `status`、`search` 最多等 1 秒。
+- 收件端現在拿到整個要求，含編號：Rust 的 `Receiver::take(Request)` 與 `Incoming::Mine(Request, Reply)`，C# 的 `IReceiver.Take(Request)` 與 `StandardRequest.Request`（原本是 `Action`）。答案的編號仍由函式庫填。用 `--request` 啟動時，輸入 5 秒沒有結束就以結束碼 2 結束，寫答案也最多等 5 秒；轉送 `status`、`search` 最多等 1 秒。新增代碼 9：要求可能已送到，但沒有等到答案；不可自動重送，也不可說成對方沒有收下。
 - Rust 的 `Action` 多了 `HideResults`、`QuickNote`；沒有萬用分支的 `match` 要補上。
 - C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64` 與 `linux-x64`，`publish -r` 只能用這兩個；要單獨還原時用 `-p:RuntimeIdentifier=`，不要用 `restore -r`。更新套件時要加 `-p:RestoreLockedMode=false`。使用這些 C# 專案的工具，`global.json` 也要固定在相同的 SDK（10.0.116），並和本儲存庫一起換版，否則鎖定還原會失敗；不要因此關掉鎖定。
 - `CommandAction` 多一個 `InputFocus`：把焦點交給輸入框。沒有萬用分支的 `match` 要補上。

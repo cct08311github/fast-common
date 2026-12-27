@@ -568,6 +568,46 @@ public sealed class OfficeTests
     [InlineData("<mc:AlternateContent><mc:Choice Requires='wps'><w:p><mc:Choice Requires='wps'/></w:p></mc:Choice></mc:AlternateContent>")]
     public void An_alternative_stands_directly_in_an_AlternateContent(string body) => Assert.Contains("refused Damaged", Blocks.Of(Make.Word(body)));
 
+    private const string Markup = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'";
+
+    /// <summary>A spreadsheet, a document and slides with this in an AlternateContent, each where it holds text.</summary>
+    private static byte[][] Holding(string inside, string branches = "<mc:Fallback/>", string after = "")
+    {
+        var alternatives = $"<mc:AlternateContent {Markup} xmlns:x='urn:x'>{string.Format(branches, inside)}</mc:AlternateContent>";
+        return
+        [
+            Row($"<c>{alternatives}<v>1</v></c>"),
+            Make.Word($"<w:p><w:r><w:t>a{alternatives}{after}</w:t></w:r></w:p>"),
+            Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+                ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+                ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")),
+                ("ppt/slides/slide1.xml", Make.Slide("sld", $"<p:sp><p:txBody><a:p><a:r><a:t>a{alternatives}{after}</a:t></a:r></a:p></p:txBody></p:sp>"))),
+        ];
+    }
+
+    [Theory]
+    [InlineData("x", "{0}<mc:Fallback/>")]
+    [InlineData("x", "<mc:Fallback/>{0}")]
+    [InlineData("x", "<mc:Choice Requires='x'/>{0}<mc:Fallback/>")]
+    [InlineData("<![CDATA[x]]>", "{0}<mc:Fallback/>")]
+    [InlineData("<![CDATA[ ]]>", "<mc:Fallback/>{0}")]
+    public void Text_directly_in_an_AlternateContent_is_refused(string text, string branches) =>
+        Assert.All(Holding(text, branches), file => Assert.Contains("refused Damaged", Blocks.Of(file)));
+
+    [Theory]
+    [InlineData(" \n\t ", "{0}<mc:Fallback/>{0}")]
+    [InlineData("x", "<mc:Choice Requires='x'>{0}</mc:Choice><mc:Fallback/>")]
+    [InlineData("<![CDATA[x]]>", "<mc:Fallback/><!--{0}-->")]
+    public void White_space_there_and_text_in_a_branch_that_is_not_read_are_accepted(string text, string branches) =>
+        Assert.All(Holding(text, branches), file => Assert.Equal("end 1 None", Blocks.Of(file)[^1]));
+
+    [Theory]
+    [InlineData(" ")]
+    [InlineData(" \n\t ")]
+    public void White_space_directly_in_an_AlternateContent_is_no_part_of_a_text(string space) =>
+        // The spreadsheet, the first, takes no element in a text at all.
+        Assert.All(Holding(space, "{0}<mc:Fallback/>{0}", "b")[1..], file => Assert.Single(Blocks.Of(file), l => l.StartsWith('p') && l.EndsWith(" ab")));
+
     [Fact]
     public void An_AlternateContent_in_a_choice_is_read()
     {
