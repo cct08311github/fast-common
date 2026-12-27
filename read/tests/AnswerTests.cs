@@ -42,6 +42,8 @@ public sealed class AnswerTests
         var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
         // The version is still 1 on purpose: the reader and the parser are taken from the same commit (read/SPEC.md).
+        byte[] sheetSection = Block(3, 8, 0, 0, 0, 0, 0), comments = Block(3, 6, 0, 0, 0, 0, 0), emptyRow = Row([0, 0, 0, 0]);
+        byte[] secondRow = Block(6, 2, 0, 0, 0, 0, 0, 0, 0, 0);
         byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1), formats = Block(7, 1, 0, 0, 0, 0, 0, 0, 0);
         (string Why, byte[][] Blocks)[] wrong =
         [
@@ -56,14 +58,18 @@ public sealed class AnswerTests
             ("a surrogate in UTF-8", [ready, text, Block(9, 1, 3, 0, 0, 0, 0xED, 0xA0, 0x80), end]), ("a huge list", [ready, text, Block(7, 255, 255, 255, 255), end]),
             ("a huge text", [ready, text, Block(9, 1, 255, 255, 255, 255), end]), ("a huge block", [ready, text, [9, 255, 255, 255, 255], end]),
             ("a negative size", [ready, text, Block(8, [0, 0, 0, 0, 0, 0, 0, 0, 128, .. new byte[36]]), end]),
-            ("a cell without formats", [ready, text, Row([1, 0, 0, 0, .. Cell(1)]), end]), ("columns out of order", [ready, text, formats, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(0)]), end]),
-            ("a format that is not there", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
-            ("row 0", [ready, text, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
-            ("a place without a row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 1)]), end]), ("a place without a column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 0)]), end]),
-            ("no place but a formula", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1_048_577, 1)]), end]),
-            ("a place right of the last column", [ready, text, formats, Row([1, 0, 0, 0, .. WithFormula(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
-            ("a place without a formula", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 1)]), end]),
-            ("no formula and no row", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(0, 1)]), end]), ("no formula and no column", [ready, text, formats, Row([1, 0, 0, 0, .. Taken(1, 0)]), end]),
+            ("a cell without formats", [ready, text, sheetSection, Row([1, 0, 0, 0, .. Cell(1)]), end]), ("columns out of order", [ready, text, formats, sheetSection, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(0)]), end]),
+            ("a format that is not there", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
+            ("row 0", [ready, text, sheetSection, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
+            ("a place without a row", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. WithFormula(0, 1)]), end]), ("a place without a column", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. WithFormula(1, 0)]), end]),
+            ("no place but a formula", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. WithFormula(0, 0)]), end]), ("a place below the last row", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. WithFormula(1_048_577, 1)]), end]),
+            ("a place right of the last column", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. WithFormula(1, 16_385)]), end]), ("the place is missing", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, marks: 2)]), end]),
+            ("a place without a formula", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Taken(1, 1)]), end]),
+            ("no formula and no row", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Taken(0, 1)]), end]), ("no formula and no column", [ready, text, formats, sheetSection, Row([1, 0, 0, 0, .. Taken(1, 0)]), end]),
+            ("a row outside of a sheet", [ready, text, emptyRow, end]), ("a row in the comments of a sheet", [ready, text, sheetSection, comments, emptyRow, end]),
+            ("a row twice", [ready, text, sheetSection, emptyRow, emptyRow, end]), ("rows out of order", [ready, text, sheetSection, secondRow, emptyRow, end]),
+            ("a paragraph in a sheet", [ready, text, sheetSection, Block(4, 0, 0, 0, 0, 0, 0, 0), end]), ("a row of a table in a sheet", [ready, text, sheetSection, Block(5, 0, 0, 0, 0, 0), end]),
+            ("formats after a sheet", [ready, text, formats, sheetSection, formats, end]),
             ("a note of kind 0", [ready, text, Block(9, 0, 0, 0, 0, 0), end]), ("a note of kind 8", [ready, text, Block(9, 8, 0, 0, 0, 0), end]),
         ];
         return new(good, [.. wrong.Select(w => new Bad(w.Why, Convert.ToHexStringLower(w.Blocks.SelectMany(b => b).ToArray())))]);
@@ -104,9 +110,25 @@ public sealed class AnswerTests
     [InlineData(1_048_576u, 16_384u)]
     public void A_place_at_the_edge_of_a_sheet_is_accepted(uint row, uint column)
     {
-        byte[] answer = [.. Block(1, 1), .. Block(2, 1, 1, 0), .. Block(7, 1, 0, 0, 0, 0, 0, 0, 0), .. Row([1, 0, 0, 0, .. WithFormula(row, column)]), .. Block(10, 1, 0, 0, 0, 0)];
+        byte[] answer = [.. Block(1, 1), .. Block(2, 1, 1, 0), .. Block(7, 1, 0, 0, 0, 0, 0, 0, 0), .. Block(3, 8, 0, 0, 0, 0, 0), .. Row([1, 0, 0, 0, .. WithFormula(row, column)]), .. Block(10, 1, 0, 0, 0, 0)];
         var cell = Assert.Single(Assert.Single(DocumentAnswer.Read(answer, Purpose.Show, 0).OfType<SheetRowBlock>()).Cells);
         Assert.Equal(((int)row, (int)column), cell.TakenFrom);
+    }
+
+    [Fact]
+    public void Each_sheet_counts_its_rows_from_the_start()
+    {
+        byte[] sheet = Block(3, 8, 0, 0, 0, 0, 0), comments = Block(3, 6, 0, 0, 0, 0, 0), row = Row([0, 0, 0, 0]);
+        byte[] answer = [.. Block(1, 1), .. Block(2, 3, 0, 0), .. sheet, .. row, .. comments, .. Block(4, 0, 0, 0, 0, 0, 0, 0), .. sheet, .. row, .. Block(10, 1, 0, 0, 0, 0)];
+        Assert.Equal(2, DocumentAnswer.Read(answer, Purpose.Show, 0).OfType<SheetRowBlock>().Count());
+    }
+
+    [Fact]
+    public void The_blocks_of_bytes_can_be_gone_through_again()
+    {
+        byte[] answer = [.. Block(1, 1), .. Block(2, 1, 1, 0), .. Block(10, 1, 0, 0, 0, 0)];
+        var blocks = DocumentAnswer.Read(answer, Purpose.Show, 0);
+        Assert.Equal(blocks.ToArray(), blocks.ToArray());
     }
 
     [Fact]
@@ -171,6 +193,7 @@ public sealed class AnswerTests
         {
             var answer = Start();
             Add(answer, 7, [1, 0, 0, 0, 0, 0, 0, 0]);
+            Add(answer, 3, [8, 0, 0, 0, 0, 0]);
             byte[] cells = [.. Enumerable.Range(1, 16_384).SelectMany(c => (byte[])[.. BitConverter.GetBytes(c), .. new byte[18]])];
             for (var row = 1; row <= rows; row++) Add(answer, 6, [.. BitConverter.GetBytes(row), 0, .. BitConverter.GetBytes(16_384), .. cells]);
             return answer;

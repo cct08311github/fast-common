@@ -20,23 +20,58 @@ internal static class NumberFormats
     public static string Show(string value, string format, bool from1904)
     {
         if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number)) return "";
-        var (date, time, percent, decimals) = Kind(format);
-        if (percent) return Math.Abs(number) < 1e12 ? (number * 100).ToString("F" + Math.Min(decimals, 15), CultureInfo.InvariantCulture) + "%" : "";
+        var (date, time, percent) = Kind(format);
+        if (percent) return Percent(number, format);
         if (!date && !time) return "";
+        // Rounded first: what is checked must be what is shown, also just below a limit.
+        const double day = 86_400;
+        var seconds = Math.Round(number * day);
+        // Before the day that the system starts with.
+        if (seconds < 0) return "";
         // Excel counts a 29 February 1900 that never was, so days before March 1900 are one off.
-        if (date && !from1904 && number < 1) return "";
-        if (from1904) number += 1462;
-        else if (number < 60) number += 1;
-        else if (number < 61) return "";
-        if (number is < 1 or >= 2_958_466) return "";
-        var moment = new DateTime(1899, 12, 30).AddSeconds(Math.Round(number * 86_400));
+        if (date && !from1904 && seconds < day) return "";
+        if (from1904) seconds += 1462 * day;
+        else if (seconds < 60 * day) seconds += day;
+        else if (seconds < 61 * day) return "";
+        if (seconds < day || seconds >= 2_958_466 * day) return "";
+        var moment = new DateTime(1899, 12, 30).AddSeconds(seconds);
         return moment.ToString(date ? time ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd" : "HH:mm:ss", CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Looks at the first part of a format, without what stands in quotes, in brackets or after a backslash.</summary>
-    private static (bool Date, bool Time, bool Percent, int Decimals) Kind(string format)
+    /// <summary>
+    /// Only <c>0%</c> and <c>0.00%</c> with any number of zeros, colors aside: everything else would have to be built as
+    /// Excel does it. A second part is that of negative numbers.
+    /// </summary>
+    private static string Percent(double number, string format)
     {
-        var (date, time, percent, decimals, afterPoint) = (false, false, false, 0, false);
+        var end = format.IndexOf(';');
+        if (end >= 0 && number < 0) return "";
+        var first = end < 0 ? format : format[..end];
+        for (var open = first.IndexOf('['); open >= 0; open = first.IndexOf('['))
+        {
+            var close = first.IndexOf(']', open);
+            if (close < 0 || !IsColor(first.AsSpan(open + 1, close - open - 1))) return "";
+            first = first.Remove(open, close - open + 1);
+        }
+        var plain = first == "0%" || first.Length > 3 && first.StartsWith("0.", StringComparison.Ordinal) && first[^1] == '%' && !first.AsSpan(2, first.Length - 3).ContainsAnyExcept('0');
+        var decimals = Math.Max(first.Length - 3, 0);
+        if (!plain || decimals > 15 || Math.Abs(number) >= 1e12) return "";
+        // As a decimal of 15 digits, as Excel counts: 0.285 is half way between 28% and 29% and goes up. Zero has no sign.
+        var percent = Math.Round((decimal)number * 100, decimals, MidpointRounding.AwayFromZero);
+        return (percent == 0 ? 0m : percent).ToString("F" + decimals, CultureInfo.InvariantCulture) + "%";
+    }
+
+    private static bool IsColor(ReadOnlySpan<char> name)
+    {
+        foreach (var color in (ReadOnlySpan<string>)["Black", "Blue", "Cyan", "Green", "Magenta", "Red", "White", "Yellow"])
+            if (name.Equals(color, StringComparison.OrdinalIgnoreCase)) return true;
+        return name.StartsWith("Color", StringComparison.OrdinalIgnoreCase) && int.TryParse(name[5..], NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number is >= 1 and <= 56;
+    }
+
+    /// <summary>Looks at the first part of a format, without what stands in quotes, in brackets or after a backslash.</summary>
+    private static (bool Date, bool Time, bool Percent) Kind(string format)
+    {
+        var (date, time, percent, afterPoint) = (false, false, false, false);
         for (var i = 0; i < format.Length && format[i] != ';'; i++)
         {
             switch (format[i])
@@ -45,21 +80,32 @@ internal static class NumberFormats
                 case '"': i = Next('"', i); break;
                 case '[':
                     // Hours that go on past 24 are not a time of day.
-                    if (i + 1 < format.Length && format[i + 1] is ('h' or 'H' or 'm' or 'M' or 's' or 'S')) return default;
-                    i = Next(']', i);
+                    var close = Next(']', i);
+                    if (IsElapsed(format.AsSpan(i + 1, close - i - 1))) return default;
+                    i = close;
                     break;
                 // An exponent, not the year that a lone e stands for.
                 case 'e' or 'E' when i + 1 < format.Length && format[i + 1] is '+' or '-': return default;
-                case 'y' or 'Y' or 'd' or 'D' or 'e' when !afterPoint: date = true; break;
+                // Dates are also written with points; a lone e after one is taken for no year.
+                case 'y' or 'Y' or 'd' or 'D': date = true; break;
+                case 'e' when !afterPoint: date = true; break;
                 case 'h' or 'H' or 's' or 'S': time = true; break;
                 case 'E': return default;
                 case '%': percent = true; break;
                 case '.': afterPoint = true; break;
-                case '0' when afterPoint: decimals++; break;
                 case 'G' or 'g': return default;
             }
         }
-        return (date, time, percent, decimals);
+        return (date, time, percent);
+
+        // [h], [mm] and the like; a color such as [Magenta] starts with such a letter too.
+        static bool IsElapsed(ReadOnlySpan<char> inside)
+        {
+            if (inside.IsEmpty || char.ToLowerInvariant(inside[0]) is not ('h' or 'm' or 's')) return false;
+            foreach (var c in inside)
+                if (char.ToLowerInvariant(c) != char.ToLowerInvariant(inside[0])) return false;
+            return true;
+        }
 
         int Next(char end, int from)
         {
