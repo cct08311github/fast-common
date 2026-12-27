@@ -7,13 +7,13 @@
 ## 現況
 
 - 功能都在工作分支上：`protocol`、`look`、`data`、`sandbox`、`read`、`ocr`、`probe`、`ui`、`log`、`public-check`。`page` 是試作。
-- 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。Fable 已審完全部程式碼，之後每段差異也都複查過。
+- 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。ai-review 還沒審完全部程式碼，不可發佈。
 - 送外部審查的提交編號寫在 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明。
 - 只有一個檔案要由使用者自己確認：`ocr/tests/page.gray.gz`，自造的測試圖片，SHA-256 `250b4d20a2399e04bccb884380216651b27b4af08dc6f86b8057403da25ff1cf`。
 
 ## 下一步
 
-1. 用 PR #1 說明裡的提交送完整的外部審查，這是合併到 `main` 的關卡。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
+1. 用 PR #1 說明裡的提交用 ai-review 送完整的審查，這是發佈與合併到 `main` 的條件。意見逐項查證後修正；有改就只審那段差異，再換成新的提交編號。
 2. 使用者確認上面那個檔案後，請各工具把固定的提交換成審過的那一個。
 3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再把其他七個儲存庫的 `.githooks/pre-push` 換成新的一份：提交編號用第 1 步審完後定出的那一個，SHA-256 是那個提交裡 `public-check/check.py` 的，並把 `set -- pre-push` 改成 `set -- pre-push "$2"`。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。
 4. 等使用者在目標電腦執行 FastProbe 的結果，再和 FastPdf 商定 `page/DESIGN.md`。
