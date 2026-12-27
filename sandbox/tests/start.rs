@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
-use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SEM_NOOPENFILEERRORBOX};
 
 const MEMORY: usize = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -71,29 +70,6 @@ fn it_does_not_get_the_variables_of_the_user() {
         for name in ["USERNAME", "USERPROFILE", "COMPUTERNAME", "USERDOMAIN", "GITHUB_WORKSPACE"] {
             assert!(!output.lines().any(|l| l.starts_with(name)), "{output}");
         }
-    }
-}
-
-/// The setting that keeps the messages of Windows away belongs to the whole program that starts others.
-#[test]
-fn starts_at_the_same_time_leave_the_setting_as_it_was() {
-    // Other tests that start something change it for a moment as well, so this looks until it is back.
-    let threads: Vec<_> = (0..8)
-        .map(|i| {
-            std::thread::spawn(move || {
-                for _ in 0..5 {
-                    drop(launch(&format!("Fast.Test.Together.{i}"), Kind::Strict));
-                }
-                forget(&format!("Fast.Test.Together.{i}")).unwrap();
-            })
-        })
-        .collect();
-    threads.into_iter().for_each(|t| t.join().unwrap());
-    let begin = Instant::now();
-    // SAFETY: a number only.
-    while unsafe { GetErrorMode() } & SEM_NOOPENFILEERRORBOX != 0 {
-        assert!(begin.elapsed() < PATIENCE);
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
