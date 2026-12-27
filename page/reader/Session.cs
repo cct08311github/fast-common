@@ -6,7 +6,7 @@ using System.Text;
 namespace Fast.Page;
 
 /// <summary>One document, from the first question to the end of the input. PDFium runs on this thread only.</summary>
-internal sealed unsafe class Session(Stream input, Stream output)
+internal sealed unsafe partial class Session(Stream input, Stream output)
 {
     private const int Block = 64 * 1024, MostBlocks = 1024;
     private static Session? _current;
@@ -73,13 +73,15 @@ internal sealed unsafe class Session(Stream input, Stream output)
         var numbers = Take(29);
         var (page, x, y, width, height, all, down) = (Number(numbers, 0), Number(numbers, 1), Number(numbers, 2), Number(numbers, 3), Number(numbers, 4), Number(numbers, 5), Number(numbers, 6));
         var turns = numbers[28] & 3;
-        var size = checked(width * height * 4);
+        // The other side keeps to this as well.
+        if (width is < 1 or > PageTalk.MostSide || height is < 1 or > PageTalk.MostSide || (long)width * height > PageTalk.MostPixels) throw new InvalidDataException();
+        var size = width * height * 4;
         if (_pixels.Length < size) _pixels = GC.AllocateUninitializedArray<byte>(size, pinned: true);
         var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
         if (_marks.Length == 0)
         {
             nint made = 0;
-            _marks += $"registry {RegOpenKeyExA(unchecked((nint)(int)0x80000002), "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts", 0, 0x20019, &made)} "; Mark("registry", ref t0);
+            fixed (byte* fonts = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0"u8) _marks += $"registry {RegOpenKeyExA(unchecked((nint)(int)0x80000002), fonts, 0, 0x20019, &made)} "; Mark("registry", ref t0);
             _marks += $"crypt {CryptAcquireContextW(&made, 0, 0, 1, 0)} "; Mark("crypt", ref t0);
             _marks += $"crypt-verify {CryptAcquireContextW(&made, 0, 0, 1, 0xF0000000)} "; Mark("crypt-verify", ref t0);
         }
@@ -113,8 +115,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
         _marks += $"{name}={System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds:0.0} ";
         from = System.Diagnostics.Stopwatch.GetTimestamp();
     }
-    [DllImport("advapi32", CharSet = CharSet.Ansi)] private static extern int RegOpenKeyExA(nint key, string name, uint options, uint access, nint* made);
-    [DllImport("advapi32", SetLastError = true)] private static extern int CryptAcquireContextW(nint* made, nint container, nint provider, uint type, uint flags);
+    [LibraryImport("advapi32")] private static partial int RegOpenKeyExA(nint key, byte* name, uint options, uint access, nint* made);
+    [LibraryImport("advapi32")] private static partial int CryptAcquireContextW(nint* made, nint container, nint provider, uint type, uint flags);
 
     private void Fail(PageFailure failure) => output.Write([(byte)Say.Failure, (byte)failure]);
 
