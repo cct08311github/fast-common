@@ -32,7 +32,7 @@ git config core.hooksPath .githooks
 | `author`、`unreadable` | Office 與 PDF 的作者；打不開的 Office 檔 |
 | `private-term` | 私人字詞清單裡的字 |
 
-結果只寫規則與位置，不寫找到的內容，因為檢查結果本身也可能公開。
+結果只寫規則與位置，不寫找到的內容，因為檢查結果本身也可能公開。檔名本身命中規則時，改寫內容物件編號（用 `git ls-tree -r <提交>` 查是哪個檔案）；不可列印字元會跳脫。檢查看的是實際會推送的物件，不套用 `git replace`。
 
 ## 私人字詞清單
 

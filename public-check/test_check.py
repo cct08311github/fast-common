@@ -13,8 +13,12 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check  # noqa: E402
+
 WORK = HERE.parent / "artifacts" / "public-check"
 MINE = "1+someone@users.noreply.github.com"
 # Made up here, and put together only when the tests run: neither has ever opened anything.
@@ -380,7 +384,8 @@ class Push(Repository):
         self.back()
         # The name goes on after the line end, and what the file is shows only there.
         self.commit({"a\nb.docx": "no zip"})
-        self.refused("unreadable: a\nb.docx")
+        said = self.refused("unreadable: a\\nb.docx")
+        self.assertNotIn("a\nb.docx", said)
 
     def test_a_file_is_read_under_each_of_its_names(self):
         self.commit({"a.bin": "no zip", "b.docx": "no zip"})
@@ -595,6 +600,242 @@ class Push(Repository):
     def test_a_picture_is_named_for_a_person_to_look_at(self):
         self.commit({"a.png": b"\x89PNG\r\n\x1a\n\0\0\0"})
         self.assertIn("look at it yourself", self.passes())
+
+
+# Samples for the rules, put together only when the tests run.
+ADDRESS = "192." + "168.3.7"
+HOST = "files01." + "bank.cor" + "p"
+HOMES = ("/ho" + "me/", "/Us" + "ers/", "/c/Us" + "ers/", "/mnt/c/Us" + "ers/", "C:\\Us" + "ers\\", "C:/Us" + "ers/")
+KEYS = (
+    SAMPLE,
+    "_".join(("github", "pat", MADE_UP * 15)),
+    "-".join(("glpat", MADE_UP * 5)),
+    "AKIA" + "A1B2" * 4,
+    "ASIA" + "A1B2" * 4,
+    "AIza" + "x" * 35,
+    "-".join(("sk", "ant", MADE_UP * 5)),
+    "-".join(("xoxb", MADE_UP * 3)),
+    "_".join(("npm", MADE_UP * 9)),
+    "-".join(("pypi", MADE_UP * 13)),
+)
+
+
+class Boundaries(unittest.TestCase):
+    """What stands beside a thing: Chinese and its punctuation are not parts of a word here."""
+
+    BEFORE = ("", " ", "中", "，", "。", "：", "（")
+    AFTER = ("", " ", "中", "，", "。", "）", ".", ". ")
+
+    def found(self, rule, sample, before=None, after=None):
+        for left in self.BEFORE if before is None else before:
+            for right in self.AFTER if after is None else after:
+                with self.subTest(rule, sample=sample, left=left, right=right):
+                    self.assertTrue(check.RULES[rule].search(left + sample + right))
+
+    def not_found(self, rule, *texts):
+        for text in texts:
+            with self.subTest(rule, text=text):
+                self.assertIsNone(check.RULES[rule].search(text))
+
+    def test_keys(self):
+        for key in KEYS:
+            self.found("secret", key, before=(*self.BEFORE, ".", "_"), after=(*self.AFTER, "_"))
+            self.not_found("secret", "a" + key, "7" + key)
+        for key in ("AKIA" + "A1B2" * 4, "_".join(("npm", MADE_UP * 9))):
+            self.not_found("secret", key + "a", key + "7")
+
+    def test_mail_addresses(self):
+        for left in (*self.BEFORE, ".", "_"):
+            for right in (*self.AFTER, "_"):
+                with self.subTest(left=left, right=right):
+                    match = check.EMAIL.search(left + PERSON + right)
+                    self.assertTrue(match)
+                    self.assertEqual(match[1], PERSON.split("@")[1])
+
+    def test_private_addresses(self):
+        self.found("private-address", ADDRESS, before=(*self.BEFORE, ".", "_", "a."), after=(*self.AFTER, "_"))
+        self.not_found("private-address", "1." + ADDRESS, "1" + ADDRESS, ADDRESS + ".4",
+                       "1.10." + "1.2.3", "10." + "1.2.3.4")
+
+    def test_private_hosts(self):
+        self.found("private-host", HOST, before=(*self.BEFORE, " .", "中."))
+        self.found("private-host", "bank.inter" + "nal")
+        inner = "x.inter" + "nal"
+        self.not_found("private-host", inner + "(", inner + ".Foo", inner + "._x", inner + "_", inner + "-a", inner + "a",
+                       "a_" + inner, "中-" + inner, "a_." + inner, "files.example.inter" + "nal", "中.example.inter" + "nal")
+
+    def test_home_folders(self):
+        for folder in HOMES:
+            for name in ("wang", "王小明", "Émile", "7wang"):
+                self.found("home-folder", folder + name)
+        for folder in HOMES[:4]:
+            self.not_found("home-folder", "a" + folder + "wang", "_" + folder + "wang", "." + folder + "wang")
+        for folder in HOMES[4:]:
+            self.found("home-folder", folder + "wang", before=(".", "_"))
+        # With forward slashes the rest is a folder of its own, after the colon.
+        self.not_found("home-folder", "a" + HOMES[4] + "wang")
+        for folder in HOMES:
+            for right in ("", " ", "，", "。", "/notes", "."):
+                self.not_found("home-folder", folder + "user" + right)
+            # A name that only begins like one that is fine.
+            self.found("home-folder", folder + "user王小明")
+
+    def test_a_name_that_goes_on_is_not_one_that_is_fine(self):
+        for folder in HOMES:
+            for name in ("user-abc", "me.abc", "user.王"):
+                self.found("home-folder", folder + name)
+            for rest in ("user.", "user. ", "user/notes", "user-", "me.。"):
+                self.not_found("home-folder", folder + rest)
+
+    def test_project_links_in_any_case(self):
+        for host in ("claude" + ".ai", "Claude" + ".AI"):
+            self.found("project-link", host + "/code/project/abc")
+            self.found("project-link", host.upper() + "/SHARE/abc")
+            self.not_found("project-link", host + "/docs/abc")
+
+    def test_a_drive_with_a_chinese_name(self):
+        self.found("home-folder", "/Vol" + "umes/備份碟")
+        self.found("home-folder", "/Vol" + "umes/Backup")
+
+
+class Output(Repository):
+    """A file name that is found is not printed anywhere."""
+
+    TERM = "王小明"
+
+    def package(self, name, parts):
+        with zipfile.ZipFile(self.repo / name, "w", zipfile.ZIP_DEFLATED) as out:
+            for part, text in parts.items():
+                out.writestr(part, text)
+
+    def names(self):
+        term = self.TERM
+        self.commit({f"{term}.png": b"\x89PNG\0 picture", f"{term}.pfx": "forbidden", f"{term}.docx": "no zip",
+                     f"{term}/a.txt": SAMPLE, f"{term}.pdf": b"%PDF-1.7\n/Author (Wang)"})
+        self.package(f"{term}.xlsx", {"docProps/core.xml": "<dc:creator>Wang</dc:creator>", "xl/a.xml": f"<t>{PERSON}</t>",
+                                      "xl/b.bin": SAMPLE, f"{term}.docx": "no zip"})
+        self.commit({})
+
+        def blob(name):
+            return "the file of object " + self.git("rev-parse", f"HEAD:{name}").stdout.decode()[:12]
+
+        return blob
+
+    def hidden(self, said, blob):
+        term = self.TERM
+        self.assertNotIn(term, said.replace(str(self.place), ""))
+        for line in (
+            f"cannot be read: {blob(term + '.png')}",
+            f"file-name: {blob(term + '.pfx')}",
+            f"unreadable: {blob(term + '.docx')}",
+            f"secret: {blob(term + '/a.txt')}:1",
+            f"author: {blob(term + '.pdf')}",
+            f"author: {blob(term + '.xlsx')}",
+            f"email: {blob(term + '.xlsx')}!xl/a.xml:1",
+            f"secret: {blob(term + '.xlsx')}!xl/b.bin:1",
+            f"a name inside {blob(term + '.xlsx')}",
+            # What lies under a name that is hidden is still read as the kind of file it is.
+            f"unreadable: {blob(term + '.xlsx')}!part 4",
+        ):
+            self.assertIn(line, said)
+
+    def test_in_a_push(self):
+        blob = self.names()
+        self.hidden(self.refused("private-term 1", FAST_PRIVATE_TERMS=self.TERM), blob)
+
+    def test_in_a_tree(self):
+        blob = self.names()
+        code, said = self.run_check("tree", FAST_PRIVATE_TERMS=self.TERM)
+        self.assertEqual(code, 1, said)
+        self.hidden(said, blob)
+
+    def test_exceptions_go_by_the_real_path(self):
+        name = f"{self.TERM}.txt"
+        self.commit({name: SAMPLE, ".public-check-allow": f"secret {name} .*\n"})
+        code, said = self.run_check("tree", FAST_PRIVATE_TERMS=self.TERM)
+        self.assertEqual(code, 1, said)
+        self.assertNotIn("secret:", said)
+
+    def test_no_name_forges_a_line(self):
+        name = "中文\nforged\r\x1b\u2028\u202e.png"
+        self.commit({name: b"\x89PNG\0"})
+        said = self.passes()
+        self.assertIn("中文\\nforged\\r\\x1b\\u2028\\u202e.png", said)
+        for character in "\x1b\u2028\u202e":
+            self.assertNotIn(character, said)
+        self.assertNotIn("\nforged", said)
+
+    def test_a_name_that_git_cuts_shows_no_part_of_itself(self):
+        self.commit({f"wang\n{self.TERM}.png": b"\x89PNG\0"})
+        said = self.refused("private-term 1: a file name in", FAST_PRIVATE_TERMS=self.TERM)
+        self.assertNotIn("wang", said.replace(str(self.place), ""))
+
+
+class Objects(Repository):
+    def test_a_replacement_hides_nothing(self):
+        self.commit({"a.txt": SAMPLE})
+        secret = self.git("rev-parse", "HEAD:a.txt").stdout.decode().strip()
+        clean = self.git("rev-parse", "HEAD:README.md").stdout.decode().strip()
+        self.git("replace", secret, clean)
+        self.refused("secret: a.txt:1")
+        code, said = self.run_check("tree")
+        self.assertEqual(code, 1, said)
+        self.assertIn("secret: a.txt:1", said)
+
+    def test_very_many_known_commits(self):
+        """More than a command line holds."""
+        base = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        new = self.commit({"a.txt": "a"})
+        with mock.patch.dict(os.environ, self.environment(), clear=True):
+            git = check.Git(str(self.repo))
+            git.has = lambda name: True
+            self.assertEqual(check.Check(git).pushed(new, [base] * 60_000), 1)
+
+
+class Encodings(Repository):
+    def test_chinese_beside_a_zero_byte(self):
+        for code, term in (("cp950", "某某銀行"), ("gb18030", "某某银行")):
+            for content in (f"本公司是{term}。".encode(code) + b"\0", b"\0\0" + f"本公司是{term}。\n".encode(code)):
+                with self.subTest(code, content=content[:2]), self.undone():
+                    self.commit({"a.bin": content})
+                    self.refused("private-term 1: a.bin:1", FAST_PRIVATE_TERMS=term)
+
+    def test_names_of_branches_in_another_system_encoding(self):
+        self.commit({"a.txt": "a"})
+        more = {"PYTHONIOENCODING": "cp950", "FAST_PRIVATE_TERMS": "某某銀行"}
+        self.passes("HEAD:測試分支", **more)
+        # A wide space is part of a name, not the end of it.
+        self.passes("HEAD:測試\u3000分支", **more)
+        self.commit({"b.txt": "b"})
+        self.refused("private-term 1: a branch name", "HEAD:某某銀行", **more)
+
+    def test_a_local_name_with_spaces(self):
+        self.commit({"a.txt": "a"}, message="two words")
+        self.passes("HEAD^{/two words}:refs/heads/new")
+
+
+class Cells(Repository):
+    def test_neighbours_do_not_run_together(self):
+        cases = {
+            "private-address": ("1", ADDRESS),
+            "home-folder": ("see", HOMES[0] + "wang"),
+            "secret": ("AKIA" + "A1B2" * 4, "next"),
+            "private-term 1": ("the", "acme"),
+        }
+        for rule, cells in cases.items():
+            with self.subTest(rule), self.undone():
+                with zipfile.ZipFile(self.repo / "a.xlsx", "w") as out:
+                    out.writestr("xl/a.xml", "".join(f"<c><t>{cell}</t></c>" for cell in cells))
+                self.commit({})
+                said = self.refused(f"{rule}: a.xlsx!xl/a.xml:1", FAST_PRIVATE_TERMS="Acme")
+                self.assertEqual(said.count(f"public-check: {rule}:"), 1)
+
+    def test_next_to_chinese(self):
+        text = f"寄給{PERSON}。主機{HOST}，位址{ADDRESS}。金鑰{KEYS[3]}中，資料在{HOMES[0]}王小明"
+        self.commit({"a.txt": text})
+        said = self.refused("email: a.txt:1")
+        for rule in ("private-host", "private-address", "secret", "home-folder"):
+            self.assertIn(f"public-check: {rule}: a.txt:1", said)
 
 
 class Binary(Repository):
