@@ -38,7 +38,7 @@ class Make(unittest.TestCase):
         file.write_text(json.dumps(look), "utf-8")
 
     def make(self, *options):
-        return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "make.py", *options], cwd=self.place, capture_output=True, text=True, timeout=60)
 
     def refuses(self, message, *options):
         done = self.make(*options)
@@ -129,10 +129,7 @@ class Make(unittest.TestCase):
 
                 shutil.copy(HERE / "look.json", self.place)
                 self.change(change)
-                done = subprocess.run([sys.executable, "make.py"], cwd=self.place, capture_output=True, text=True)
-                self.assertEqual(done.returncode, 1, done.stderr)
-                self.assertIn("'no_such', which is no color", done.stdout)
-                self.assertNotIn("Traceback", done.stderr)
+                self.refuses("'no_such', which is no color")
                 self.assertEqual(self.made(), before)
 
     def test_key_that_stands_twice(self):

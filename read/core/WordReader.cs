@@ -10,10 +10,13 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     /// <summary>By the id of the style, for those that are headings or hide their text.</summary>
     private readonly Dictionary<string, Style> _styles = [];
 
+    // Word always writes the last one for a picture that is placed by percent, and a choice of it holds numbers alone;
+    // without it, ordinary documents would be noted as having a form that is not known.
     private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text),
         "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
-        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing");
 
     public void Read(string main)
     {

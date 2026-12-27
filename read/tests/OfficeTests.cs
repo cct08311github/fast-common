@@ -763,6 +763,32 @@ public sealed class OfficeTests
         Assert.Contains("UnknownForm urn:x", Content(Make.Workbook($"<sheetData>{Forms($"<p:absPath url='a' {PathNamespace}/>")}</sheetData>"), "Workbook"));
 
     [Fact]
+    public void A_picture_placed_by_percent_is_no_unknown_form()
+    {
+        const string position = "<wp:positionH><mc:AlternateContent><mc:Choice Requires='wp14'><wp14:pctPosHOffset>10000</wp14:pctPosHOffset></mc:Choice><mc:Fallback><wp:posOffset>5</wp:posOffset></mc:Fallback></mc:AlternateContent></wp:positionH>";
+        const string drawing = "<w:drawing xmlns:wp='http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing' xmlns:wp14='http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing'><wp:anchor>" + position + "</wp:anchor></w:drawing>";
+        Assert.Equal(["Body 0 word/document.xml", "p0.0.0 ab"], Content(Make.Word($"<w:p><w:r><w:t>a</w:t></w:r><w:r>{drawing}</w:r><w:r><w:t>b</w:t></w:r></w:p>"), "Word"));
+    }
+
+    [Theory]
+    [InlineData("http://schemas.microsoft.com/office/powerpoint/2010/main")]
+    [InlineData("http://schemas.microsoft.com/office/powerpoint/2012/main")]
+    public void A_newer_transition_of_slides_is_no_unknown_form(string space)
+    {
+        var transition = $"<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:x='{space}'><mc:Choice Requires='x'><p:transition><x:new/></p:transition></mc:Choice><mc:Fallback><p:transition/></mc:Fallback></mc:AlternateContent>";
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")), ("ppt/slides/slide1.xml", Make.Slide("sld", transition)));
+        Assert.Equal(["Slide 0 1"], Content(file, "Slides"));
+    }
+
+    [Theory]
+    [InlineData("<sheetData/><cols><col min='1' max='1' hidden='1'/></cols>")]
+    [InlineData("<sheetData><row r='1'><c r='A1'><v>1</v></c></row></sheetData><cols><col min='1' max='1' hidden='1'/></cols>")]
+    [InlineData("<cols/><sheetData/><cols/>")]
+    public void Columns_behind_the_cells_are_refused(string sheet) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook(sheet)));
+
+    [Fact]
     public void Forms_in_the_styles_of_a_document()
     {
         static string Style(int level) => $"<w:style w:styleId='H'><w:pPr><w:outlineLvl w:val='{level}'/></w:pPr></w:style>";

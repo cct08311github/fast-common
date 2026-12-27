@@ -186,7 +186,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         StringBuilder? into = null;
         uint? sharedId = null;
         var (isShared, range, attributes) = (false, default(Area?), "");
-        var (hasValue, inCell, inRow) = (false, false, false);
+        var (hasValue, inCell, inRow, cellsBegun) = (false, false, false, false);
         var position = new Place();
         // What the cell has had already, and the length of its own text.
         var (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
@@ -242,6 +242,12 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             // Wrapped in something else, programs could differ in whether they are part of the sheet.
             if (start && reader.LocalName switch { "row" => !position.In("sheetData"), "col" => !position.In("cols"), "mergeCell" => !position.In("mergeCells"), "c" => position.Depth != 3, "v" or "f" or "is" => position.Depth != 4, _ => false })
                 throw RefusedException.Damaged;
+            // Which columns are hidden must be known before their cells are read, or the mark would be lost.
+            if (start && position.Depth == 1)
+            {
+                if (reader.LocalName == "cols" && cellsBegun) throw RefusedException.Damaged;
+                cellsBegun |= reader.LocalName == "sheetData";
+            }
             switch (reader.LocalName)
             {
                 case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):

@@ -10,7 +10,10 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     /// <summary>That of the comments since 2021.</summary>
     private const string P2018 = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
 
-    private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main");
+    // PowerPoint uses the last two for the changes between slides and for ink; without them, ordinary presentations
+    // would be noted as having a form that is not known.
+    private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main",
+        "http://schemas.microsoft.com/office/powerpoint/2010/main", "http://schemas.microsoft.com/office/powerpoint/2012/main");
 
     public void Read(string main)
     {

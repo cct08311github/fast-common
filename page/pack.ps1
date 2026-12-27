@@ -9,7 +9,11 @@ $folder = "$Output/FastPage"
 $part = "$folder.part"
 # The licences are unpacked under a name of our own: a folder "pdfium" may be the person's.
 $unpacked = "$part.unpacked"
-$discard = $folder, $part, $unpacked
+# The package has PDFium, but not its licences and those of what is compiled into it. They are downloaded under another
+# name, so that a download that is broken off does not pass for the whole file.
+$pdfium = "$Output/pdfium-8230.tgz"
+$download = "$pdfium.part"
+$discard = $folder, $part, $unpacked, $download
 trap {
     Remove-Item -LiteralPath $discard -Recurse -Force -ErrorAction Ignore
     foreach ($left in $discard) {
@@ -27,9 +31,10 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$part/FastPage.exe"
 Remove-Item "$part/*.pdb" -ErrorAction Ignore
 
-# The package has PDFium, but not its licences and those of what is compiled into it.
-$pdfium = "$Output/pdfium-8230.tgz"
-if (-not (Test-Path $pdfium)) { Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz' -OutFile $pdfium }
+if (-not (Test-Path $pdfium)) {
+    Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz' -OutFile $download
+    Move-Item -LiteralPath $download -Destination $pdfium
+}
 if ((Get-FileHash $pdfium -Algorithm SHA256).Hash -ne '87e9e231c61305fb571cd18e2fa19f9d95a2f3604bd2214a82153da9bfaebdfa') { Remove-Item $pdfium; throw 'The download with the licences does not have the expected checksum.' }
 New-Item $unpacked -ItemType Directory | Out-Null
 tar -xf $pdfium -C $unpacked

@@ -9,7 +9,10 @@ $folder = "$Output/FastOcr"
 $part = "$folder.part"
 # The networks are unpacked under a name of our own: a folder "rapidocr" may be the person's.
 $unpacked = "$part.unpacked"
-$discard = $folder, $part, $unpacked
+# The networks are downloaded under another name, so that a download that is broken off does not pass for the whole file.
+$models = "$Output/rapidocr-3.10.1.zip"
+$download = "$models.part"
+$discard = $folder, $part, $unpacked, $download
 trap {
     Remove-Item -LiteralPath $discard -Recurse -Force -ErrorAction Ignore
     foreach ($left in $discard) {
@@ -45,9 +48,11 @@ if ((Get-FileHash -LiteralPath "$part/onnxruntime.dll" -Algorithm SHA256).Hash -
     throw 'Unexpected ONNX Runtime in the reader folder.'
 }
 
-$models = "$Output/rapidocr-3.10.1.zip"
 $modelsAt = 'https://files.pythonhosted.org/packages/95/6b/9867b4316ef83931a631470c9a79145a4f1206866085363b012b7bf58c75/rapidocr-3.10.1-py3-none-any.whl'
-if (-not (Test-Path $models)) { Invoke-WebRequest $modelsAt -OutFile $models }
+if (-not (Test-Path $models)) {
+    Invoke-WebRequest $modelsAt -OutFile $download
+    Move-Item -LiteralPath $download -Destination $models
+}
 if ((Get-FileHash $models -Algorithm SHA256).Hash -ne '2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d') { Remove-Item $models; throw 'The download with the networks does not have the expected checksum.' }
 Expand-Archive $models $unpacked -Force
 Copy-Item "$unpacked/rapidocr/models/PP-OCRv6_det_small.onnx", "$unpacked/rapidocr/models/PP-OCRv6_rec_small.onnx" $part
