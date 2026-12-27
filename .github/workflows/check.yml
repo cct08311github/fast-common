@@ -2,6 +2,8 @@ name: Check
 
 on:
   pull_request:
+  # For a branch that is to be checked, on Windows as well, before it has a pull request.
+  workflow_dispatch:
   push:
     branches: [main]
 

@@ -1,8 +1,9 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Claude，2026-12-28 05:40，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項，全版 ai-review；審查期間不提交。
+**接力棒：** 進行中，Claude，2026-12-28 05:40，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項，全版 ai-review。第一輪沒有通過，屬實的意見都已修正，等檢查全過後整批重審；審查期間不提交。
 
 - 在 `claude/project-thread-utpylr`（草稿 [PR 14](https://github.com/cct08311github/fast-common/pull/14)，目標是工作分支）上接手。工具只能推自己的分支時，從它開新分支，PR 的目標設為 `claude/project-thread-utpylr`。
+- 併回的順序：`claude/project-thread-b0sqt4` → `claude/project-thread-utpylr` → `claude/project-thread-j934em`（PR 14）→ `main`（PR 1）。都用 merge commit，不可 squash 或 rebase，審過的提交編號才留得住；每一次合併前，那一段差異要有自己的審查收據。
 - 審查收據綁定提交，所以先把接力棒改成「進行中」並推送，**那個提交就是要送審的提交**；送審期間不要再提交。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
@@ -10,7 +11,7 @@
 ## 現況
 
 - 功能都在工作分支上：`protocol`、`look`、`data`、`sandbox`、`read`、`ocr`、`probe`、`ui`、`log`、`public-check`。`page` 是試作。
-- 審查：各模組審過哪個提交、結果如何，見 [reviews/65332d9.md](reviews/65332d9.md)。ai-review 還沒審完全部程式碼，不可發佈。
+- 審查：做過哪幾輪、結果與改了什麼，見 [reviews/65332d9.md](reviews/65332d9.md)；每一段審的是哪個提交，只在審查工具的收據裡。ai-review 還沒審完全部程式碼，不可發佈。
 - 檢查全部通過的提交編號寫在 PR 14 的說明；審完定案的提交寫在 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明。
 - 只有一個檔案要由使用者自己確認：`ocr/tests/page.gray.gz`，自造的測試圖片，SHA-256 `250b4d20a2399e04bccb884380216651b27b4af08dc6f86b8057403da25ff1cf`。
 
@@ -36,6 +37,13 @@
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。
 - 收件端現在拿到整個要求，含編號：Rust 的 `Receiver::take(Request)` 與 `Incoming::Mine(Request, Reply)`，C# 的 `IReceiver.Take(Request)` 與 `StandardRequest.Request`（原本是 `Action`）。答案的編號仍由函式庫填。用 `--request` 啟動時，輸入 5 秒沒有結束就以結束碼 2 結束，寫答案也最多等 5 秒；轉送 `status`、`search` 最多等 1 秒。新增代碼 9：要求可能已送到，但沒有等到答案；不可自動重送，也不可說成對方沒有收下。用 `StartWith`、`start_with` 啟動程式的呼叫端，會直接得到 `NoAnswer`，不必另外判斷代碼 9。
 - Rust 的 `Action` 多了 `HideResults`、`QuickNote`；沒有萬用分支的 `match` 要補上。
+- 收件端多得到呼叫端的程序編號：Rust `Receiver::take(Request, caller: u32)`，C# `IReceiver.Take(Request, int caller)`。只用來和最上層的視窗比對，不能當成身分證明；用 `--request` 送來的沒有這個編號。
+- 答案的 `message` 超過 1,000 個字元會被切短；`result` 若含 `null`、小數、太深或太大的內容，改送代碼 7，不帶 `result`。`show_results` 的座標與大小限制在 1,000,000 以內。
+- `log`：Rust 版要求以 `panic = "abort"` 建置。C# 版收到內含 `TimeoutException` 的取消例外時會照記。
+- `sandbox`：輸出超過上限時沒有結束碼（C# `Outcome.Code` 為 null）；時限為負或過長、記憶體上限不是正數時擲出例外；容器名稱的頭尾要是字母或數字，不分大小寫，同一個使用者在所有工作階段合計只能有一個。新舊版本彼此不互斥，所以同一個容器名稱的工具要一起換。
+- `read` 的兩個答案讀取函式會檢查順序：工作表的列只能在工作表段落裡而且列號遞增，`formats` 只能在第一張工作表之前。百分比只有 `0%`、`0.00%` 這類格式會顯示，其他格式的顯示文字是空的。
+- `ui` 的清單：資料換掉選取的項目後，要畫過一次、或使用者自己選過，Enter 才會開啟。
+- 下次從 FastFiles 複製 `folding.txt` 時，檔頭的授權路徑要改成這裡的 `licenses/`。
 - C# 專案現在預設以鎖定模式還原，鎖定檔含 `win-x64` 與 `linux-x64`，`publish -r` 只能用這兩個；要單獨還原時用 `-p:RuntimeIdentifier=`，不要用 `restore -r`。更新套件時要加 `-p:RestoreLockedMode=false`。使用這些 C# 專案的工具，`global.json` 也要固定在相同的 SDK（10.0.116），並和本儲存庫一起換版，否則鎖定還原會失敗；不要因此關掉鎖定。
 - `CommandAction` 多一個 `InputFocus`：把焦點交給輸入框。沒有萬用分支的 `match` 要補上。
 - `Answer.Read` 讀到的訊息可直接顯示。其他工具傳來的名稱先經過 `Answer.Shown`（Rust 為 `shown`）。
