@@ -122,6 +122,24 @@ public sealed class PipeTests
     }
 
     [Fact]
+    public async Task ACallerGoneBeforeTheListeningBeginsDoesNotUseUpThePlace()
+    {
+        OnlyOnWindows();
+        var me = Identity.OfThisProgram();
+        // Windows lets callers in as soon as the place exists.
+        var place = PipeServer.MakePlace(me, FastProgram.FastHub, first: true);
+        Connect(FastProgram.FastHub).Dispose();
+        using var stop = new CancellationTokenSource();
+        var serving = PipeServer.Serve(place, me.Integrity, new Echo(), stop.Token);
+        try { for (var i = 0; i < 3; i++) await Works(FastProgram.FastHub); }
+        finally
+        {
+            await stop.CancelAsync();
+            await serving;
+        }
+    }
+
+    [Fact]
     public async Task AReceiverThatSaysNothingDoesNotHoldTheCaller()
     {
         OnlyOnWindows();

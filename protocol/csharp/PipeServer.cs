@@ -72,7 +72,7 @@ public sealed partial class PipeServer : IDisposable
         finally { _ = LocalFree(descriptor); }
     }
 
-    private static async Task Serve(NamedPipeServerStream pipe, uint integrity, IReceiver receiver, CancellationToken stop)
+    internal static async Task Serve(NamedPipeServerStream pipe, uint integrity, IReceiver receiver, CancellationToken stop)
     {
         await using var end = pipe;
         while (!stop.IsCancellationRequested)
