@@ -1159,6 +1159,25 @@ public sealed class OfficeTests
     public void A_part_of_a_table_style_is_not_the_whole_style(string style, string shown) => Assert.Equal(["Body 0 word/document.xml", "p0.0.0 " + shown],
         Styled("<w:p><w:pPr><w:pStyle w:val='T'/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>", $"<w:style w:styleId='T'>{style}</w:style>"));
 
+    [Theory]
+    [InlineData("<w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr>", "p0.0.0 a")]
+    [InlineData("<w:rPr><w:vanish/><w:rPrChange><w:rPr><w:vanish w:val='0'/></w:rPr></w:rPrChange></w:rPr>", "p0.0.0 <Hidden:a>")]
+    [InlineData("<w:pPr><w:pPrChange><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:pPrChange></w:pPr>", "p0.0.0 a")]
+    [InlineData("<w:pPr><w:outlineLvl w:val='0'/><w:pPrChange><w:pPr><w:outlineLvl w:val='1'/></w:pPr></w:pPrChange></w:pPr>", "p1.0.0 a")]
+    [InlineData("<w:pPr><w:pPrChange><w:pPr/></w:pPrChange></w:pPr><w:rPr><w:vanish/></w:rPr>", "p0.0.0 <Hidden:a>")]
+    [InlineData("<w:pPr><w:pPrChange><w:pPr/></w:pPrChange></w:pPr><w:basedOn w:val='V'/>", "p0.0.0 <Hidden:a>")]
+    [InlineData("<w:rPr><w:rPrChange/><w:vanish/></w:rPr>", "p0.0.0 <Hidden:a>")]
+    public void Properties_of_a_style_before_a_tracked_change_are_not_its_own(string style, string shown) => Assert.Equal(["Body 0 word/document.xml", shown],
+        Styled("<w:p><w:pPr><w:pStyle w:val='T'/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>",
+            $"<w:style w:styleId='V'><w:rPr><w:vanish/></w:rPr></w:style><w:style w:styleId='T'>{style}</w:style>"));
+
+    [Fact]
+    public void Styles_of_one_id_may_differ_in_what_they_were_before()
+    {
+        static string Before(int level) => $"<w:pPr><w:pPrChange><w:pPr><w:outlineLvl w:val='{level}'/></w:pPr></w:pPrChange></w:pPr>";
+        Assert.Equal("end 1 None", WithStyles(Style(Named, Before(0)) + Style(Named, Before(1)))[^1]);
+    }
+
     private static IEnumerable<string> Styled(string body, string styles) => Content(Make.Word(body, ("word/styles.xml", Make.WordPart("styles", styles)), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))), "Word");
 
     [Fact]

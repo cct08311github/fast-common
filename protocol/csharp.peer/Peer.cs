@@ -17,7 +17,7 @@ switch (args)
         {
             request.Reply(Peer.CameBy("start", request.Request));
             // The answer is on its way, and disposing of the server would cut it off.
-            if (me.Ended.Task.Wait(60_000)) Thread.Sleep(500);
+            if (me.Ended.Task.Wait(60_000)) Thread.Sleep(2000);
         }
         return 0;
     default:

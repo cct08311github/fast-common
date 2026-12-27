@@ -50,7 +50,7 @@ fn main() {
                 reply.send(&came_by("start", &request));
                 if ended.recv_timeout(Duration::from_secs(60)).is_ok() {
                     // The answer is on its way, and dropping the server would cut it off.
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_secs(2));
                 }
                 drop(server);
             }

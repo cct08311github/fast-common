@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,10 @@ def setUpModule():
 
 
 def tearDownModule():
+    # Git makes its objects read-only, and Windows does not remove such a file.
+    for file in RUN.rglob("*"):
+        if file.is_file() and not file.is_symlink():
+            file.chmod(file.stat().st_mode | stat.S_IWUSR)
     shutil.rmtree(RUN, ignore_errors=True)
 
 

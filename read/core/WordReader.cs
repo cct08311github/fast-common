@@ -5,7 +5,7 @@ namespace Fast.Read;
 /// <summary>The text of a docx: the body, then headers, footers, notes and comments.</summary>
 internal sealed class WordReader(Package package, Limits limits, Answer answer)
 {
-    private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    internal const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     /// <summary>By the id of the style, for those that are headings or hide their text.</summary>
     private readonly Dictionary<string, Style> _styles = [];
@@ -37,6 +37,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         // What a table style says for a part of the table, such as its first row, is not said for the whole style.
         var inPart = false;
         var forms = Forms();
+        var former = new Former();
 
         // Without an id, or with an empty one, a style is not one that can be named.
         void Keep()
@@ -49,7 +50,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
 
         Xml.Read(package, part, limits, root => root.Is("styles", W), reader =>
         {
-            if (forms.Skips(reader) || reader.NamespaceURI != W) return;
+            if (forms.Skips(reader) || former.Skips(reader) || reader.NamespaceURI != W) return;
             if (reader.LocalName == "tblStylePr") inPart = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
             else if (inPart) return;
             else if (reader.NodeType == XmlNodeType.Element)
@@ -97,6 +98,25 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
 /// <param name="Level">Of a heading, or 0.</param>
 internal readonly record struct Style(byte Level, bool Hidden);
 
+/// <summary>What the properties were before a tracked change, which is not what they are.</summary>
+internal sealed class Former
+{
+    private int _below = -1;
+
+    /// <summary>Whether the node stands inside such a record.</summary>
+    public bool Skips(XmlReader reader)
+    {
+        if (_below >= 0)
+        {
+            if (reader.Depth > _below) return true;
+            _below = -1;
+        }
+        if (reader is { NodeType: XmlNodeType.Element, IsEmptyElement: false, NamespaceURI: WordReader.W } && reader.LocalName.EndsWith("PrChange", StringComparison.Ordinal))
+            _below = reader.Depth;
+        return false;
+    }
+}
+
 /// <summary>The paragraphs of one part. Text boxes stand inside a paragraph and come after it.</summary>
 internal sealed class Story(Answer answer, Dictionary<string, Style> styles, Links links, SectionKind kind, string part)
 {
@@ -124,22 +144,16 @@ internal sealed class Story(Answer answer, Dictionary<string, Style> styles, Lin
     private readonly Stack<RunMarks> _changes = new();
     private Box _box = new();
     private string? _textKind;
-    private int _oldBelow = -1;
+    private readonly Former _former = new();
 
     public void Take(XmlReader reader)
     {
-        // What the properties were before a tracked change.
-        if (_oldBelow >= 0)
-        {
-            if (reader.Depth > _oldBelow) return;
-            _oldBelow = -1;
-        }
+        if (_former.Skips(reader)) return;
         switch (reader.NodeType)
         {
             case XmlNodeType.Element when IsKnown(reader):
                 var empty = reader.IsEmptyElement;
                 var name = reader.LocalName;
-                if (!empty && name.EndsWith("PrChange", StringComparison.Ordinal)) _oldBelow = reader.Depth;
                 Start(reader, name);
                 if (empty) End(name);
                 break;

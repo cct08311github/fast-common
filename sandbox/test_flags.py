@@ -325,6 +325,9 @@ BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_s
          "deps/without_com-other.lib", "deps/without_com-0123456789abcdef.rlib",
          "deps/without_windows-0123456789abcdef.dll")
 BUILDS = ["fast_sandbox", "without_com"]
+# Names that would remove nothing, or something else.
+BAD_BUILDS = {"one-text": "fast_sandbox,without_com", "dashed": ["fast-sandbox"], "path": ["../x"],
+              "with-line-end": ["fast_sandbox\n"]}
 REMOVED = {"fast_sandbox.dll", "fast_sandbox.lib", "without_com.lib", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
            "deps/without_com-0123456789abcdef.lib"}
 # Name: the settings files that are there, where it starts, and those that are in the way. Paths are below the folder of
@@ -700,6 +703,8 @@ class OwnFlags(unittest.TestCase):
 
         case("clean")
         case("no-builds", builds=None)
+        for name, builds in BAD_BUILDS.items():
+            case(name, builds=builds)
         for variable in VARIABLES:
             case(variable, env={variable: "x"})
         case("two-variables", env={"RUSTFLAGS": "x", "CARGO_INCREMENTAL": "x"})
@@ -793,6 +798,11 @@ class OwnFlags(unittest.TestCase):
     def test_without_builds_nothing_is_removed(self):
         self.assertEqual(self.results["no-builds"], {"passed": True, "said": ""})
         self.assertEqual(self.left("no-builds"), set(BUILT))
+
+    def test_a_name_that_is_not_one_of_a_build(self):
+        for name in BAD_BUILDS:
+            with self.subTest(name):
+                self.refused(name, "parameter 'Builds'")
 
     def test_each_variable(self):
         for variable in VARIABLES:

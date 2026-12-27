@@ -14,7 +14,8 @@
 # removed from target/release/deps too, where a static .lib has a hash in its name: from a file left there Cargo would
 # put the old one back without linking again, also after LINK or _LINK_ has changed, which it does not look at. So the
 # next build makes them anew. Without -Builds there are only the checks, and nothing is removed.
-param([string[]]$Builds)
+# A name that is written wrong would remove nothing, so anything but the name of a build is refused.
+param([ValidatePattern('^[A-Za-z0-9_]+\z')][string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*|RC|RCFLAGS|ML|ASMFLAGS|ASM([_-].+)?)$' -or
