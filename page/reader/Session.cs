@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -6,22 +7,34 @@ using System.Text;
 namespace Fast.Page;
 
 /// <summary>One document, from the first question to the end of the input. PDFium runs on this thread only.</summary>
-internal sealed unsafe partial class Session(Stream input, Stream output)
+internal sealed unsafe class Session(Stream input, Stream output)
 {
     private const int Block = 64 * 1024, MostBlocks = 1024;
+    private const uint Collection = 0x74746366;
+    private static readonly TimeSpan BetweenQuestions = TimeSpan.FromMilliseconds(10);
     private static Session? _current;
 
     private readonly Dictionary<long, byte[]> _blocks = [];
     private readonly byte[] _numbers = new byte[64];
     private long _length;
     private nint _document;
+    // The page that was drawn last stays: it is mostly the next one as well, in parts or in another size.
+    private nint _page;
+    private int _pageNumber;
     private byte[] _pixels = [];
+    private long _asked;
+    // The font that was found last. PDFium takes what it needs of a font before it looks for another one.
+    private int _font, _fontLength, _fontStart;
 
     public void Run()
     {
         _current = this;
         Pdfium.Load();
         Pdfium.FPDF_InitLibrary();
+        // PDFium keeps a pointer to it. Without it, PDFium would look for fonts in Windows, which the container does not let it.
+        var fonts = (FontInfoStruct*)NativeMemory.AllocZeroed((nuint)sizeof(FontInfoStruct));
+        *fonts = new() { Version = 1, MapFont = &MapFont, GetFontData = &GetFontData, DeleteFont = &DeleteFont };
+        Pdfium.FPDF_SetSystemFontInfo(fonts);
         while (input.ReadByte() is >= 0 and var kind)
         {
             switch ((Ask)kind)
@@ -77,46 +90,38 @@ internal sealed unsafe partial class Session(Stream input, Stream output)
         if (width is < 1 or > PageTalk.MostSide || height is < 1 or > PageTalk.MostSide || (long)width * height > PageTalk.MostPixels) throw new InvalidDataException();
         var size = width * height * 4;
         if (_pixels.Length < size) _pixels = GC.AllocateUninitializedArray<byte>(size, pinned: true);
-        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (_marks.Length == 0)
+        if (_page == 0 || _pageNumber != page)
         {
-            nint made = 0;
-            fixed (byte* fonts = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts\0"u8) _marks += $"registry {RegOpenKeyExA(unchecked((nint)(int)0x80000002), fonts, 0, 0x20019, &made)} "; Mark("registry", ref t0);
-            _marks += $"crypt {CryptAcquireContextW(&made, 0, 0, 1, 0)} "; Mark("crypt", ref t0);
-            _marks += $"crypt-verify {CryptAcquireContextW(&made, 0, 0, 1, 0xF0000000)} "; Mark("crypt-verify", ref t0);
+            if (_page != 0) Pdfium.FPDF_ClosePage(_page);
+            (_page, _pageNumber) = (Pdfium.FPDF_LoadPage(_document, page), page);
         }
-        var loaded = Pdfium.FPDF_LoadPage(_document, page);
-        Mark("load", ref t0);
-        if (loaded == 0)
+        if (_page == 0)
         {
             Fail(PageFailure.Page);
             return;
         }
+        _asked = Stopwatch.GetTimestamp();
+        var pause = new PauseStruct { Version = 1, NeedToPauseNow = &NeedToPauseNow };
+        int state;
         fixed (byte* pixels = _pixels)
         {
             var bitmap = Pdfium.FPDFBitmap_CreateEx(width, height, Pdfium.Bgrx, pixels, width * 4);
             _ = Pdfium.FPDFBitmap_FillRect(bitmap, 0, 0, width, height, 0xFFFFFFFF);
-            Mark("bitmap", ref t0);
-            Pdfium.FPDF_RenderPageBitmap(bitmap, loaded, -x, -y, all, down, turns, Pdfium.Annotations);
-            Mark("draw", ref t0);
+            state = Pdfium.FPDF_RenderPageBitmap_Start(bitmap, _page, -x, -y, all, down, turns, Pdfium.Annotations, &pause);
+            Pdfium.FPDF_RenderPage_Close(_page);
             Pdfium.FPDFBitmap_Destroy(bitmap);
         }
-        if (width == 3840) Encoding.ASCII.GetBytes(_marks + "\n").CopyTo(_pixels, 0);
-        Pdfium.FPDF_ClosePage(loaded);
+        // It pauses only when the other side no longer wants the page.
+        if (state != Pdfium.Drawn)
+        {
+            Fail(state == Pdfium.Paused ? PageFailure.Stopped : PageFailure.Page);
+            return;
+        }
         output.WriteByte((byte)Say.Answer);
         output.Write(_pixels.AsSpan(0, size));
 
         static int Number(ReadOnlySpan<byte> numbers, int index) => BinaryPrimitives.ReadInt32LittleEndian(numbers[(index * 4)..]);
     }
-
-    private string _marks = "";
-    private void Mark(string name, ref long from)
-    {
-        _marks += $"{name}={System.Diagnostics.Stopwatch.GetElapsedTime(from).TotalMilliseconds:0.0} ";
-        from = System.Diagnostics.Stopwatch.GetTimestamp();
-    }
-    [LibraryImport("advapi32")] private static partial int RegOpenKeyExA(nint key, byte* name, uint options, uint access, nint* made);
-    [LibraryImport("advapi32")] private static partial int CryptAcquireContextW(nint* made, nint container, nint provider, uint type, uint flags);
 
     private void Fail(PageFailure failure) => output.Write([(byte)Say.Failure, (byte)failure]);
 
@@ -155,7 +160,7 @@ internal sealed unsafe partial class Session(Stream input, Stream output)
         return _blocks[start] = block;
     }
 
-    /// <summary>An exception must not go through PDFium.</summary>
+    // PDFium calls these. An exception must not go through it.
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int GetBlock(void* _, CULong at, byte* target, CULong count)
     {
@@ -165,5 +170,89 @@ internal sealed unsafe partial class Session(Stream input, Stream output)
             return 1;
         }
         catch (Exception) { return 0; }
+    }
+
+    /// <summary>Asks for a font of this name or one that can take its place. The number of the font, or 0 when there is none.</summary>
+    private int FindFont(int weight, bool italic, int charset, int pitch, ReadOnlySpan<byte> name)
+    {
+        if (name.Length > byte.MaxValue) name = name[..byte.MaxValue];
+        var ask = _numbers.AsSpan(0, 15);
+        ask[0] = (byte)Say.FontPlease;
+        BinaryPrimitives.WriteInt32LittleEndian(ask[1..], weight);
+        ask[5] = italic ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteInt32LittleEndian(ask[6..], charset);
+        BinaryPrimitives.WriteInt32LittleEndian(ask[10..], pitch);
+        ask[14] = (byte)name.Length;
+        output.Write(ask);
+        output.Write(name);
+        output.Flush();
+        if (input.ReadByte() != 1) return 0;
+        var answer = Take(8);
+        (_fontLength, _fontStart) = (BinaryPrimitives.ReadInt32LittleEndian(answer), BinaryPrimitives.ReadInt32LittleEndian(answer[4..]));
+        return ++_font;
+    }
+
+    private void ReadFont(int at, Span<byte> target)
+    {
+        while (target.Length > 0)
+        {
+            var part = target[..Math.Min(target.Length, PageTalk.MostBytes)];
+            var ask = _numbers.AsSpan(0, 9);
+            ask[0] = (byte)Say.FontBytesPlease;
+            BinaryPrimitives.WriteInt32LittleEndian(ask[1..], at);
+            BinaryPrimitives.WriteInt32LittleEndian(ask[5..], part.Length);
+            output.Write(ask);
+            output.Flush();
+            if (input.ReadByte() != 1) throw new IOException();
+            input.ReadExactly(part);
+            at += part.Length;
+            target = target[part.Length..];
+        }
+    }
+
+    private bool StillWanted()
+    {
+        if (Stopwatch.GetElapsedTime(_asked) < BetweenQuestions) return true;
+        output.WriteByte((byte)Say.StillWanted);
+        output.Flush();
+        var wanted = input.ReadByte() == 1;
+        _asked = Stopwatch.GetTimestamp();
+        return wanted;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void* MapFont(void* _, int weight, int italic, int charset, int pitch, byte* name, int* exact)
+    {
+        try { return (void*)_current!.FindFont(weight, italic != 0, charset, pitch, MemoryMarshal.CreateReadOnlySpanFromNullTerminated(name)); }
+        catch (Exception) { return null; }
+    }
+
+    /// <summary>
+    /// The size of what is asked for, and as much of it as there is room for. As in Windows, a collection is asked for by its
+    /// own name, and no name means the font and all that follows it in the file: PDFium finds the place of the font from both sizes.
+    /// </summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static CULong GetFontData(void* _, void* font, uint table, byte* target, CULong room)
+    {
+        try
+        {
+            var me = _current!;
+            if ((nint)font != me._font || table is not (0 or Collection) || table == Collection && me._fontStart == 0) return default;
+            var from = table == 0 ? me._fontStart : 0;
+            var size = me._fontLength - from;
+            if (target != null) me.ReadFont(from, new(target, (int)Math.Min(room.Value, (nuint)size)));
+            return new((nuint)size);
+        }
+        catch (Exception) { return default; }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void DeleteFont(void* _, void* font) { }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int NeedToPauseNow(PauseStruct* _)
+    {
+        try { return _current!.StillWanted() ? 0 : 1; }
+        catch (Exception) { return 1; }
     }
 }

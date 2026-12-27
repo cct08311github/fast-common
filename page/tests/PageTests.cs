@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 using Fast.Sandbox;
@@ -12,14 +13,16 @@ public sealed class PageTests(ITestOutputHelper log)
     private const int Side = 1000;
 
     /// <summary>A red square in the lower left quarter, a word in a font that is not in the file, and a comment as large as asked.</summary>
-    private static byte[] Document(int extra)
+    private static byte[] Document(int extra, string font = "/Type1 /BaseFont /Helvetica") =>
+        Document(extra, "1 0 0 rg 0 0 100 100 re f 0 g BT /F 40 Tf 20 140 Td (Hello) Tj ET", font);
+
+    private static byte[] Document(int extra, string content, string font)
     {
-        const string content = "1 0 0 rg 0 0 100 100 re f 0 g BT /F 40 Tf 20 140 Td (Hello) Tj ET";
         var parts = new[]
         {
             "<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>",
-            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            $"<< /Length {content.Length} >>\nstream\n{content}\nendstream", $"<< /Type /Font /Subtype {font} >>",
         };
         var file = new StringBuilder("%PDF-1.7\n").Append('%').Append('x', extra).Append('\n');
         var places = new List<int>();
@@ -43,7 +46,7 @@ public sealed class PageTests(ITestOutputHelper log)
 
     private sealed record Done;
 
-    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk)
+    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk, IPageFonts? fonts = null)
     {
         bool Read(long at, Span<byte> target)
         {
@@ -56,12 +59,12 @@ public sealed class PageTests(ITestOutputHelper log)
             using var program = Isolated.Start(reader, "Fast.Test.Page." + kind, kind, 1L << 30, Path.GetDirectoryName(reader));
             return await program.Talk((input, output) =>
             {
-                talk(new(input, output, document.Length, Read));
+                talk(new(input, output, document.Length, Read, fonts));
                 return new Done();
             }, Patience) is not null;
         }
         using var ordinary = Process.Start(new ProcessStartInfo(reader) { RedirectStandardInput = true, RedirectStandardOutput = true })!;
-        talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, document.Length, Read));
+        talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, document.Length, Read, fonts));
         ordinary.StandardInput.Close();
         Assert.True(ordinary.WaitForExit(Patience));
         return ordinary.ExitCode == 0;
@@ -74,6 +77,7 @@ public sealed class PageTests(ITestOutputHelper log)
     {
         var clock = Stopwatch.StartNew();
         var pixels = new byte[Side * Side * 4];
+        using var fonts = OperatingSystem.IsWindows() ? new WindowsFonts() : null;
         Assert.True(await Talk(kind, Document(300_000), talk =>
         {
             Assert.Equal((new(1, 200, 200), default), talk.Open(null));
@@ -87,19 +91,175 @@ public sealed class PageTests(ITestOutputHelper log)
             var large = new byte[3840 * 2160 * 4];
             clock.Restart();
             Assert.Null(talk.Draw(new(0, 0, 0, 3840, 2160, 3840, 3840, 0), large));
-            log.WriteLine($"{kind}: marks {Encoding.ASCII.GetString(large, 0, Array.IndexOf(large, (byte)10))}");
             log.WriteLine($"{kind}: 3840 × 2160 in {clock.Elapsed.TotalMilliseconds:0.0} ms");
-        }));
+        }, fonts));
         Assert.Equal((0, 0, 255), At(100, 900));
         Assert.Equal((255, 255, 255), At(900, 900));
-        // The word: some points in this area are dark.
+        Assert.InRange(Dark(pixels), 2000, 40_000);
+
+        (int Blue, int Green, int Red) At(int x, int y) => (pixels[(y * Side + x) * 4], pixels[(y * Side + x) * 4 + 1], pixels[(y * Side + x) * 4 + 2]);
+    }
+
+    /// <summary>How many points are dark where the word is.</summary>
+    private static int Dark(byte[] pixels)
+    {
         var dark = 0;
         for (var y = 100; y < 320; y++)
             for (var x = 100; x < 600; x++)
-                if (At(x, y).Red < 64) dark++;
-        Assert.InRange(dark, 2000, 40_000);
+                if (pixels[(y * Side + x) * 4 + 2] < 64) dark++;
+        return dark;
+    }
 
-        (int Blue, int Green, int Red) At(int x, int y) => (pixels[(y * Side + x) * 4], pixels[(y * Side + x) * 4 + 1], pixels[(y * Side + x) * 4 + 2]);
+    /// <summary>Gives the file that it has for every font, and keeps what it was asked for.</summary>
+    private sealed class OneFont(byte[] file, int start) : IPageFonts
+    {
+        public readonly List<string> Asked = [];
+        public int Taken;
+
+        public (int Length, int Start)? Find(WantedFont wanted)
+        {
+            Asked.Add($"{Encoding.ASCII.GetString(wanted.Name)} {wanted.Weight} {wanted.Italic}");
+            return (file.Length, start);
+        }
+
+        public bool Read(int at, Span<byte> target)
+        {
+            file.AsSpan(at, target.Length).CopyTo(target);
+            Taken += target.Length;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task A_font_comes_from_the_other_side()
+    {
+        var file = (OperatingSystem.IsWindows() ? @"C:\Windows\Fonts\verdana.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        Assert.SkipUnless(File.Exists(file), "There is no font to try it with.");
+        var fonts = new OneFont(File.ReadAllBytes(file), 0);
+        var (with, without) = (new byte[Side * Side * 4], new byte[Side * Side * 4]);
+        var document = Document(0, "/TrueType /BaseFont /Unheard,Bold");
+        void Draw(PageTalk talk, byte[] pixels)
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            for (var i = 0; i < 2; i++) Assert.Null(talk.Draw(new(0, 0, 0, Side, Side, Side, Side, 0), pixels));
+        }
+        Assert.True(await Talk(ContainerKind.Strict, document, talk => Draw(talk, with), fonts));
+        Assert.True(await Talk(ContainerKind.Strict, document, talk => Draw(talk, without)));
+        log.WriteLine($"asked for {string.Join(", ", fonts.Asked)}; {fonts.Taken} bytes taken");
+        Assert.Contains("Unheard", Assert.Single(fonts.Asked.Distinct()));
+        Assert.InRange(Dark(with), 2000, 40_000);
+        Assert.InRange(Dark(without), 2000, 40_000);
+        Assert.NotEqual(with, without);
+    }
+
+    [Fact]
+    public async Task A_font_of_a_collection_is_drawn()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only for Windows.");
+            return;
+        }
+        using var fonts = new WindowsFonts();
+        var found = fonts.Find(new() { Name = "MS Gothic"u8, Weight = 400, Italic = false, Charset = 128, Pitch = 0 });
+        Assert.SkipWhen(found is null or { Start: 0 }, "There is no collection to try it with.");
+        var (with, without) = (new byte[Side * Side * 4], new byte[Side * Side * 4]);
+        var document = Document(0, "/TrueType /BaseFont /MS#20Gothic /Encoding /WinAnsiEncoding");
+        foreach (var (pixels, some) in new[] { (with, fonts), (without, null) })
+            Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+            {
+                Assert.NotNull(talk.Open(null).Pages);
+                Assert.Null(talk.Draw(new(0, 0, 0, Side, Side, Side, Side, 0), pixels));
+            }, some));
+        Assert.InRange(Dark(with), 1000, 40_000);
+        Assert.NotEqual(with, without);
+    }
+
+    [Theory]
+    [InlineData("Helvetica-Bold", 1, "Arial", true)]
+    [InlineData("Courier", 1, "Courier New", true)]
+    [InlineData("aRIAL", 0, "Arial", true)]
+    [InlineData("No such font", 1, "", false)]
+    [InlineData("No such font", 0, "", true)]
+    public void Windows_finds_fonts(string name, int charset, string family, bool there)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only for Windows.");
+            return;
+        }
+        using var fonts = new WindowsFonts();
+        var found = fonts.Find(new() { Name = Encoding.ASCII.GetBytes(name), Weight = 400, Italic = false, Charset = charset, Pitch = 0 });
+        Assert.Equal(there, found is not null);
+        if (found is not { } font) return;
+        var file = new byte[font.Length];
+        Assert.True(fonts.Read(0, file));
+        Assert.False(fonts.Read(font.Length - 1, new byte[2]));
+        // The table of names of a font that is alone in its file.
+        if (family.Length == 0 || font.Start != 0) return;
+        for (var at = 12; ; at += 16)
+        {
+            if (!file.AsSpan(at, 4).SequenceEqual("name"u8)) continue;
+            var (from, size) = (BinaryPrimitives.ReadInt32BigEndian(file.AsSpan(at + 8)), BinaryPrimitives.ReadInt32BigEndian(file.AsSpan(at + 12)));
+            Assert.True(FontNames.Contains(file.AsSpan(from, size), Encoding.ASCII.GetBytes(family)));
+            break;
+        }
+    }
+
+    [Fact]
+    public void A_harmful_table_of_names_harms_nothing()
+    {
+        var random = new Random(1);
+        for (var i = 0; i < 20_000; i++)
+        {
+            var table = new byte[random.Next(80)];
+            random.NextBytes(table);
+            if (table.Length > 14) (table[2], table[4], table[6], table[7], table[12]) = (0, 0, 0, 3, 0);
+            FontNames.Contains(table, "Arial"u8);
+        }
+    }
+
+    /// <summary>What a reader could ask for when a document has taken it over.</summary>
+    [Theory]
+    [InlineData("02 FFFFFFFFFFFFFFFF 01000000")]
+    [InlineData("02 0000000000000000 0B000000")]
+    [InlineData("02 0000000000000000 00000000")]
+    [InlineData("04 00000000 01000000")]
+    [InlineData("03 90010000 00 00000000 00000000 01 41 04 01000000 08000000")]
+    [InlineData("03 90010000 00 00000000 00000000 01 41 04 FFFFFFFF 01000000")]
+    [InlineData("03 90010000 00 00000000 00000000 01 41 04 00000000 FFFFFFFF")]
+    [InlineData("06")]
+    [InlineData("01 00")]
+    public void What_does_not_follow_the_format_ends_the_talk(string answer)
+    {
+        using var output = new MemoryStream(Convert.FromHexString(answer.Replace(" ", "")));
+        var talk = new PageTalk(new MemoryStream(), output, 10, (_, _) => true, new OneFont(new byte[8], 0));
+        Assert.Throws<WrongPageAnswerException>(() => talk.Open(null));
+    }
+
+    [Theory]
+    [InlineData(ContainerKind.Strict)]
+    [InlineData(ContainerKind.Ordinary)]
+    public async Task Stops_a_page_that_is_no_longer_wanted(ContainerKind kind)
+    {
+        var content = new StringBuilder();
+        for (var i = 0; i < 300_000; i++) content.Append($"{i % 200} {i / 200 % 200} 30 30 re f\n");
+        var pixels = new byte[Side * Side * 4];
+        var part = new PagePart(0, 0, 0, Side, Side, Side, Side, 0);
+        Assert.True(await Talk(kind, Document(0, content.ToString(), "/Type1 /BaseFont /Helvetica"), talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            // The first time the page is read as well, which does not stop.
+            var clock = Stopwatch.StartNew();
+            Assert.Null(talk.Draw(part, pixels));
+            var whole = clock.Elapsed;
+            using var stop = new CancellationTokenSource();
+            stop.Cancel();
+            clock.Restart();
+            Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, stop.Token));
+            log.WriteLine($"{kind}: whole {whole.TotalMilliseconds:0.0} ms, stopped after {clock.Elapsed.TotalMilliseconds:0.0} ms");
+            Assert.Null(talk.Draw(part with { Width = 1, Height = 1 }, new byte[4]));
+        }));
     }
 
     [Fact]
