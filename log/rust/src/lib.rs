@@ -210,7 +210,8 @@ impl Log {
             version,
             #[cfg(windows)]
             image: windows::Image::of_program(),
-            seen: Mutex::default(),
+            // Room for all of it now: `error` is also called when no memory is left.
+            seen: Mutex::new((Vec::with_capacity(MOST_COUNTED), 0)),
         };
         Ok(log.begin())
     }
