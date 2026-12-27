@@ -107,6 +107,7 @@ pub struct Run<'a> {
     pub text: &'a str,
 }
 
+/// Do not use `==` to tell whether two cells are the same: see "What may be called equal" in SPEC.md.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cell<'a> {
     /// From 1.
@@ -447,12 +448,13 @@ impl<'a> Content<'a> {
         })
     }
 
-    /// Where a formula is taken from. 0 and 0 say that nobody can tell, and then there is no formula either.
+    /// Where a formula is taken from. 0 and 0 say that nobody can tell; only then there is no formula.
     fn place(&mut self, formula: &str) -> Result<Option<(u32, u32)>, Wrong> {
         match (self.number(0, ROWS)?, self.number(0, COLUMNS)?) {
             (0, 0) if formula.is_empty() => Ok(None),
             (0, _) | (_, 0) => Err(Wrong),
-            place => Ok(Some(place)),
+            place if !formula.is_empty() => Ok(Some(place)),
+            _ => Err(Wrong),
         }
     }
 

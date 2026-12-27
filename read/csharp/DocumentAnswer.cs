@@ -146,11 +146,11 @@ public static class DocumentAnswer
         public int Number(int most, int least = 0) =>
             BinaryPrimitives.ReadUInt32LittleEndian(Take(4)) is var value && value >= least && value <= most ? (int)value : throw new WrongAnswerException();
 
-        /// <summary>Where a formula is taken from. 0 and 0 say that nobody can tell, and then there is no formula either.</summary>
+        /// <summary>Where a formula is taken from. 0 and 0 say that nobody can tell; only then there is no formula.</summary>
         public (int Row, int Column)? Place(string formula)
         {
             var (row, column) = (Number(1_048_576), Number(AnswerLimits.Columns));
-            if (row > 0 && column > 0) return (row, column);
+            if (row > 0 && column > 0 && formula.Length > 0) return (row, column);
             return row == 0 && column == 0 && formula.Length == 0 ? null : throw new WrongAnswerException();
         }
 

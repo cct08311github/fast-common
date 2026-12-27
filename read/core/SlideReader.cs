@@ -8,16 +8,22 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     private const string P = "http://schemas.openxmlformats.org/presentationml/2006/main";
     private const string A = "http://schemas.openxmlformats.org/drawingml/2006/main";
 
+    private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main");
+
     public void Read(string main)
     {
         var links = Links.Of(package, main, limits);
         var order = new List<string>();
         var root = true;
+        var forms = Forms();
         Xml.Read(package, main, limits, reader =>
         {
-            if (reader.NodeType != XmlNodeType.Element) return;
-            if (root && !reader.Is("presentation", P)) throw new RefusedException(Refusal.Unknown);
-            root = false;
+            if (root && reader.NodeType == XmlNodeType.Element)
+            {
+                if (!reader.Is("presentation", P)) throw new RefusedException(Refusal.Unknown);
+                root = false;
+            }
+            if (forms.Skips(reader) || reader.NodeType != XmlNodeType.Element) return;
             if (reader.Is("sldId", P) && reader.GetAttribute("id", Xml.Office) is { } id) order.Add(id);
         });
         var slides = links.Inside(package, "slide").ToDictionary(l => l.Id, l => l.Part);
@@ -35,8 +41,10 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     {
         answer.Section(SectionKind.Comments, name);
         var (inText, runs) = (false, new Runs());
+        var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
+            if (forms.Skips(reader)) return;
             // Comments are a plain text, or since 2021 paragraphs as on a slide.
             var start = reader.NodeType == XmlNodeType.Element;
             if (reader.Is("text", P) || reader.Is("t", A)) inText = start && !reader.IsEmptyElement;
@@ -49,7 +57,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
     private void ReadPart(SectionKind kind, string part, string name)
     {
         var links = Links.Of(package, part, limits);
-        var known = new Alternatives(text => answer.Note(NoteKind.UnknownForm, text), "http://schemas.microsoft.com/office/drawing/2010/main");
+        var forms = Forms();
         var runs = new Runs();
         List<List<Run>>? cells = null;
         List<Run>? cell = null;
@@ -64,7 +72,7 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 if (!reader.Is(kind == SectionKind.Slide ? "sld" : "notes", P)) throw new RefusedException(Refusal.Unknown);
                 answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
             }
-            if (known.Skips(reader)) return;
+            if (forms.Skips(reader)) return;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
                 if (inText) runs.Add(reader.Value);

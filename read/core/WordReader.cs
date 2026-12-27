@@ -6,10 +6,14 @@ namespace Fast.Read;
 internal sealed class WordReader(Package package, Limits limits, Answer answer)
 {
     private const string W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-    private const string Shapes = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 
     /// <summary>By the id of the style, for those that are headings or hide their text.</summary>
     private readonly Dictionary<string, Style> _styles = [];
+
+    private Alternatives Forms() => new(text => answer.Note(NoteKind.UnknownForm, text),
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+        "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
 
     public void Read(string main)
     {
@@ -31,9 +35,10 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         bool? hidden = null;
         // What a table style says for a part of the table, such as its first row, is not said for the whole style.
         var inPart = false;
+        var forms = Forms();
         Xml.Read(package, part, limits, reader =>
         {
-            if (reader.NamespaceURI != W) return;
+            if (forms.Skips(reader) || reader.NamespaceURI != W) return;
             if (reader.LocalName == "tblStylePr") inPart = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
             else if (inPart) return;
             else if (reader.NodeType == XmlNodeType.Element)
@@ -63,7 +68,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
     {
         answer.Section(kind, part);
         var links = Links.Of(package, part, limits);
-        var known = new Alternatives(text => answer.Note(NoteKind.UnknownForm, text), Shapes, "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas");
+        var forms = Forms();
         var story = new Story(answer, _styles, links, kind, part);
         var (root, understood) = (true, false);
         Xml.Read(package, part, limits, reader =>
@@ -74,7 +79,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
                 root = false;
             }
             if (!understood && !root) throw new RefusedException(Refusal.Unknown);
-            if (!known.Skips(reader)) story.Take(reader);
+            if (!forms.Skips(reader)) story.Take(reader);
         });
     }
 

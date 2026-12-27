@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Xml;
 
 namespace Fast.Read;
@@ -52,41 +55,68 @@ internal static class Xml
 /// Which parts of an <c>mc:AlternateContent</c> are read: the first choice whose namespaces are known, otherwise the
 /// fallback. Asked for every element before anything else looks at it.
 /// </summary>
-/// <param name="unread">Told what the choices required when nothing was read, so that the place does not look empty.</param>
+/// <param name="unread">
+/// Told, at the end of an AlternateContent with a choice that was passed over because it is not known, what such choices
+/// required and the sum of what they held, so that a difference in them is not lost.
+/// </param>
 internal sealed class Alternatives(Action<string> unread, params string[] known)
 {
     private const string Space = "http://schemas.openxmlformats.org/markup-compatibility/2006";
-    private readonly Stack<(bool Taken, OrderedDictionary<string, bool>? Required)> _open = new();
+
+    private sealed class Content
+    {
+        public required int Depth;
+        public bool Taken, Fallback;
+        public PassedOver? Unknown;
+    }
+
+    private readonly Stack<Content> _open = new();
+    private PassedOver? _summed;
     private int _skipBelow = -1;
+
+    /// <summary>For the main part of a workbook, where the folder of the file alone is nothing to tell of.</summary>
+    public bool IgnoresFolder { get; init; }
 
     /// <summary>Whether this node belongs to an alternative that is not read, or is one of the marks around them.</summary>
     public bool Skips(XmlReader reader)
     {
         if (_skipBelow >= 0)
         {
-            if (reader.Depth > _skipBelow) return true;
+            if (reader.Depth > _skipBelow)
+            {
+                _summed?.Node(reader);
+                return true;
+            }
             // The end of the element that was left out.
             var left = reader.Depth == _skipBelow && reader.NodeType == XmlNodeType.EndElement;
             _skipBelow = -1;
             if (left) return true;
         }
-        if (reader.NamespaceURI != Space) return false;
         var start = reader.NodeType == XmlNodeType.Element;
+        // The alternatives and nothing else stand directly in an AlternateContent; anywhere else programs could differ in
+        // what they read. Only what is read is checked.
+        if (start && (_open.TryPeek(out var around) && reader.Depth == around.Depth + 1) != (reader.NamespaceURI == Space && reader.LocalName is "Choice" or "Fallback"))
+            throw RefusedException.Damaged;
+        if (reader.NamespaceURI != Space) return false;
         switch (reader.LocalName)
         {
-            case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(default); break;
+            case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(new() { Depth = reader.Depth }); break;
             case "AlternateContent" when !start:
-                if (_open.TryPop(out var done) && !done.Taken) unread(done.Required is null ? "" : string.Join(' ', done.Required.Keys));
+                if (!_open.TryPop(out var done) || done.Unknown is not { } passed) break;
+                using (passed)
+                    if (!IgnoresFolder || done.Taken || !passed.OnlyFolder) unread(passed.Note());
                 break;
-            case "Choice" or "Fallback" when start && _open.TryPop(out var content):
-                var read = !content.Taken && (reader.LocalName == "Fallback" || Known(reader));
-                if (!read && !content.Taken && reader.LocalName == "Choice")
-                {
-                    content.Required ??= [];
-                    foreach (var name in Required(reader)) content.Required.TryAdd(reader.LookupNamespace(name) ?? name, true);
-                }
-                _open.Push((content.Taken || read, content.Required));
-                if (!read && !reader.IsEmptyElement) _skipBelow = reader.Depth;
+            case "Choice" or "Fallback" when start:
+                var content = _open.Peek();
+                var fallback = reader.LocalName == "Fallback";
+                // Behind the fallback, programs could differ in which of the two they take.
+                if (content.Fallback) throw RefusedException.Damaged;
+                content.Fallback |= fallback;
+                var read = !content.Taken && (fallback || Known(reader));
+                PassedOver? unknown = null;
+                if (!read && !content.Taken && !fallback) (unknown = content.Unknown ??= new()).Choice(reader);
+                content.Taken |= read;
+                if (!read && !reader.IsEmptyElement) (_skipBelow, _summed) = (reader.Depth, unknown);
                 break;
         }
         return true;
@@ -94,8 +124,89 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
 
     private static string[] Required(XmlReader reader) => (reader.GetAttribute("Requires") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
+    /// <summary>The namespaces a choice requires; a prefix that is not declared stands for itself.</summary>
+    private static string[] Spaces(XmlReader reader) => [.. Required(reader).Select(n => reader.LookupNamespace(n) ?? n)];
+
     private bool Known(XmlReader reader) =>
         Required(reader) is { Length: > 0 } names && names.All(n => reader.LookupNamespace(n) is { } space && known.Contains(space));
+
+    /// <summary>The choices of one AlternateContent that are passed over because they are not known.</summary>
+    private sealed class PassedOver : IDisposable
+    {
+        private const string Folder = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
+
+        // Fed node by node: what is passed over can be as large as a part.
+        private readonly IncrementalHash _sum = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private readonly OrderedDictionary<string, bool> _required = [];
+        private bool _folder, _more;
+
+        public bool OnlyFolder => _folder && !_more;
+
+        // Every record starts with its kind, and every text and list with its length, so that no two contents give the same bytes.
+        public void Choice(XmlReader reader)
+        {
+            var spaces = Spaces(reader);
+            foreach (var space in spaces) _required.TryAdd(space, true);
+            Number(1);
+            List(spaces);
+        }
+
+        public void Node(XmlReader reader)
+        {
+            var element = reader.NodeType == XmlNodeType.Element;
+            if (element && reader.IsEmptyElement && reader.Is("absPath", Folder)) _folder = true;
+            else if (reader.NodeType is not (XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace)) _more = true;
+            Number(2);
+            Number((int)reader.NodeType);
+            Name(reader);
+            if (!element) return;
+            Number(reader.IsEmptyElement ? 1 : 0);
+            Number(reader.AttributeCount);
+            for (var i = 0; i < reader.AttributeCount; i++)
+            {
+                reader.MoveToAttribute(i);
+                Name(reader);
+            }
+            reader.MoveToElement();
+            // Its prefixes may be declared outside of what is summed here.
+            if (reader.Is("Choice", Space)) List(Spaces(reader));
+        }
+
+        public string Note()
+        {
+            var sum = Convert.ToHexStringLower(_sum.GetHashAndReset());
+            return _required.Count > 0 ? $"{string.Join(' ', _required.Keys)} {sum}" : sum;
+        }
+
+        public void Dispose() => _sum.Dispose();
+
+        private void Name(XmlReader reader)
+        {
+            Text(reader.Name);
+            Text(reader.NamespaceURI);
+            Text(reader.Value);
+        }
+
+        private void List(string[] texts)
+        {
+            Number(texts.Length);
+            foreach (var text in texts) Text(text);
+        }
+
+        private void Number(int value)
+        {
+            Span<byte> bytes = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+            _sum.AppendData(bytes);
+        }
+
+        /// <summary>As it is in memory, so that no copy of a long text is made.</summary>
+        private void Text(string text)
+        {
+            Number(text.Length);
+            _sum.AppendData(MemoryMarshal.AsBytes(text.AsSpan()));
+        }
+    }
 }
 
 /// <summary>What a part refers to. Names are only looked up in the package, never used on a disk.</summary>

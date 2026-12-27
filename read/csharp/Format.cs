@@ -50,6 +50,7 @@ public sealed record AnswerLimits(long Bytes, int Blocks, int Cells)
 
 public readonly record struct Run(RunMarks Marks, string Text);
 
+/// <summary>Do not use <c>==</c> to tell whether two cells are the same: see "What may be called equal" in SPEC.md.</summary>
 /// <param name="Column">From 1.</param>
 /// <param name="Format">An index into the last <see cref="FormatsBlock"/>, which is checked.</param>
 /// <param name="Shown">Empty when <paramref name="Value"/> is shown as it is. Never compare this.</param>

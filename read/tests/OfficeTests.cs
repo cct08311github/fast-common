@@ -10,8 +10,16 @@ public sealed class OfficeTests
         Assert.Equal("ready 1", lines[0]);
         Assert.StartsWith("document " + kind, lines[1]);
         Assert.Equal("end 1 None", lines[^1]);
-        return lines[2..^1].Where(l => !l.StartsWith("part "));
+        return Unsummed(lines[2..^1].Where(l => !l.StartsWith("part ")));
     }
+
+    /// <summary>Without the sums of unknown forms, whose shape is checked.</summary>
+    private static IEnumerable<string> Unsummed(IEnumerable<string> lines) => lines.Select(l =>
+    {
+        if (!l.StartsWith("UnknownForm ")) return l;
+        Assert.Matches("^UnknownForm (.* )?[0-9a-f]{64}$", l);
+        return l[..^64].TrimEnd();
+    });
 
     [Fact]
     public void Word_paragraphs()
@@ -40,7 +48,7 @@ public sealed class OfficeTests
             {box}<mc:AlternateContent><mc:Choice Requires='new'>{P("unknown")}</mc:Choice><mc:Fallback>{P("known")}</mc:Fallback></mc:AlternateContent>
             """;
         Assert.Equal(
-            ["Body 0 word/document.xml", "tr1 1\n2 | x\ty\nz", "tr0 3", "p0.0.0 around", "TextBox 0", "p0.0.0 in the box", "Body 0 word/document.xml", "p0.0.0 known"],
+            ["Body 0 word/document.xml", "tr1 1\n2 | x\ty\nz", "tr0 3", "p0.0.0 around", "TextBox 0", "p0.0.0 in the box", "Body 0 word/document.xml", "p0.0.0 known", "UnknownForm urn:new"],
             Content(Make.Word(body), "Word"));
     }
 
@@ -77,22 +85,23 @@ public sealed class OfficeTests
         Assert.Equal(["row 1 0 28:Number0 f0 '1' =A1+1 ~", "row 2 0 1:Number2 f0 '1' =A1+1 ~ <AB1 | 2:Number2 f0 '1' =A1+1 ~ <AB1"],
             Sheet($"<row>{Original("AB1", "A1+1")}</row><row>{User("A2")}<c><f t='shared' si='0'></f><v>1</v></c></row>"));
         // A second original: nobody can tell for the cells after it.
-        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number0 f0 '1' =Y ~ | 4:Number2 f0 '1' = ~ <? | 5:Number0 f0 '1' =Z ~ | 6:Number2 f0 '1' = ~ <?"],
+        Assert.Equal(["Formula C1 t=shared ref=C1 from=0", "Formula E1 t=shared ref=E1 from=0",
+            "row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number0 f0 '1' =Y ~ | 4:Number2 f0 '1' = ~ <? | 5:Number0 f0 '1' =Z ~ | 6:Number2 f0 '1' = ~ <?"],
             Sheet($"<row>{Original("A1", "X")}{User("B1")}{Original("C1", "Y")}{User("D1")}{Original("E1", "Z")}{User("F1")}</row>"));
         // The original comes after its user.
         Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~"], Sheet($"<row>{User("A1")}{Original("B1", "X")}</row>"));
         // Without an id on either side.
-        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
+        Assert.Equal(["Formula A1 t=shared ref=A1 from=0", "row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
             Sheet("<row><c><f t='shared' ref='A1'>X</f><v>1</v></c><c><f t='shared'/><v>1</v></c></row>"));
         // Without a value and without an original it is still a cell, whatever kind it claims.
         Assert.Equal(["row 1 0 1:Empty2 f0 '' = ~ <? | 2:Empty2 f0 '' = ~ <? | 3:Empty2 f0 '' = ~ <?"],
             Sheet("<row><c><f t='shared' si='0'/></c><c t='s'><f t='shared'/></c><c t='str'><f t='shared' si='1'/></c></row>"));
         // A text without a range is that of the cell alone.
-        Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
+        Assert.Equal(["Formula A1 t=shared from=0", "row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' = ~ <?"],
             Sheet($"<row><c><f t='shared' si='0'>X</f><v>1</v></c>{User("B1")}</row>"));
         // A range without a text claims to be the original all the same: before the real one, after it, and alone.
         const string Claim = "<c><f t='shared' ref='A1' si='0'/><v>1</v></c>";
-        Assert.Equal(["row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~ | 3:Number2 f0 '1' = ~ <?"],
+        Assert.Equal(["Formula B1 t=shared ref=B1 from=0", "row 1 0 1:Number2 f0 '1' = ~ <? | 2:Number0 f0 '1' =X ~ | 3:Number2 f0 '1' = ~ <?"],
             Sheet($"<row>{Claim}{Original("B1", "X")}{User("C1")}</row>"));
         Assert.Equal(["row 1 0 1:Number0 f0 '1' =X ~ | 2:Number2 f0 '1' =X ~ <A1 | 3:Number2 f0 '1' = ~ <? | 4:Number2 f0 '1' = ~ <?"],
             Sheet($"<row>{Original("A1", "X")}{User("B1")}{Claim}{User("D1")}</row>"));
@@ -135,7 +144,8 @@ public sealed class OfficeTests
     public void Only_unknown_forms_are_noted()
     {
         const string word = "<w:p><w:r><w:t>a</w:t></w:r>" + Unknowns + "<w:r><w:t>b</w:t></w:r></w:p>";
-        const string quiet = "<mc:AlternateContent/><mc:AlternateContent><mc:Choice Requires='new'/><mc:Fallback/></mc:AlternateContent>";
+        // Without a choice nothing was passed over.
+        const string quiet = "<mc:AlternateContent/><mc:AlternateContent></mc:AlternateContent><mc:AlternateContent><mc:Fallback/></mc:AlternateContent>";
         Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "p0.0.0 ab"], Content(Make.Word(word + quiet), "Word"));
         Assert.Equal(["Body 0 word/document.xml", "UnknownForm urn:x urn:y gone", "tr1 c"],
             Content(Make.Word($"<w:tbl><w:tr><w:tc>{Unknowns}<w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"), "Word"));
@@ -295,12 +305,23 @@ public sealed class OfficeTests
     [InlineData("<row><c><t>x</t></c></row>")]
     [InlineData("<row><c t='inlineStr'><is/><t/></c></row>")]
     [InlineData("<row><c t='inlineStr'><is><is/></is></c></row>")]
+    [InlineData("<row><c t='inlineStr'><v>a</v><is/></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is/><v>a</v></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><t/></is><v> </v></c></row>")]
+    [InlineData("<row><c><f>A<x/></f></c></row>")]
+    [InlineData("<row><c><f><a xmlns='urn:a'>B</a></f></c></row>")]
+    [InlineData("<row><c><v>1<v xmlns='urn:a'/></v></c></row>")]
+    [InlineData("<row><c><v><row/></v></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><t>a<b/></t></is></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><t><mergeCell ref='A1'/></t></is></c></row>")]
+    [InlineData("<row><c t='inlineStr'><is><rPh><t><a xmlns='urn:a'/></t></rPh></is></c></row>")]
+    [InlineData("<row><c><f t='shared' ref='A1 B1' si='0'>X</f></c></row>")]
+    [InlineData("<row><c><f t='shared' si='0' aca='a=b'/></c></row>")]
     public void Refused_sheets(string rows) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData>{rows}</sheetData>")));
 
     [Theory]
     [InlineData("<v/><is><t>a</t></is>", "Text0 f0 'a'")]
     [InlineData("<is><t>a</t></is><v></v>", "Text0 f0 'a'")]
-    [InlineData("<v>a</v><is/>", "Text0 f0 'a'")]
     public void One_value_beside_an_empty_one(string content, string cell) => Assert.Equal([$"row 1 0 1:{cell} = ~"], Sheet($"<row><c t='inlineStr'>{content}</c></row>"));
 
     private const string Compatibility = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:x='urn:x'";
@@ -327,17 +348,193 @@ public sealed class OfficeTests
             styles: Forms(Style(9), Style(10)) + Forms(Style(9)), links: "r9 connections connections.xml",
             more: [("xl/connections.xml", Make.Sheet("connections", Forms("<connection name='a' url='b'/>"))),
                 ("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml")), ("xl/comments1.xml", comments)]);
-        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:x", "formats 0.00%", "Sheet 0 一", "row 1 0 1:Text0 f0 'fallback' = ~",
+        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:x", "UnknownForm urn:x", "UnknownForm urn:x", "formats 0.00%", "Sheet 0 一", "row 1 0 1:Text0 f0 'fallback' = ~",
             "Comments 0 一", "UnknownForm urn:x", "p0.0.0 <Reference:A1>yes", "Sheet 2 二", "UnknownForm urn:x"], Content(file, "Workbook"));
     }
 
     [Fact]
-    public void The_folder_that_Excel_names_is_not_noted()
+    public void An_element_in_a_text_of_any_part_is_refused()
     {
-        const string folder = "<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Choice xmlns:x15='http://schemas.microsoft.com/office/spreadsheetml/2010/11/main' Requires='x15'>"
-            + "<x15ac:absPath url='C:\\a\\' xmlns:x15ac='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'/><definedNames><definedName name='no'>1</definedName></definedNames></mc:Choice></mc:AlternateContent>";
-        var file = Make.Workbook("<sheetData/>", before: "<fileVersion appName='xl'/>" + folder);
-        Assert.Equal(["formats General", "Sheet 0 一", "Sheet 2 二"], Content(file, "Workbook"));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", "<si><t>a<x/></t></si>")));
+        Assert.Contains("refused Damaged", Blocks.Of(WithComments("", "<comment ref='A1'><text><t><x xmlns='urn:x'/></t></text></comment>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'>a<x xmlns='urn:x'/></definedName>")));
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='n'><definedName name='m'/></definedName>")));
+        // What a fallback brings is an element like any other.
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData><row><c><v>{Forms("", "<x/>")}</v></c></row></sheetData>")));
+    }
+
+    /// <summary>A workbook whose sheet has these cells in its first row.</summary>
+    private static byte[] Row(string cells) => Make.Workbook($"<sheetData><row>{cells}</row></sheetData>");
+
+    [Theory]
+    [InlineData("<c><f t='shared' si='0'>Y</f></c>", "<c><f>Y</f></c>")]
+    [InlineData("<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' ref='B1' si='0'>Y</f></c>", "<c><f t='shared' ref='A1' si='0'>X</f></c><c><f>Y</f></c>")]
+    [InlineData("<c><f t='shared' ref='A1' si='0'>X</f></c><c><f t='shared' si='0'>Y</f></c>", "<c><f t='shared' ref='A1' si='0'>X</f></c><c><f>Y</f></c>")]
+    public void A_shared_formula_with_its_own_text_is_not_like_a_plain_one(string one, string other) => Differ(Row(one), Row(other));
+
+    [Fact]
+    public void Notes_of_shared_formulas_with_their_own_text()
+    {
+        Assert.Equal(["Formula B1 t=shared from=A1", "Formula C1 t=shared ref=C1:C2 dt2D=1 aca=0 from=0", "Formula D1 t=shared from=0"],
+            Sheet($"<row>{Original("A1", "X")}<c><f t='shared' si='0'>Y</f></c><c><f aca='0' dt2D='1' ref='C1:C2' si='0' t='shared'>Z</f></c><c><f t='shared' si='0'>W</f></c></row>")
+                .Where(l => l.StartsWith("Formula ")));
+        // Before its original nobody can tell.
+        Assert.Equal(["Formula A1 t=shared from=0"], Sheet($"<row><c><f t='shared' si='0'>Y</f></c>{Original("B1", "X")}</row>").Where(l => l.StartsWith("Formula ")));
+    }
+
+    [Theory]
+    [InlineData("<v>1</v><is/>")]
+    [InlineData("<is><t/></is><v>1</v>")]
+    public void A_value_beside_its_own_text_is_refused(string content) => Assert.Contains("refused Damaged", Blocks.Of(Row($"<c>{content}</c>")));
+
+    private const string Mc = "xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'";
+
+    /// <summary>The one note of kind 7 of a docx with this in its body; x and y are declared around the AlternateContent.</summary>
+    private static string Noted(string choices, string y = "urn:y") => Assert.Single(
+        Blocks.Of(Make.Word($"<w:p xmlns:x='urn:x' xmlns:y='{y}'><mc:AlternateContent>{choices}</mc:AlternateContent></w:p>")), l => l.StartsWith("UnknownForm "));
+
+    private static string Choice(string content, string requires = "x") => $"<mc:Choice Requires='{requires}'>{content}</mc:Choice>";
+
+    [Fact]
+    public void The_sum_of_unknown_forms_has_a_fixed_form() => Assert.Equal("UnknownForm urn:x f859b72cf060e45405c469295d95472f42ae9b24c8c96f406fdc1c9c423c2dd6",
+        Noted(Choice("<x:a x:b='1'>text</x:a> <x:c/>") + "<mc:Fallback/>"));
+
+    [Fact]
+    public void Choices_without_a_namespace_give_the_sum_alone() => Assert.Matches("^UnknownForm [0-9a-f]{64}$", Noted("<mc:Choice/>"));
+
+    [Theory]
+    [InlineData("<y:a b='1'/>", "<y:a b='2'/>")]
+    [InlineData("<y:a b='1'/>", "<y:a c='1'/>")]
+    [InlineData("<y:a/>", "<y:b/>")]
+    [InlineData("<y:a/>", "<y:a></y:a>")]
+    [InlineData("<y:a>xy</y:a><y:b/>", "<y:a>x</y:a><y:b>y</y:b>")]
+    [InlineData("<y:a b='cd'/>", "<y:a bc='d'/>")]
+    [InlineData("<y:a xmlns:z='urn:1'/>", "<y:a xmlns:z='urn:2'/>")]
+    [InlineData("<y:a>t</y:a>", "<y:a><![CDATA[t]]></y:a>")]
+    public void Different_unknown_forms_give_different_sums(string one, string other)
+    {
+        Assert.Equal(Noted(Choice(one)), Noted(Choice(one)));
+        Assert.NotEqual(Noted(Choice(one)), Noted(Choice(other)));
+    }
+
+    [Fact]
+    public void The_sum_has_the_namespaces_and_the_choices()
+    {
+        // A prefix that stands for something else, at an element and in what a choice requires, also one inside.
+        Assert.NotEqual(Noted(Choice("<y:a/>")), Noted(Choice("<y:a/>"), y: "urn:other"));
+        const string inner = "<mc:AlternateContent><mc:Choice Requires='y'/></mc:AlternateContent>";
+        Assert.NotEqual(Noted(Choice(inner)), Noted(Choice(inner), y: "urn:other"));
+        // Content that moves from one choice to the next.
+        Assert.NotEqual(Noted(Choice("<y:a/>") + Choice("")), Noted(Choice("") + Choice("<y:a/>")));
+    }
+
+    [Fact]
+    public void Text_in_unknown_forms_does_not_look_the_same()
+    {
+        static string P(string text) => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>";
+        static byte[] Word(string choice, string fallback) => Make.Word($"<mc:AlternateContent><mc:Choice Requires='new'>{choice}</mc:Choice>{fallback}</mc:AlternateContent>");
+        var fallback = $"<mc:Fallback>{P("same")}</mc:Fallback>";
+        Differ(Word(P("one"), fallback), Word(P("two"), fallback));
+        Differ(Word(P("one"), ""), Word(P("two"), ""));
+        Differ(Make.Workbook($"<sheetData>{Forms("<row r='1'><c><v>1</v></c></row>")}</sheetData>"), Make.Workbook($"<sheetData>{Forms("<row r='1'><c><v>2</v></c></row>")}</sheetData>"));
+    }
+
+    [Theory]
+    [InlineData("<sheets><sheet name='三' sheetId='3' r:id='r1'/></sheets>")]
+    [InlineData("<workbookPr date1904='1'/>")]
+    [InlineData("<definedNames><definedName name='n'>1</definedName></definedNames>")]
+    public void Unknown_forms_in_the_main_part_of_a_workbook_are_noted(string content) =>
+        Differ(Make.Workbook("<sheetData/>"), Make.Workbook("<sheetData/>", before: Forms(content)));
+
+    [Fact]
+    public void A_known_choice_behind_an_unknown_one_is_read_and_noted()
+    {
+        const string choices = "<mc:Choice Requires='new'/><mc:Choice Requires='wps'><w:p><w:r><w:t>a</w:t></w:r></w:p></mc:Choice><mc:Choice Requires='new'/><mc:Fallback/>";
+        Assert.Equal(["Body 0 word/document.xml", "p0.0.0 a", "UnknownForm urn:new"], Content(Make.Word($"<mc:AlternateContent>{choices}</mc:AlternateContent>"), "Word"));
+        Assert.Equal(["Body 0 word/document.xml"], Content(Make.Word("<mc:AlternateContent><mc:Choice Requires='wps'/><mc:Choice Requires='new'/></mc:AlternateContent>"), "Word"));
+    }
+
+    [Theory]
+    [InlineData("<mc:Fallback/><mc:Choice Requires='wps'/>")]
+    [InlineData("<mc:Fallback/><mc:Choice Requires='new'/>")]
+    [InlineData("<mc:Choice Requires='wps'/><mc:Fallback/><mc:Choice Requires='wps'/>")]
+    [InlineData("<mc:Fallback/><mc:Fallback/>")]
+    [InlineData("<mc:Choice Requires='wps'/><mc:Fallback/><mc:Fallback/>")]
+    [InlineData("<mc:Choice Requires='new'/><mc:Fallback/><mc:Fallback><w:p/></mc:Fallback>")]
+    public void Nothing_comes_behind_the_fallback(string choices) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Word($"<mc:AlternateContent>{choices}</mc:AlternateContent>")));
+
+    [Theory]
+    [InlineData("<mc:AlternateContent><w:p/></mc:AlternateContent>")]
+    [InlineData("<mc:AlternateContent><mc:Choice Requires='wps'/><x xmlns='urn:x'/></mc:AlternateContent>")]
+    [InlineData("<mc:AlternateContent><mc:Fallback/><w:p/></mc:AlternateContent>")]
+    [InlineData("<mc:AlternateContent><mc:Other/></mc:AlternateContent>")]
+    [InlineData("<mc:AlternateContent><mc:AlternateContent/></mc:AlternateContent>")]
+    public void Only_alternatives_stand_in_an_AlternateContent(string body) => Assert.Contains("refused Damaged", Blocks.Of(Make.Word(body)));
+
+    [Theory]
+    [InlineData("<mc:Choice Requires='wps'/>")]
+    [InlineData("<mc:Fallback><w:p/></mc:Fallback>")]
+    [InlineData("<mc:AlternateContent/><mc:Fallback/>")]
+    [InlineData("<mc:AlternateContent><mc:Choice Requires='wps'><mc:Fallback/></mc:Choice></mc:AlternateContent>")]
+    [InlineData("<mc:AlternateContent><mc:Choice Requires='wps'><w:p><mc:Choice Requires='wps'/></w:p></mc:Choice></mc:AlternateContent>")]
+    public void An_alternative_stands_directly_in_an_AlternateContent(string body) => Assert.Contains("refused Damaged", Blocks.Of(Make.Word(body)));
+
+    [Fact]
+    public void An_AlternateContent_in_a_choice_is_read()
+    {
+        const string inner = "<mc:AlternateContent><mc:Choice Requires='wps'><w:p><w:r><w:t>a</w:t></w:r></w:p></mc:Choice><mc:Fallback/></mc:AlternateContent>";
+        Assert.Equal(["Body 0 word/document.xml", "p0.0.0 a", "p0.0.0 b"],
+            Content(Make.Word($"<mc:AlternateContent><mc:Choice Requires='wps'>{inner}<w:p><w:r><w:t>b</w:t></w:r></w:p></mc:Choice></mc:AlternateContent><mc:AlternateContent/>"), "Word"));
+    }
+
+    private const string Path = "xmlns:p='http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac'";
+
+    private static byte[] Moved(string content, string fallback = "") => Make.Workbook("<sheetData/>",
+        before: $"<mc:AlternateContent {Compatibility}><mc:Choice Requires='x'>{content}</mc:Choice>{fallback}</mc:AlternateContent>");
+
+    [Fact]
+    public void Only_the_folder_that_Excel_names_is_not_noted()
+    {
+        static string Folder(string url) => $"\n  <p:absPath url='{url}' {Path}/>\n";
+        Assert.Equal(["formats General", "Sheet 0 一", "Sheet 2 二"], Content(Moved(Folder("C:\\a\\")), "Workbook"));
+        Assert.Equal(Blocks.Of(Moved(Folder("C:\\a\\"))).Where(l => !l.StartsWith("part ")), Blocks.Of(Moved(Folder("D:\\b\\"))).Where(l => !l.StartsWith("part ")));
+    }
+
+    [Theory]
+    [InlineData("<p:absPath url='a' {0}/><definedNames/>", "")]
+    [InlineData("<p:absPath url='a' {0}/>text", "")]
+    [InlineData("<p:absPath url='a' {0}>b</p:absPath>", "")]
+    [InlineData("<absPath url='a'/>", "")]
+    [InlineData("", "")]
+    [InlineData("<p:absPath url='a' {0}/>", "<mc:Fallback/>")]
+    public void Anything_beside_the_folder_is_noted(string content, string fallback) =>
+        Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, Path), fallback), "Workbook"));
+
+    [Fact]
+    public void The_folder_is_noted_outside_of_the_main_part_of_a_workbook() =>
+        Assert.Contains("UnknownForm urn:x", Content(Make.Workbook($"<sheetData>{Forms($"<p:absPath url='a' {Path}/>")}</sheetData>"), "Workbook"));
+
+    [Fact]
+    public void Forms_in_the_styles_of_a_document()
+    {
+        static string Style(int level) => $"<w:style w:styleId='H'><w:pPr><w:outlineLvl w:val='{level}'/></w:pPr></w:style>";
+        var styles = $"<mc:AlternateContent><mc:Choice Requires='new'>{Style(0)}</mc:Choice><mc:Fallback>{Style(1)}</mc:Fallback></mc:AlternateContent>";
+        Assert.Equal(["UnknownForm urn:new", "Body 0 word/document.xml", "p2.0.0 a"], Styled("<w:p><w:pPr><w:pStyle w:val='H'/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>", styles));
+    }
+
+    [Fact]
+    public void Forms_in_the_order_and_the_comments_of_slides()
+    {
+        static string Id(int number) => $"<p:sldId id='{255 + number}' r:id='r{number}'/>";
+        static string Comment(string text) => $"<p:cm><p:text>{text}</p:text></p:cm>";
+        var file = Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", $"<p:sldIdLst>{Forms(Id(1), Id(2))}</p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml", "r2 slide slides/slide2.xml")),
+            ("ppt/slides/slide1.xml", Make.Slide("sld", "")), ("ppt/slides/slide2.xml", Make.Slide("sld", "")),
+            ("ppt/slides/_rels/slide2.xml.rels", Make.Links("r1 comments ../comments/c1.xml")),
+            ("ppt/comments/c1.xml", Make.Slide("cmLst", Forms(Comment("choice"), Comment("fallback")))));
+        Assert.Equal(["UnknownForm urn:x", "Slide 0 1", "Comments 0 1", "p0.0.0 fallback", "UnknownForm urn:x"], Content(file, "Slides"));
     }
 
     [Theory]
