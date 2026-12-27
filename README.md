@@ -4,4 +4,19 @@ Parts that the Fast tools share: the format they talk in, their look, and small 
 
 全家桶工具共用的部分：溝通格式、外觀定義，以及用最低權限讀取外來檔案的小程式。
 
+| Folder | What it is |
+| --- | --- |
+| [`protocol/`](protocol/SPEC.md) | how the tools ask each other for something, in Rust and C# |
+| `look/` | colours, sizes and names of keys, one source for both languages |
+| [`data/`](data/README.md) | what characters are equal in a search |
+| `sandbox/` | starts a program in a container without rights, and checks that it really has none |
+| [`read/`](read/SPEC.md) | FastRead: the text of Word, Excel, PowerPoint and plain files |
+| [`ocr/`](ocr/SPEC.md) | FastOcr: the text in pictures |
+| [`page/`](page/DESIGN.md) | FastPage: PDF pages, a prototype |
+| `probe/` | FastProbe: tells whether a computer allows the container |
+
+FastRead and FastOcr run in the container only. Until a computer has shown that the container holds there, no tool starts them, and no tool contains their code.
+
 Changes from outside are not accepted. The tools are made for one user, and every line is reviewed before it is used.
+
+MIT License. 本專案採用 MIT 授權。Parts from others keep their own licences, see `data/licenses/`, `ocr/licenses/` and `probe/licenses.txt`.

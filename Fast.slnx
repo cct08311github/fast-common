@@ -1,0 +1,30 @@
+<Solution>
+  <Folder Name="/look/" />
+  <Folder Name="/look/csharp/">
+    <Project Path="look/csharp/Fast.Look.csproj" />
+  </Folder>
+  <Folder Name="/protocol/" />
+  <Folder Name="/protocol/csharp.peer/">
+    <Project Path="protocol/csharp.peer/Fast.Protocol.Peer.csproj" />
+  </Folder>
+  <Folder Name="/protocol/csharp.tests/">
+    <Project Path="protocol/csharp.tests/Fast.Protocol.Tests.csproj" />
+  </Folder>
+  <Folder Name="/protocol/csharp/">
+    <Project Path="protocol/csharp/Fast.Protocol.csproj" />
+  </Folder>
+  <Project Path="ocr/core/Fast.Ocr.Core.csproj" />
+  <Project Path="ocr/csharp/Fast.Ocr.csproj" />
+  <Project Path="ocr/reader/FastOcr.csproj" />
+  <Project Path="ocr/tests/Fast.Ocr.Tests.csproj" />
+  <Project Path="page/csharp/Fast.Page.csproj" />
+  <Project Path="page/reader/FastPage.csproj" />
+  <Project Path="page/tests/Fast.Page.Tests.csproj" />
+  <Project Path="probe/app/FastProbe.csproj" />
+  <Project Path="probe/reader/FastProbe.Reader.csproj" />
+  <Project Path="read/csharp/Fast.Read.csproj" />
+  <Project Path="read/core/Fast.Read.Core.csproj" />
+  <Project Path="read/reader/FastRead.csproj" />
+  <Project Path="read/tests/Fast.Read.Tests.csproj" />
+  <Project Path="sandbox/csharp/Fast.Sandbox.csproj" />
+</Solution>

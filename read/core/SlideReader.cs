@@ -1,0 +1,115 @@
+using System.Xml;
+
+namespace Fast.Read;
+
+/// <summary>The text of a pptx, slide by slide in the order they are shown.</summary>
+internal sealed class SlideReader(Package package, Limits limits, Answer answer)
+{
+    private const string P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+    private const string A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+    public void Read(string main)
+    {
+        var links = Links.Of(package, main, limits);
+        var order = new List<string>();
+        var root = true;
+        Xml.Read(package, main, limits, reader =>
+        {
+            if (reader.NodeType != XmlNodeType.Element) return;
+            if (root && !reader.Is("presentation", P)) throw new RefusedException(Refusal.Unknown);
+            root = false;
+            if (reader.Is("sldId", P) && reader.GetAttribute("id", Xml.Office) is { } id) order.Add(id);
+        });
+        var slides = links.Inside(package, "slide").ToDictionary(l => l.Id, l => l.Part);
+        for (var i = 0; i < order.Count; i++)
+        {
+            if (!slides.TryGetValue(order[i], out var part)) throw RefusedException.Damaged;
+            ReadPart(SectionKind.Slide, part, (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var more = Links.Of(package, part, limits);
+            foreach (var (_, notes) in more.Inside(package, "notesSlide")) ReadPart(SectionKind.SlideNotes, notes, $"{i + 1}");
+            foreach (var (_, comments) in more.Inside(package, "comments")) ReadComments(comments, $"{i + 1}");
+        }
+    }
+
+    private void ReadComments(string part, string name)
+    {
+        answer.Section(SectionKind.Comments, name);
+        var inText = false;
+        Xml.Read(package, part, limits, reader =>
+        {
+            if (reader.Is("text", P)) inText = reader.NodeType == XmlNodeType.Element && !reader.IsEmptyElement;
+            else if (inText && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA) answer.Paragraph([new(RunMarks.None, reader.Value)]);
+        });
+    }
+
+    private void ReadPart(SectionKind kind, string part, string name)
+    {
+        var links = Links.Of(package, part, limits);
+        var known = new Alternatives();
+        var runs = new Runs();
+        List<List<Run>>? cells = null;
+        List<Run>? cell = null;
+        var (inText, first, depth, begun, title) = (false, false, (byte)0, false, false);
+        string? target = null;
+        Xml.Read(package, part, limits, reader =>
+        {
+            var start = reader.NodeType == XmlNodeType.Element;
+            if (!begun && start)
+            {
+                begun = true;
+                if (!reader.Is(kind == SectionKind.Slide ? "sld" : "notes", P)) throw new RefusedException(Refusal.Unknown);
+                answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
+            }
+            if (known.Skips(reader)) return;
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
+            {
+                if (inText) runs.Add(reader.Value);
+                return;
+            }
+            if (reader.NamespaceURI == P)
+            {
+                if (start && reader.LocalName == "sp") title = false;
+                else if (start && reader.LocalName == "ph") title = reader.GetAttribute("type") is "title" or "ctrTitle";
+                return;
+            }
+            if (reader.NamespaceURI != A) return;
+            var ends = !start || reader.IsEmptyElement;
+            switch (reader.LocalName)
+            {
+                case "t": inText = !ends; break;
+                case "br" when start: runs.Add("\n"); break;
+                case "pPr" when start: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
+                case "hlinkClick" when start: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
+                case "r" or "fld" when ends:
+                    if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget);
+                    target = null;
+                    break;
+                case "tbl": first = start; break;
+                case "tr" when start: cells = []; break;
+                case "tc" when start: cell = []; break;
+            }
+            if (!ends) return;
+            switch (reader.LocalName)
+            {
+                case "p":
+                    var done = runs.Take();
+                    if (cell is null) { if (done.Count > 0) answer.Paragraph(done, title ? (byte)1 : (byte)0, depth); }
+                    else
+                    {
+                        if (cell.Count > 0) cell.Add(new(RunMarks.None, "\n"));
+                        cell.AddRange(done);
+                    }
+                    depth = 0;
+                    break;
+                case "tc" when cell is not null:
+                    cells?.Add(cell);
+                    cell = null;
+                    break;
+                case "tr" when cells is not null:
+                    answer.TableRow(cells, first);
+                    (first, cells) = (false, null);
+                    break;
+            }
+        });
+    }
+}

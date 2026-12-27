@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- No console: it runs in a container that has none. -->
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Fast.Read</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../core/Fast.Read.Core.csproj" />
+    <!-- Below the limit of the job, so that memory is cleaned up in time. 768 MB. -->
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="805306368" />
+  </ItemGroup>
+  <Import Project="../../sandbox/csharp/Fast.Sandbox.Reader.targets" />
+</Project>

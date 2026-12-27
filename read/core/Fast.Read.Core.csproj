@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <RootNamespace>Fast.Read</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../csharp/Fast.Read.csproj" />
+    <InternalsVisibleTo Include="FastRead" />
+    <InternalsVisibleTo Include="Fast.Read.Tests" />
+  </ItemGroup>
+</Project>

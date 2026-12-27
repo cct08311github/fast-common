@@ -1,0 +1,90 @@
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using Xunit;
+
+namespace Fast.Read.Tests;
+
+/// <summary>
+/// cases/answers.json holds answers of the reader and wrong ones, for the parsers in C# and in Rust. It is made here:
+/// with FAST_WRITE_CASES set, the file is written instead of compared.
+/// </summary>
+public sealed class AnswerTests
+{
+    private sealed record Good(string Answer, string[] Lines);
+    private sealed record Bad(string Why, string Answer);
+    private sealed record Cases(Good[] Good, Bad[] Bad);
+
+    private static readonly JsonSerializerOptions Style = new() { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, NewLine = "\n" };
+
+    private static byte[] Answered(byte[] document)
+    {
+        var output = new MemoryStream();
+        Assert.True(Document.Read(new MemoryStream(Blocks.Input(document)), output));
+        return output.ToArray();
+    }
+
+    private static Cases Make()
+    {
+        var word = Tests.Make.Word("<w:p><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:r><w:t>字</w:t></w:r><w:del><w:r><w:delText>x</w:delText></w:r></w:del></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>", ("word/vbaProject.bin", "abc"));
+        var sheet = Tests.Make.Workbook("<cols><col min='2' max='2' hidden='1'/></cols><sheetData><row r='3' hidden='1'><c r='A3' s='0'><v>1.5</v></c><c r='B3' t='str'><f>A3</f><v>好</v></c></row></sheetData>", styles: "<cellXfs><xf numFmtId='9'/></cellXfs>", properties: "date1904='1'");
+        byte[][] documents = [[], [0xEF, 0xBB, 0xBF, .. "a\r\n"u8], [0xFF, 0xA4], word, sheet, "PK\x03\x04"u8.ToArray()];
+        var good = documents.Select(Answered).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
+
+        static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
+        static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
+        static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
+        byte[] ready = Block(1, 1), text = Block(2, 1, 1, 0), end = Block(10, 1, 0, 0, 0, 0), part = Block(10, 0, 0, 0, 0, 0), refused = Block(11, 1);
+        (string Why, byte[][] Blocks)[] wrong =
+        [
+            ("nothing before the document", [text, end]), ("another version", [Block(1, 2), text, end]), ("ready twice", [ready, ready, text, end]),
+            ("no document", [ready, end]), ("two documents", [ready, text, text, end]), ("content before the document", [ready, Block(9, 1, 0, 0, 0, 0), text, end]),
+            ("no end", [ready, text]), ("something after the end", [ready, text, end, end]), ("a byte after the end", [ready, text, end, [0]]),
+            ("refused and complete", [ready, refused, end]), ("something after a refusal", [ready, refused, text, part]), ("refused twice", [ready, refused, refused, part]),
+            ("complete in spite of a limit", [ready, text, Block(10, 1, 1, 0, 0, 0)]), ("an unknown limit", [ready, text, Block(10, 0, 32, 0, 0, 0)]),
+            ("an unknown block", [ready, text, Block(12), end]), ("an unknown kind", [ready, Block(2, 5, 0, 0), end]), ("kind 0", [ready, Block(2, 0, 0, 0), end]),
+            ("an unknown mark", [ready, text, Block(4, 0, 0, 0, 1, 0, 0, 0, 128, 0, 0, 0, 0, 0), end]), ("more in a block", [ready, text, Block(9, 1, 0, 0, 0, 0, 0), end]),
+            ("less in a block", [ready, text, Block(9, 1, 1, 0, 0, 0), end]), ("not UTF-8", [ready, text, Block(9, 1, 1, 0, 0, 0, 0xFF), end]),
+            ("a surrogate in UTF-8", [ready, text, Block(9, 1, 3, 0, 0, 0, 0xED, 0xA0, 0x80), end]), ("a huge list", [ready, text, Block(7, 255, 255, 255, 255), end]),
+            ("a huge text", [ready, text, Block(9, 1, 255, 255, 255, 255), end]), ("a huge block", [ready, text, [9, 255, 255, 255, 255], end]),
+            ("a negative size", [ready, text, Block(8, [0, 0, 0, 0, 0, 0, 0, 0, 128, .. new byte[36]]), end]),
+            ("columns out of order", [ready, text, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, text, Row([1, 0, 0, 0, .. Cell(0)]), end]),
+            ("a format that is not there", [ready, text, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, text, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
+            ("row 0", [ready, text, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
+        ];
+        return new(good, [.. wrong.Select(w => new Bad(w.Why, Convert.ToHexStringLower(w.Blocks.SelectMany(b => b).ToArray())))]);
+    }
+
+    [Fact]
+    public void Cases_are_those_of_the_reader()
+    {
+        var made = JsonSerializer.Serialize(Make(), Style) + "\n";
+        if (Environment.GetEnvironmentVariable("FAST_WRITE_CASES") is { } file) File.WriteAllText(file, made);
+        else Assert.Equal(made, File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "cases", "answers.json")));
+    }
+
+    [Fact]
+    public void Wrong_answers_are_refused()
+    {
+        foreach (var (why, answer) in Make().Bad)
+        {
+            var bytes = Convert.FromHexString(answer);
+            Assert.True(Refused(bytes, 0), why);
+        }
+        foreach (var good in Make().Good.Select(g => Convert.FromHexString(g.Answer)))
+        {
+            Assert.True(Refused(good, null) && Refused(good, 1));
+            for (var length = 0; length < good.Length; length++) Assert.True(Refused(good[..length], 0));
+        }
+
+        static bool Refused(byte[] answer, uint? code)
+        {
+            try { _ = DocumentAnswer.Read(answer, code).Count(); }
+            catch (WrongAnswerException) { return true; }
+            return false;
+        }
+    }
+
+    [Fact]
+    public void A_question() => Assert.Equal([1, 2, 4, 0, 2, 0, 0, 0, (byte)'a', (byte)'b'], DocumentAnswer.Question("ab"u8, Purpose.OnlyCells, TextEncoding.Big5));
+}

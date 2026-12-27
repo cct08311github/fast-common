@@ -1,0 +1,105 @@
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace Fast.Protocol.Tests;
+
+/// <summary>The samples that every implementation must pass.</summary>
+public sealed class Cases
+{
+    private static JsonElement[] Read(string file)
+    {
+        var text = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "cases", file + ".json"));
+        return [.. JsonDocument.Parse(text).RootElement.GetProperty("cases").EnumerateArray()];
+    }
+
+    private static byte[] Text(JsonElement one)
+    {
+        if (one.TryGetProperty("text", out var text)) return Encoding.UTF8.GetBytes(text.GetString()!);
+        if (one.TryGetProperty("hex", out var hex)) return Convert.FromHexString(hex.GetString()!);
+        var repeat = one.GetProperty("repeat");
+        string Part(string name) => repeat.GetProperty(name).GetString()!;
+        var middle = string.Concat(Enumerable.Repeat(Part("part"), repeat.GetProperty("count").GetInt32()));
+        return Encoding.UTF8.GetBytes(Part("before") + middle + Part("after"));
+    }
+
+    private static string Name(JsonElement one) => one.GetProperty("name").GetString()!;
+
+    [Fact]
+    public void Requests()
+    {
+        var wrong = new List<string>();
+        foreach (var one in Read("requests"))
+        {
+            var (request, id, code) = Request.Read(Text(one), _ => true);
+            if (code != (Code)one.GetProperty("code").GetUInt32()) wrong.Add($"{Name(one)}: {code}");
+            Assert.Equal(code == Code.Taken, request is not null);
+            if (request is null) continue;
+            // What was read can be sent again and means the same.
+            Assert.Equal(id, request.Id);
+            var (text, failed) = request.ToText();
+            Assert.True(text is not null, $"{Name(one)}: {failed}");
+            Assert.Equal(text, Request.Read(text, _ => true).Request!.ToText().Text);
+        }
+        Assert.Empty(wrong);
+    }
+
+    [Fact]
+    public void Answers()
+    {
+        foreach (var one in Read("answers"))
+        {
+            var answer = Answer.Read(Text(one), "q1");
+            Assert.True(one.GetProperty("valid").GetBoolean() == answer is not null, Name(one));
+            if (answer is null) continue;
+            var again = Answer.Read(answer.ToText("q1"), "q1")!;
+            Assert.Equal((answer.Code, answer.Message), (again.Code, again.Message));
+            if (answer.Result is { Count: > 0 }) Assert.Equal(answer.Result.ToJsonString(), again.Result!.ToJsonString());
+        }
+    }
+
+    [Fact]
+    public void PathsOfEveryKind()
+    {
+        foreach (var one in Read("paths"))
+        {
+            var path = one.TryGetProperty("path", out var text)
+                ? text.GetString()!
+                : new string([.. one.GetProperty("units").EnumerateArray().Select(u => (char)u.GetUInt16())]);
+            Assert.True(Paths.IsAccepted(path) == one.GetProperty("accepted").GetBoolean(), one.ToString());
+        }
+    }
+
+    [Fact]
+    public void WhatIsNotOfferedIsRefused()
+    {
+        var search = "{\"version\":1,\"request_id\":\"q1\",\"action\":\"search\",\"text\":\"a\",\"limit\":1}"u8.ToArray();
+        Assert.Equal(Code.Action, Request.Read(search, name => name != "search").Code);
+        // Without capture, more than 1 MiB is refused before it is read.
+        Assert.Equal(Code.TooLarge, Request.Read(new byte[Format.Most + 1], name => name != "capture").Code);
+    }
+
+    [Fact]
+    public void NothingIsSentThatWouldBeRefused()
+    {
+        static Code Send(RequestAction action) => new Request(action).ToText().Code;
+        Assert.Equal(Code.Taken, Send(new OpenAction([new Place(@"C:\報告\一.pdf", Page: 3)], Temporary: true)));
+        Assert.Equal(Code.Malformed, Send(new OpenAction([])));
+        Assert.Equal(Code.Path, Send(new RevealAction(@"C:\a.")));
+        // Half a surrogate pair must not turn into another name.
+        Assert.Equal(Code.Path, Send(new RevealAction("C:\\a\ud800b")));
+        Assert.Equal(Code.Malformed, new Request("a b", new LockAction()).ToText().Code);
+        var text = System.Text.Encoding.UTF8.GetString(new Request("q1", new OpenAction([new Place(@"C:\報告")])).ToText().Text!);
+        Assert.Equal("""{"files":[{"path":"C:\\報告"}],"temporary":false,"version":1,"request_id":"q1","action":"open"}""", text);
+    }
+
+    [Fact]
+    public void UnknownIdentityIsNeverCompared()
+    {
+        static bool Known(char volume, char id) => new FileRef(@"C:\a", new string(volume, 16), new string(id, 32)).Identity is not null;
+        Assert.True(Known('1', '2'));
+        Assert.False(Known('0', '2'));
+        Assert.False(Known('1', 'f'));
+        Assert.Null(new FileRef(@"C:\a").Identity);
+    }
+}

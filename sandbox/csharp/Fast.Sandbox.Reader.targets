@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <!-- Without this, reading XML brings all of the network code along, and with it libraries that do not load there. -->
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+  </PropertyGroup>
+  <!-- For every program in C# that runs in the container. sandbox/without-com says why it must not need ole32. The names
+       are asked for first, so that they are found there before the library of Windows is searched. -->
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <NativeLibrary Include="$(MSBuildThisFileDirectory)../../target/release/without_com.lib" />
+    <WithoutCom Include="CoInitializeEx;CoUninitialize;CoGetApartmentType;CoCreateInstance;CoWaitForMultipleHandles" />
+    <LinkerArg Include="@(WithoutCom->'/INCLUDE:%(Identity)')" />
+    <LinkerArg Include="@(WithoutCom->'/INCLUDE:__imp_%(Identity)')" />
+    <!-- Libraries come from the folder of Windows only. -->
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,134 @@
+//! The receiving end of the pipe.
+use std::io;
+use std::ptr::null_mut;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+};
+use windows_sys::Win32::System::Pipes::{
+    CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+};
+
+use super::channel::{Channel, Event, Until};
+use super::identity::{integrity_of_caller, Identity, Local};
+use super::{ok, owned, wide, EXCHANGE};
+use crate::{Action, Answer, Program, Request, MOST, MOST_WITH_CAPTURE};
+
+/// Connections at a time.
+const PLACES: u32 = 4;
+
+/// What a program does with requests. Called on threads of the server, never on that of the window.
+pub trait Receiver: Send + Sync + 'static {
+    /// Whether this action is taken at the moment.
+    fn offers(&self, action: &str) -> bool;
+    /// Hands the action to the window and answers at once; questions to the user come afterwards.
+    fn take(&self, action: Action) -> Answer;
+}
+
+/// Listens until it is dropped.
+pub struct Server {
+    stop: Arc<Event>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Fails when the name is already taken, and in a program that User Account Control has given more rights.
+    pub fn start(program: Program, receiver: Arc<dyn Receiver>) -> io::Result<Self> {
+        let me = Identity::of_this_program()?;
+        if me.raised {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let stop = Arc::new(Event::new()?);
+        // All places are made here, so that the name is ours from now until the end.
+        let places: Vec<Channel> = (0..PLACES).map(|i| place(&me, program, i == 0)).collect::<io::Result<_>>()?;
+        let threads = places.into_iter().map(|channel| {
+            let (stop, receiver) = (stop.clone(), receiver.clone());
+            std::thread::spawn(move || serve(&channel, me.integrity, receiver.as_ref(), &stop))
+        });
+        Ok(Self { threads: threads.collect(), stop })
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.set();
+        for thread in self.threads.drain(..) {
+            _ = thread.join();
+        }
+    }
+}
+
+pub(super) fn place(me: &Identity, program: Program, first: bool) -> io::Result<Channel> {
+    const ROOM: u32 = 64 * 1024;
+    // Owned by this user, not by the group of administrators. Nobody from the network, only this user, and nobody with
+    // a lower integrity level, neither to write nor to read.
+    let rules = format!("O:{0}D:P(D;;GA;;;NU)(A;;GRGW;;;{0})S:(ML;;NWNR;;;S-1-16-{1})", me.sid, me.integrity);
+    let mut descriptor = null_mut();
+    let rules = wide(&rules);
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+    ok(unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    })?;
+    let descriptor = Local(descriptor);
+    let security = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: 0,
+    };
+    let name = wide(&me.pipe(program));
+    let access = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    // SAFETY: the name ends with a zero, and the security lives until after the call.
+    Channel::new(unsafe { owned(CreateNamedPipeW(name.as_ptr(), access, mode, PLACES, ROOM, ROOM, 0, &security)) }?)
+}
+
+fn serve(channel: &Channel, integrity: u32, receiver: &dyn Receiver, stop: &Event) {
+    loop {
+        let connected = channel.connect(Until { deadline: None, stop: Some(stop) });
+        match connected {
+            Ok(()) => {
+                let until = Until { deadline: Some(Instant::now() + EXCHANGE), stop: Some(stop) };
+                // Whatever goes wrong here concerns this caller only.
+                if converse(channel, integrity, receiver, until).is_ok() {
+                    channel.wait_for_end(until);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return,
+            // The caller was gone before it was noticed. The pause keeps a lasting error from using up a processor.
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+        // SAFETY: the handle is open.
+        unsafe { DisconnectNamedPipe(channel.handle()) };
+    }
+}
+
+fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: Until) -> io::Result<()> {
+    let offered = |action: &str| receiver.offers(action);
+    let most = if offered("capture") { MOST_WITH_CAPTURE } else { MOST };
+    let text = channel.receive(most, until)?;
+    // Windows knows the caller only after something has been read. Nothing has been done with it yet.
+    if integrity_of_caller(channel.handle())? != integrity {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let request = match text {
+        None => Err(crate::Refusal { id: String::new(), code: crate::Code::TOO_LARGE }),
+        Some(text) => Request::read(&text, offered),
+    };
+    let answer = match request {
+        Ok(request) => receiver.take(request.action).to_text(&request.id),
+        Err(refusal) => Answer::from(refusal.code).to_text(&refusal.id),
+    };
+    channel.send(&answer, until)
+}
