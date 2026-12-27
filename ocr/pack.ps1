@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $part
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastOcr failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$part/FastOcr.exe"
-Get-ChildItem -LiteralPath $part | Where-Object Name -match '\.(pdb|lib)$|^onnxruntime_providers' | Remove-Item -ErrorAction Ignore
+Get-ChildItem -LiteralPath $part | Where-Object Name -match '\.(pdb|lib)$|^onnxruntime_providers' | Remove-Item
 Copy-Item -LiteralPath $native -Destination "$part/onnxruntime.dll" -Force
 if ((Get-FileHash -LiteralPath "$part/onnxruntime.dll" -Algorithm SHA256).Hash -ne $RuntimeSha256) {
     throw 'Unexpected ONNX Runtime in the reader folder.'
@@ -66,6 +66,7 @@ $runtime = $studio | Sort-Object { [version](Get-Item -LiteralPath $_).VersionIn
 if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distribute.' }
 foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item -LiteralPath "$(Split-Path $runtime)/$name.dll" -Destination $part }
 
+New-Item "$part/licenses" -ItemType Directory -Force | Out-Null
 Get-ChildItem -LiteralPath "$PSScriptRoot/licenses" -Force | Copy-Item -Destination "$part/licenses" -Force
 Rename-Item -LiteralPath $part -NewName FastOcr
 # It is finished now, and stays whatever fails from here on.

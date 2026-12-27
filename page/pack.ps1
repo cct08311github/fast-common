@@ -29,7 +29,7 @@ if ($LASTEXITCODE -ne 0) { throw 'The build of the parts in Rust failed.' }
 dotnet publish "$PSScriptRoot/reader" -c Release -r win-x64 -p:RestoreLockedMode=true -o $part
 if ($LASTEXITCODE -ne 0) { throw 'The build of FastPage failed.' }
 & "$PSScriptRoot/../sandbox/check-flags.ps1" -DotNet -File "$part/FastPage.exe"
-Get-ChildItem -LiteralPath $part | Where-Object Name -like '*.pdb' | Remove-Item -ErrorAction Ignore
+Get-ChildItem -LiteralPath $part | Where-Object Name -like '*.pdb' | Remove-Item
 
 if (-not (Test-Path -LiteralPath $pdfium)) {
     Invoke-WebRequest 'https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8230/pdfium-win-x64.tgz' -OutFile $download

@@ -16,8 +16,8 @@
 # next build makes them anew. Without -Builds there are only the checks, and nothing is removed.
 # No dependency here compiles C or C++ in a build script, and the list in deny.toml lets no such package as cc in.
 # Should one be added, its object files in target/release/build have to be removed too.
-# A name that is written wrong would remove nothing, so anything but the name of a build is refused.
-param([ValidatePattern('^[A-Za-z0-9_]+\z')][string[]]$Builds)
+# A name that is written wrong would remove nothing, so anything but the name of one of the builds here is refused.
+param([ValidateSet('fast_sandbox', 'without_com', 'without_windows')][string[]]$Builds)
 $ErrorActionPreference = 'Stop'
 $set = Get-ChildItem Env: | Where-Object {
     $_.Name -match '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_INCREMENTAL|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTC_BOOTSTRAP|CARGO_(BUILD|TARGET|PROFILE)_.*|RUSTUP_TOOLCHAIN|LINK|_LINK_|CL|_CL_|CMAKE_.*|CRATE_CC_.*|RC|RCFLAGS|ML|ASMFLAGS|ASM([_-].+)?)$' -or

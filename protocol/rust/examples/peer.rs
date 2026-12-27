@@ -1,6 +1,6 @@
 //! What tests/start.rs starts: a program without a window that takes `word` and, slowly, `status`. It says which way
-//! the request came and under which id, and ends by itself: after 60 s, or once it has answered the request with the
-//! id "end", so that a test leaves none behind.
+//! the request came and under which id, and ends by itself: after 60 s, or once it has answered a request with the
+//! id "end" that came through the pipe, so that a test leaves none behind.
 #[cfg(not(windows))]
 fn main() {}
 

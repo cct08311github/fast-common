@@ -243,24 +243,29 @@ public sealed class PipeTests
         {
             await process.StandardInput.BaseStream.WriteAsync(big.ToText().Text!, stop);
             process.StandardInput.Close();
-            // Writing the answer begins soon after the pipe answers, as the server is there just before; the sixth second
-            // below, one more than the writing may take, is left for that. Asking through the pipe does not read what the
-            // program printed, so that pipe stays full.
+            // The pipe answers just before the program begins to write its answer. Asking through the pipe does not read
+            // what the program printed, so that pipe stays full.
             var waited = Stopwatch.StartNew();
             while ((await PipeClient.Ask(program, file, Word with { Id = "poll" })).Delivery != Delivery.Answered)
             {
                 Assert.True(waited.Elapsed < TimeSpan.FromSeconds(30), "Its pipe does not answer.");
                 await Task.Delay(50, stop);
             }
-            // Longer than it may wait for the answer to be read.
-            await Task.Delay(6000, stop);
+            // "end" comes while the program still writes. It waits for it only once the answer is written or given up,
+            // and ends 2 s later.
+            var sinceEnd = Stopwatch.StartNew();
             Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, Word with { Id = "end" })).Delivery);
-            // The program waits for "end" only once the answer is written or given up, and ends 2 s later: should writing
-            // be allowed much longer, it is still writing and this fails.
-            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(5), stop);
+            // Had the answer got out, the program would have ended by now: so it did meet a pipe that was full.
+            var left = TimeSpan.FromSeconds(4) - sinceEnd.Elapsed;
+            if (left > TimeSpan.Zero) await Task.Delay(left, stop);
+            Assert.False(process.HasExited, "It has not waited for its answer to be read.");
+            // Writing may take 5 s and the end 2 s more: should writing be allowed much longer, this fails.
+            left = TimeSpan.FromSeconds(10) - sinceEnd.Elapsed;
+            await process.WaitForExitAsync(stop).WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, stop);
             Assert.Equal(0, process.ExitCode);
-            // Only a part of the answer got out, so the program did meet a pipe that was full.
-            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)).Length, 1, 199_999);
+            // Not all of the answer got out. It may be nothing: when Windows calls off a write to a pipe that is not yet
+            // done, it takes back all of it.
+            Assert.InRange((await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop)).Length, 0, 199_999);
         }
         finally { if (!process.HasExited) process.Kill(); }
     }

@@ -308,6 +308,11 @@ class CheckFlags(unittest.TestCase):
         cases.append(case("relative", ["good.dll"], False))
         cases.append(case("two-good", ["good.dll", "config-with-guard.dll"], False))
         cases.append(case("good-and-bad", ["good.dll", "nx.dll"], False))
+        cases.append(case("bad-and-good", ["nx.dll", "good.dll"], False))
+        # A folder and a file whose names read as patterns.
+        (folder / "in [1]").mkdir()
+        (folder / "in [1]" / "good[1].dll").write_bytes(program())
+        cases.append(case("pattern", [str(folder / "in [1]" / "good[1].dll")], False))
         cases.append(case("missing", ["missing.dll"], False))
         cls.results = run(folder, cases)
 
@@ -334,6 +339,13 @@ class CheckFlags(unittest.TestCase):
         result = self.results["good-and-bad"]
         self.assertFalse(result["passed"], result["said"])
         self.assertEqual(result["said"], "nx.dll lacks: NxCompatible.")
+        # Nothing after the bad file makes up for it.
+        self.assertEqual(self.results["bad-and-good"], {"passed": False, "said": "nx.dll lacks: NxCompatible."})
+
+    def test_names_that_read_as_patterns(self):
+        result = self.results["pattern"]
+        self.assertTrue(result["passed"], result["said"])
+        self.assertIn("good[1].dll has the flags.", result["said"])
 
 
 VARIABLES = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_INCREMENTAL", "RUSTC", "RUSTC_WRAPPER",
@@ -355,7 +367,7 @@ BUILT = ("fast_sandbox.dll", "fast_sandbox.lib", "fast_sandbox.dll.lib", "fast_s
 BUILDS = ["fast_sandbox", "without_com"]
 # Names that would remove nothing, or something else.
 BAD_BUILDS = {"one-text": "fast_sandbox,without_com", "dashed": ["fast-sandbox"], "path": ["../x"],
-              "with-line-end": ["fast_sandbox\n"]}
+              "with-line-end": ["fast_sandbox\n"], "misspelt": ["fast_sandbax"]}
 REMOVED = {"fast_sandbox.dll", "fast_sandbox.lib", "without_com.lib", "deps/fast_sandbox.dll", "deps/fast_sandbox.lib",
            "deps/without_com-0123456789abcdef.lib"}
 # Name: the settings files that are there, where it starts, and those that are in the way. Paths are below the folder of
@@ -906,6 +918,7 @@ class OwnFlags(unittest.TestCase):
         for name, (settings, start, _) in SETTINGS.items():
             case(name, settings, start)
         case("from-below", start="up/repo/sub/deeper")
+        case("pattern-[1]", start="up/repo/sub [1]")
         case("from-elsewhere", start="elsewhere")
         case("from-above", start="up")
         case("from-beside", start="up/repo-other")
@@ -963,6 +976,10 @@ class OwnFlags(unittest.TestCase):
         # rustc was asked where the script was started.
         self.assertEqual(self.results["asked in from-below"],
                          str(self.folder / "from-below" / "up" / "repo" / "sub" / "deeper"))
+
+    def test_folders_whose_names_read_as_patterns(self):
+        self.assertEqual(self.results["pattern-[1]"], {"passed": True, "said": ""})
+        self.assertEqual(self.left("pattern-[1]"), set(BUILT) - REMOVED)
 
     def test_from_outside_of_the_repository(self):
         for name in ("from-elsewhere", "from-above", "from-beside"):

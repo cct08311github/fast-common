@@ -88,21 +88,26 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
     let mut command = Command::new(peer());
     let mut child = Running(command.arg("--request").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
     child.0.stdin.take().unwrap().write_all(&big.to_text().unwrap()).unwrap();
-    // However long the start takes, the time for writing the answer has begun once the pipe answers. Asking through
-    // the pipe does not read what the program printed, so that pipe stays full.
+    // The pipe answers just before the program begins to write its answer. Asking through the pipe does not read what
+    // the program printed, so that pipe stays full.
     let poll = Request { id: "poll".into(), ..request(r"C:\a.pdf") };
     while ask(Program::FastVault, &peer(), &poll).is_err() {
         assert!(start.elapsed() < Duration::from_secs(30), "its pipe does not answer");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Longer than it may wait for the answer to be read.
-    std::thread::sleep(Duration::from_secs(6));
-    let asked = Instant::now();
+    // "end" comes while the program still writes. It waits for it only once the answer is written or given up, and ends
+    // 2 s later.
+    let since_end = Instant::now();
     assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["way"], "pipe");
-    assert_eq!(child.ended(Duration::from_secs(10).saturating_sub(asked.elapsed())).code(), Some(0));
-    // Only a part of the answer got out, so the program did meet a pipe that was full.
+    // Had the answer got out, the program would have ended by now: so it did meet a pipe that was full.
+    std::thread::sleep(Duration::from_secs(4).saturating_sub(since_end.elapsed()));
+    assert!(child.0.try_wait().unwrap().is_none(), "it has not waited for its answer to be read");
+    // Writing may take 5 s and the end 2 s more: should writing be allowed much longer, this fails.
+    assert_eq!(child.ended(Duration::from_secs(10).saturating_sub(since_end.elapsed())).code(), Some(0));
+    // Not all of the answer got out. It may be nothing: when Windows calls off a write to a pipe that is not yet done,
+    // it takes back all of it.
     let printed = child.printed(Duration::from_secs(10));
-    assert!((1..200_000).contains(&printed.len()), "{}", printed.len());
+    assert!(printed.len() < 200_000, "{}", printed.len());
 }
 
 #[test]

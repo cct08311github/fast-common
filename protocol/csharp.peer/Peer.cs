@@ -2,7 +2,8 @@ using System.Text.Json.Nodes;
 using Fast.Protocol;
 
 // Takes `word` and, slowly, `status`, says which way the request came and under which id, and ends by itself: after
-// 60 s, or once it has answered the request with the id "end", so that a test leaves none behind.
+// 60 s, or once it has answered a request with the id "end" that came through the pipe, so that a test leaves none
+// behind.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
 switch (args)

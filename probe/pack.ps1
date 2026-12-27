@@ -36,7 +36,7 @@ foreach ($file in 'skiasharp.nativeassets.win32/3.119.4/LICENSE.txt', 'skiasharp
     $licenses += "`n===== $file =====`n`n" + (Get-Content -LiteralPath "$packages/$file" -Raw -Encoding utf8)
 }
 Set-Content -LiteralPath "$built/licenses.txt" $licenses -Encoding utf8
-Get-ChildItem -LiteralPath $built, "$built/reader" | Where-Object Name -like '*.pdb' | Remove-Item -ErrorAction Ignore
+Get-ChildItem -LiteralPath $built, "$built/reader" | Where-Object Name -like '*.pdb' | Remove-Item
 # -DestinationPath reads [ ] as a pattern even so, and a relative one not rightly once escaped.
 $to = [WildcardPattern]::Escape($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($partZip))
 Compress-Archive -LiteralPath $built -DestinationPath $to -Force
