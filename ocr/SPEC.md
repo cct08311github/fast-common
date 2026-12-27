@@ -8,17 +8,39 @@ One reader reads the pictures of **one** document, one after another, because lo
 
 ## 1. The talk
 
-Numbers are little-endian. The reader begins with one answer without lines, once the networks are loaded. Then the caller sends a picture and gets its answer, until it closes the input. The reader then ends with 0.
+Numbers are little-endian. The reader begins with one answer without lines, once the networks are loaded. Then the caller sends a picture and gets its answer, until it closes the input. The reader then ends with 0. It ends with 2 when the input stops inside a picture or a picture breaks the rules below, and with 3 after an error of its own; no answer comes for that picture then.
 
-A **picture**: `u32` width, `u32` height, then width × height pixels of four bytes, blue, green, red and one that is ignored, from the top left, row by row. Each side is 1 to 10,000, and there are at most 25 million pixels. About 200 dots per inch are best. The reader ends with 2 when a picture breaks these rules.
+A **picture**: `u32` width, `u32` height, then width × height pixels of four bytes, blue, green, red and one that is ignored, from the top left, row by row. Each side is 1 to 10,000, and there are at most 25 million pixels. About 200 dots per inch are best.
 
 An **answer**: `u32` length of what follows, at most 32 MiB; `u8` version = 1; `u32` number of lines, at most 3,000; the lines in the order in which a person reads them.
 
-A **line**, all places in pixels of the picture as `f64`: X and Y of the corner where the line starts, on the side of the tops of its characters; width along the line; height; angle clockwise in radians; how sure the reader is, 0 to 1; then `u32` number of characters, at most 10,000. A **character**: `u8` length and that many bytes of UTF-8, `f64` start and `f64` end, measured along the line. It can be any character, also one that steers the text around it, so it is shown like other text from outside.
+A **line**, all places in pixels of the picture as `f64`: X and Y of the corner where the line starts, on the side of the tops of its characters; width along the line; height; angle clockwise in radians; how sure the reader is, 0 to 1; then `u32` number of characters, at most 10,000. A **character**: `u8` length and that many bytes of UTF-8, `f64` start and `f64` end, measured along the line. One "character" is what the network reads at one place: mostly one code point, sometimes several, 1 to 255 bytes. It can be any character, also one that steers the text around it, so it is shown like other text from outside.
 
-The caller refuses the whole answer when a number is not finite or outside its range, a text is empty or not UTF-8, or the length does not fit exactly.
+The caller refuses the **whole** answer when anything in it is outside of these ranges, where *far* is 2 × (width + height) of the picture, because a tilted line can begin outside of it and be longer than its sides:
 
-## 2. Building the Windows reader
+| Value | Range |
+|---|---|
+| X, Y | −far to far |
+| width, height of a line | 0 to far |
+| angle | −7 to 7 |
+| how sure | 0 to 1 |
+| start of a character | 0 to far |
+| end of a character | its start to far |
+| length of a character | 1 to 255 bytes, valid UTF-8 |
+
+What is not a number is in no range. It also refuses another version, more lines or characters than allowed or than the length has room for, and bytes that are missing or left over. A line without characters is allowed and shows nothing.
+
+**What is left out.** The reader looks at no more than 3,000 places that look like text, and leaves out lines of which it is not sure enough. The answer does not say so. A caller never says that it has found all text of a picture. An answer that would be longer than 32 MiB is refused by the caller like any wrong one.
+
+**Time.** The reader has no clock. The caller waits 30 s for the first answer and sets a limit for each picture. After a wrong answer, one that comes too late or an end of the program, this reader is ended and never asked again; the lines of earlier pictures stay valid. The caller may start a new reader for the other pictures, but does not send it the same picture again by itself.
+
+The answer is taken only from a reader that `sandbox/` has started and checked, in either of its two kinds of container: *strict*, or *ordinary*, where the strict one cannot be had. Which of them held is in what FastProbe reports.
+
+## 2. The networks
+
+`PP-OCRv6_det_small.onnx` finds the lines and `PP-OCRv6_rec_small.onnx` reads them. They are taken unchanged from the package `rapidocr` 3.10.1 of PyPI. `pack.ps1` names the address and stops when the SHA-256 of the package is not `2ee479ab844a802aaffb22b8dd3ae05b5a5f73094578cfdd533c16bf8431a31d`, before anything is unpacked. Their licences are in `licenses/`.
+
+## 3. Building the Windows reader
 
 From the repository root, run `./ocr/pack.ps1` in PowerShell 7 on Windows x64. Along with the repository's .NET SDK and Rust toolchain, use Visual Studio with the x64 C++ tools and Windows SDK, Git, Python 3.10 or later, CMake 3.28 or later and Ninja. The first build needs a network connection. Use a trusted, private build directory. The default is `artifacts/`. Pass `-Output` with a fresh directory to rebuild from scratch.
 
@@ -26,4 +48,4 @@ The CPU library is built from the Microsoft revision matching the C# package. Wi
 
 CI can reuse the native library for the same build inputs, Windows runner image and Git ref. It checks the DLL and its dependencies, then passes the library and licence notices to the test job as a one-day artifact. The test job verifies the archive digest and compares the DLL's SHA-256 with the build job before and after copying it into `FastOcr/`.
 
-The real reader tests require one ready message and a clean exit on empty input, two reads of the same page, and permanent refusal after a timeout, in both containers.
+The real reader tests require one ready message and a clean exit on empty input, two reads of the same page, and refusal for good after a timeout (of that reader, not of the picture), in both containers.

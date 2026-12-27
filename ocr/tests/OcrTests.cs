@@ -94,6 +94,71 @@ public sealed class OcrTests(ITestOutputHelper log)
             Assert.Throws<WrongOcrAnswerException>(() => OcrFormat.Read(OcrFormat.Write([wrong]).AsSpan(4), 400, 100));
     }
 
+    // The table of SPEC.md, section 1, for a picture of 400 × 100: far is 1,000.
+
+    private static void Refused(byte[] answer) => Assert.Throws<WrongOcrAnswerException>(() => OcrFormat.Read(answer, 400, 100));
+
+    private static byte[] Answer(ReadLine line) => OcrFormat.Write([line])[4..];
+
+    [Fact]
+    public void Every_value_has_its_range()
+    {
+        ReadLine Start(double v) => Some with { Characters = [new("a", v, 1000)] };
+        ReadLine End(double v) => Some with { Characters = [new("a", 10, v)] };
+        foreach (var (least, most, line) in (ReadOnlySpan<(double, double, Func<double, ReadLine>)>)[
+            (-1000, 1000, v => Some with { X = v }),
+            (-1000, 1000, v => Some with { Y = v }),
+            (0, 1000, v => Some with { Width = v }),
+            (0, 1000, v => Some with { Height = v }),
+            (-7, 7, v => Some with { Angle = v }),
+            (0, 1, v => Some with { Sure = v }),
+            (0, 1000, Start),
+            (10, 1000, End)])
+        {
+            foreach (var value in (double[])[least, Math.BitIncrement(least), Math.BitDecrement(most), most]) Assert.Single(OcrFormat.Read(Answer(line(value)), 400, 100));
+            foreach (var value in (double[])[Math.BitDecrement(least), Math.BitIncrement(most), double.NaN, double.NegativeInfinity, double.PositiveInfinity]) Refused(Answer(line(value)));
+        }
+    }
+
+    [Fact]
+    public void A_character_is_1_to_255_bytes_of_UTF_8()
+    {
+        var longest = new string('a', 255);
+        Assert.Equal(longest, OcrFormat.Read(Answer(Some with { Characters = [new(longest, 0, 1)] }), 400, 100)[0].Text);
+        Refused(Answer(Some with { Characters = [new("", 0, 1)] }));
+        var answer = Answer(Some with { Characters = [new("a", 0, 1)] });
+        // The byte of the text: after version, lines, six values, characters and length.
+        answer[1 + 4 + 6 * 8 + 4 + 1] = 0xFF;
+        Refused(answer);
+    }
+
+    [Fact]
+    public void No_more_lines_or_characters_than_allowed_or_than_were_sent()
+    {
+        // Zeros are a line that is in every range and has no characters.
+        static byte[] Lines(uint claimed, int sent)
+        {
+            var answer = new byte[1 + 4 + sent * (6 * 8 + 4)];
+            answer[0] = 1;
+            BinaryPrimitives.WriteUInt32LittleEndian(answer.AsSpan(1), claimed);
+            return answer;
+        }
+        Assert.Equal(3000, OcrFormat.Read(Lines(3000, 3000), 400, 100).Count);
+        Refused(Lines(3001, 3001));
+        Refused(Lines(3001, 1));
+        Refused(Lines(3000, 2999));
+
+        static ReadLine Of(int characters) => Some with { Characters = [.. Enumerable.Repeat(new ReadCharacter("a", 0, 1), characters)] };
+        Assert.Equal(10_000, OcrFormat.Read(Answer(Of(10_000)), 400, 100)[0].Characters.Count);
+        Refused(Answer(Of(10_001)));
+        foreach (var claimed in (uint[])[2, 10_000, 10_001, uint.MaxValue])
+        {
+            var answer = Answer(Of(1));
+            BinaryPrimitives.WriteUInt32LittleEndian(answer.AsSpan(1 + 4 + 6 * 8), claimed);
+            Refused(answer);
+        }
+    }
+
     // Finding lines
 
     [Fact]
