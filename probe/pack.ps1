@@ -4,7 +4,13 @@ $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastProbe"
 $zip = "$Output/FastProbe.zip"
 # A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
-trap { Remove-Item -LiteralPath $folder, $zip -Recurse -Force -ErrorAction Ignore; break }
+trap {
+    Remove-Item -LiteralPath $folder, $zip -Recurse -Force -ErrorAction Ignore
+    foreach ($left in $folder, $zip) {
+        if (Test-Path -LiteralPath $left) { Write-Warning "$left could not be removed. It is not a finished build; delete it." }
+    }
+    break
+}
 foreach ($old in $folder, $zip) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds fast_sandbox, without_com
 $root = (Resolve-Path "$PSScriptRoot/..").Path

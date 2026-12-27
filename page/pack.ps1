@@ -3,7 +3,11 @@ param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
 $folder = "$Output/FastPage"
 # A run that fails must leave nothing that looks finished, and nothing of an earlier run may get into the result.
-trap { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Ignore; break }
+trap {
+    Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Ignore
+    if (Test-Path -LiteralPath $folder) { Write-Warning "$folder could not be removed. It is not a finished build; delete it." }
+    break
+}
 if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 & "$PSScriptRoot/../sandbox/own-flags.ps1" -Builds without_com, without_windows
 cargo build --locked --release -p without-com -p without-windows

@@ -541,6 +541,15 @@ public sealed class OfficeTests
     public void Anything_beside_the_folder_is_noted(string content, string fallback) =>
         Assert.Contains("UnknownForm urn:x", Content(Moved(string.Format(content, Path), fallback), "Workbook"));
 
+    [Theory]
+    [InlineData("x", "<mc:Choice Requires='new'/>")]
+    [InlineData("x new", "")]
+    public void Another_unknown_namespace_beside_the_folder_is_noted(string requires, string other)
+    {
+        var lines = Content(Make.Workbook("<sheetData/>", before: $"<mc:AlternateContent {Compatibility} xmlns:new='urn:new'><mc:Choice Requires='{requires}'><p:absPath url='a' {Path}/></mc:Choice>{other}</mc:AlternateContent>"), "Workbook");
+        Assert.Equal(["UnknownForm urn:x", "UnknownForm urn:new"], lines.Where(l => l.StartsWith("UnknownForm ")));
+    }
+
     [Fact]
     public void The_folder_that_is_left_out_does_not_count_as_told()
     {

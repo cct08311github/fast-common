@@ -36,6 +36,7 @@ $other = @(foreach ($folder in $folders) {
 if ($other) { throw "Cargo would also read $($other -join ', '). Move these files away, then build again." }
 
 # `rustup override set` goes before rust-toolchain.toml and is no variable of the environment.
+# rustup picks the toolchain by the folder it is run in, so rustc is asked where Cargo is going to be started, not in $root.
 $pin = "$root/rust-toolchain.toml"
 if (-not ((Test-Path -LiteralPath $pin) -and (Get-Content -LiteralPath $pin -Raw) -match '(?m)^channel = "(\d+\.\d+\.\d+)"')) {
     throw "$pin does not name a version."

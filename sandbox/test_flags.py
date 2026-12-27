@@ -20,6 +20,8 @@ WORK = HERE.parent / "artifacts" / "flags-test"
 DRIVER = r"""
 param($Cases)
 $ErrorActionPreference = 'Stop'
+# The results are read as UTF-8, which Windows need not write by itself.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 function global:Test-Path {
     param([string]$LiteralPath)
     if (-not $global:real -and $LiteralPath -match '[\\/]\.cargo[\\/]config(\.toml)?$' -and
@@ -279,6 +281,7 @@ class OwnFlags(unittest.TestCase):
         for home in ("user", "profile"):
             (folder / home / ".cargo").mkdir(parents=True)
             (folder / home / ".cargo" / "config.toml").write_text("", "utf-8")
+        (folder / "clean-user").mkdir()
         clean = str(folder / "clean-user")
         cls.results = run(folder, cases, HOME=str(folder / "user"), USERPROFILE=clean)
         cases.clear()

@@ -108,8 +108,9 @@ internal sealed class Alternatives(Action<string> unread, params string[] known)
             case "AlternateContent" when start && !reader.IsEmptyElement: _open.Push(new() { Depth = reader.Depth }); break;
             case "AlternateContent" when !start:
                 if (!_open.TryPop(out var done) || done.Unknown is null) break;
-                // Left out, it does not count as told: the same namespace elsewhere is told of.
-                if (IgnoresFolder && !done.Taken && done.Folder && !done.More) break;
+                // Left out, it does not count as told: the same namespace elsewhere is told of. Excel requires the one
+                // namespace x15 for it; another unknown one beside it is told of, whatever its choice holds.
+                if (IgnoresFolder && !done.Taken && done.Folder && !done.More && done.Unknown.Count == 1) break;
                 foreach (var space in done.Unknown.Keys)
                     if (_told.Add(space)) unread(space);
                 break;

@@ -158,6 +158,7 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore Fast.slnx --locked-mode
+      - run: python sandbox/test_flags.py
       - run: ./sandbox/own-flags.ps1 -Builds fast_sandbox, without_com
       - run: cargo build --locked --release -p fast-sandbox -p without-com
       - run: ./sandbox/check-flags.ps1 -File target/release/fast_sandbox.dll
