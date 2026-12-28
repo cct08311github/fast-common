@@ -39,7 +39,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   there. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed, also after `reset`; only
   where the first press picked nothing, as on an item not drawn yet or on a list still empty, is it a press of its
-  own. If you close the panel on a click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
+  own. If you close the panel on a click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**. Call
+  `appear` each time the panel comes on screen, so that a press from before does not count.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field
   never needs the content: set `filled`, and optionally `shown` or `masked`.
 - On top: what happens over a toast or an open command list is for nothing below it; give what is below
