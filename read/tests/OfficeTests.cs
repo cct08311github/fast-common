@@ -75,6 +75,31 @@ public sealed class OfficeTests
     public void A_table_of_a_slide_that_is_out_of_order_is_refused(string content) => Assert.Contains("refused Damaged",
         Blocks.Of(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", string.Format(content, "<a:p><a:r><a:t>a</a:t></a:r></a:p>"))));
 
+    [Theory]
+    [InlineData("<w:t>a<w:t>b</w:t>c</w:t>")]
+    [InlineData("<w:t>a<w:txbxContent/>c</w:t>")]
+    [InlineData("<w:t>a<w:tab/>c</w:t>")]
+    [InlineData("<w:delText>a<new:x/>c</w:delText>")]
+    [InlineData("<w:instrText>a<mc:AlternateContent><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent>c</w:instrText>")]
+    [InlineData("<m:t xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>a<m:r/>c</m:t>")]
+    public void An_element_inside_of_a_text_of_Word_is_refused(string text) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Word($"<w:p><w:r>{text}</w:r></w:p>")));
+
+    [Fact]
+    public void Text_of_hidden_shapes_and_groups_of_a_slide_is_marked()
+    {
+        static string Shape(string text, string hidden = "") => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'{hidden}/></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        static string Group(string content, string hidden) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g'{hidden}/></p:nvGrpSpPr>{content}</p:grpSp>";
+        var table = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='3' name='t' hidden='true'/></p:nvGraphicFramePr>"
+            + "<a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>cell</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
+        var slide = "<p:cSld><p:spTree>" + Shape("own", " hidden='1'") + Shape("seen", " hidden='0'")
+            + Group(Shape("in") + Group(Shape("deeper"), "") + Shape("also"), " hidden='1'") + Group(Shape("first", " hidden='1'") + Shape("next"), "")
+            + table + Shape("last") + "</p:spTree></p:cSld>";
+        Assert.Equal(["p0.0.0 <Hidden:own>", "p0.0.0 seen", "p0.0.0 <Hidden:in>", "p0.0.0 <Hidden:deeper>", "p0.0.0 <Hidden:also>", "p0.0.0 <Hidden:first>", "p0.0.0 next",
+            "tr1 <Hidden:cell>", "p0.0.0 last"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide), "Slides").Where(l => l.StartsWith('p') && !l.StartsWith("part") || l.StartsWith("tr")));
+    }
+
     [Fact]
     public void Rows_with_something_around_them_are_read()
     {
@@ -407,6 +432,17 @@ public sealed class OfficeTests
     [InlineData("45000", "yyyy\";<\"mm;@", false, "2023-03-15")]
     [InlineData("0", "\\;0%", false, "")]
     public void Shown(string value, string format, bool from1904, string shown) => Assert.Equal(shown, NumberFormats.Show(value, format, from1904));
+
+    [Fact]
+    public void A_format_longer_than_Excel_takes_shows_nothing()
+    {
+        // Percentages of 255 and 256 characters, most of them colors, which are left aside.
+        var colors = string.Concat(Enumerable.Repeat("[Red]", 49));
+        var (most, longer) = (colors + "[Color1]0%", colors + "[Color10]0%");
+        Assert.Equal((255, 256), (most.Length, longer.Length));
+        Assert.Equal("50%", NumberFormats.Show("0.5", most, false));
+        Assert.Equal("", NumberFormats.Show("0.5", longer, false));
+    }
 
     [Fact]
     public void An_empty_cell_of_a_table_in_a_text_box_keeps_its_place()

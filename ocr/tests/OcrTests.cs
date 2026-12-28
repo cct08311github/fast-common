@@ -197,6 +197,33 @@ public sealed class OcrTests(ITestOutputHelper log)
         // The byte of the text: after version, lines, six values, characters and length.
         answer[1 + 4 + 6 * 8 + 4 + 1] = 0xFF;
         Refused(answer);
+        // 128 characters of two bytes each: the byte of the length has no room for 256.
+        Assert.Throws<ArgumentException>(() => OcrFormat.Write([Some with { Characters = [new(new string('é', 128), 0, 1)] }]));
+    }
+
+    /// <summary>The line of pack.ps1 that fills the licences of the reader, run on a folder that has a hidden file.</summary>
+    [Fact]
+    public void A_hidden_file_is_not_packed_with_the_licences()
+    {
+        var line = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "pack.ps1")).Single(l => l.StartsWith("Get-ChildItem -LiteralPath \"$PSScriptRoot/licenses\"", StringComparison.Ordinal));
+        var folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "packing-" + Path.GetRandomFileName())).FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "licenses"));
+            Directory.CreateDirectory(Path.Combine(folder, "part", "licenses"));
+            File.WriteAllText(Path.Combine(folder, "licenses", "seen.txt"), "a");
+            var hidden = Path.Combine(folder, "licenses", ".hidden");
+            File.WriteAllText(hidden, "b");
+            // Elsewhere the point in front of the name hides it.
+            if (OperatingSystem.IsWindows()) File.SetAttributes(hidden, FileAttributes.Hidden);
+            var script = Path.Combine(folder, "try.ps1");
+            File.WriteAllText(script, $"$ErrorActionPreference = 'Stop'\n$part = \"$PSScriptRoot/part\"\n{line}\n");
+            using var run = Process.Start(new ProcessStartInfo("pwsh", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]))!;
+            run.WaitForExit();
+            Assert.Equal(0, run.ExitCode);
+            Assert.Equal(["seen.txt"], Directory.GetFiles(Path.Combine(folder, "part", "licenses")).Select(Path.GetFileName));
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     [Fact]

@@ -31,6 +31,8 @@ Both sides keep to these limits: 1 MiB for each request for bytes, a name of 255
 | bytes of the font | `u8` 4, `i32` place in the file of the font that was found last, `i32` count; answered as for bytes |
 | still wanted? | `u8` 5; the program sends `u8` 1, or `u8` 0 to stop, and the failure 5 follows |
 
+After a stop the reader asks for nothing more. It may have finished the picture just then and send the answer in place of the failure 5: the program reads it and drops it, and the draw counts as stopped.
+
 ## To find out, in this order
 
 1. How long a start takes on the computers that matter; FastProbe measures it. Starting any program is slow on some of them, and the first page must not come later than now.

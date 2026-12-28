@@ -1,8 +1,8 @@
 # FastOcr: the text in pictures, read where it can do no harm
 
-Version 1. `FastOcr.exe` finds the lines of text in a picture and reads them with two small networks from PaddleOCR. It is started by `sandbox/` in a container without rights, and may read only its own folder, which holds the networks and the library that runs them. Only a drive that keeps rules about who may read, such as NTFS or ReFS, can give that folder to a container. On FAT32 or exFAT the strict kind fails to start at the folder step with error 50, and the tool asks the user to put it on an NTFS drive. The ordinary kind starts there, and its reader can also read files on that drive that nobody has given it, which is one more reason to use the strict kind. Everything happens on this computer. **Its answer is as untrusted as the picture.**
+Version 1. `FastOcr.exe` finds the lines of text in a picture and reads them with two small networks from PaddleOCR. It is started by `sandbox/` in a container without rights, and may read only its own folder, which holds the networks and the library that runs them. Only a drive that keeps rules about who may read, such as NTFS or ReFS, can give that folder to a container. On FAT32 or exFAT the strict kind fails to start at the folder step with error 50, and the tool asks the user to put it on an NTFS drive. That error does not count as the strict kind being unavailable: the tool does not fall back to the ordinary kind because of it. The ordinary kind starts there, and its reader can also read files on that drive that nobody has given it, which is one more reason to use the strict kind. Everything happens on this computer. **Its answer is as untrusted as the picture.**
 
-One reader reads the pictures of **one** document, one after another, because loading the networks takes longer than reading a small picture. It is never told a name or a path.
+One reader reads the pictures of **one** document, one after another, because loading the networks takes longer than reading a small picture. It is never told a name or a path. A picture can take the reader over, and the reader can then give a wrong answer for every picture after it: an answer is only as trustworthy as all the pictures that its reader has read up to then.
 
 **Until a computer has shown that the container holds there, no program may start this reader, and no program may contain its code.**
 
@@ -10,7 +10,7 @@ One reader reads the pictures of **one** document, one after another, because lo
 
 Numbers are little-endian. The reader begins with one answer without lines, once the networks are loaded. Then the caller sends a picture and gets its answer, until it closes the input. The reader then ends with 0. It ends with 2 when the input stops inside a picture or a picture breaks the rules below, and with 3 after an error of its own; no answer comes for that picture then.
 
-A **picture**: `u32` width, `u32` height, then width × height pixels of four bytes, blue, green, red and one that is ignored, from the top left, row by row. Each side is 1 to 10,000, and there are at most 25 million pixels. About 200 dots per inch are best.
+A **picture**: `u32` width, `u32` height, then width × height pixels of four bytes, blue, green, red and one that is ignored, from the top left, row by row. Each side is 1 to 10,000, and there are at most 25 million pixels. About 200 dots per inch are best. The reader looks for lines in a copy whose longer side is shrunk to at most 2,000 pixels, so in a very long or wide picture, such as a screenshot of a long page, small text can be missed.
 
 An **answer**: `u32` length of what follows, at most 32 MiB; `u8` version = 1; `u32` number of lines, at most 3,000; the lines in the order in which a person reads them.
 

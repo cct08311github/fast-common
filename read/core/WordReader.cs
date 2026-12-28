@@ -185,7 +185,10 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         var story = new Story(answer, _styles, links, kind, part);
         Xml.Read(package, part, limits, root => root.Is(element, W), reader =>
         {
-            if (!forms.Skips(reader)) story.Take(reader);
+            if (forms.Skips(reader)) return;
+            // As in a sheet: what follows an element inside of a text would be lost.
+            if (story.InText && reader.NodeType == XmlNodeType.Element) throw RefusedException.Damaged;
+            story.Take(reader);
         });
         story.Finish();
     }
@@ -327,6 +330,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 break;
         }
     }
+
+    public bool InText => _textKind is not null;
 
     /// <summary>A text box that no paragraph follows would be lost.</summary>
     public void Finish() => WriteBoxes();

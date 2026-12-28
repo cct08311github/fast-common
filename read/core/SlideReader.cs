@@ -78,6 +78,9 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         string? target = null;
         // A link is that of a text only in the properties of its run; a shape or the end of a paragraph has links too.
         var (inRun, inProperties) = (false, false);
+        // The depth of the shape that began last, and of the hidden one that all up to its end stands in, or -1.
+        var (shape, hidden) = (-1, -1);
+        RunMarks Hidden() => hidden < 0 ? RunMarks.None : RunMarks.Hidden;
         Xml.Read(package, part, limits, root => root.Is(kind == SectionKind.Slide ? "sld" : "notes", P), reader =>
         {
             var start = reader.NodeType == XmlNodeType.Element;
@@ -89,11 +92,15 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             if (forms.Skips(reader)) return;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
-                if (inText) runs.Add(reader.Value);
+                if (inText) runs.Add(reader.Value, Hidden());
                 return;
             }
             if (reader.NamespaceURI == P)
             {
+                // What a shape is called and whether it is hidden comes first in it, before a shape inside of it.
+                if (start && !reader.IsEmptyElement && reader.LocalName is "spTree" or "grpSp" or "sp" or "graphicFrame" or "cxnSp" or "pic" or "contentPart") shape = reader.Depth;
+                else if (start && reader.LocalName == "cNvPr" && hidden < 0 && Xml.IsTrue(reader.GetAttribute("hidden"))) hidden = shape;
+                else if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == hidden) hidden = -1;
                 if (start && reader.LocalName == "sp") title = false;
                 else if (start && reader.LocalName == "ph") title = reader.GetAttribute("type") is "title" or "ctrTitle";
                 return;
@@ -104,14 +111,14 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             switch (reader.LocalName)
             {
                 case "t": inText = !ends; break;
-                case "br" when start: runs.Add("\n"); break;
+                case "br" when start: runs.Add("\n", Hidden()); break;
                 // A field has properties of a paragraph too, which are not those of the paragraph it stands in.
                 case "pPr" when start && !inRun: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
                 case "rPr": inProperties = !ends; break;
                 case "hlinkClick" when start && inRun && inProperties: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
                 case "r" or "fld" when !ends: inRun = true; break;
                 case "r" or "fld" when ends:
-                    if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget);
+                    if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget | Hidden());
                     target = null;
                     inRun = false;
                     break;

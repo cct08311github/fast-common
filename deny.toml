@@ -7,6 +7,8 @@ all-features = true
 yanked = "deny"
 # By default an unsound crate counts only where a member depends on it directly.
 unsound = "all"
+# The same for one that is no longer maintained.
+unmaintained = "all"
 [licenses]
 # Also what only tests and examples use.
 include-dev = true

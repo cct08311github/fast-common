@@ -17,10 +17,13 @@ internal static class NumberFormats
         _ => $"[{id}]",
     };
 
+    private const int LongestFormat = 255;
+
     public static string Show(string value, string format, bool from1904)
     {
         if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number)) return "";
-        if (Section(format, number) is not { } section) return "";
+        // Excel takes no longer one. A longer one is not known, and looking through it for each cell would take very long.
+        if (format.Length > LongestFormat || Section(format, number) is not { } section) return "";
         var (date, time, percent) = Kind(section);
         if (percent) return Percent(number, section);
         if (!date && !time) return "";

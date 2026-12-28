@@ -77,7 +77,7 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         Begin();
         input.Write(head);
         input.Write(secret);
-        if (Answer() is { } failure)
+        if (Answer(out _) is { } failure)
         {
             if (failure is PageFailure.Page or PageFailure.Stopped) throw new WrongPageAnswerException();
             _open = false;
@@ -102,8 +102,15 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         head[29] = part.Turns;
         Begin();
         input.Write(head);
-        var failure = Answer(stop);
-        if (failure is null) output.ReadExactly(pixels);
+        var failure = Answer(out var stopped, stop);
+        // A reader may have finished the picture just as it was told to stop. It is read, so that the two sides stay in
+        // step, and dropped: the caller has no use for it and gets the same as for one that stopped.
+        if (failure is null && stopped)
+        {
+            for (var left = pixels.Length; left > 0; left -= Math.Min(left, _block.Length)) output.ReadExactly(_block, 0, Math.Min(left, _block.Length));
+            failure = PageFailure.Stopped;
+        }
+        else if (failure is null) output.ReadExactly(pixels);
         else if (failure is not (PageFailure.Page or PageFailure.Stopped)) throw new WrongPageAnswerException();
         _open = false;
         return failure;
@@ -116,9 +123,10 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
     }
 
     /// <summary>Gives the reader what it asks for until it answers. Null when it does, and its answer follows.</summary>
-    private PageFailure? Answer(CancellationToken stop = default)
+    /// <param name="stopped">Whether the reader was told that the page is no longer wanted.</param>
+    private PageFailure? Answer(out bool stopped, CancellationToken stop = default)
     {
-        var stopped = false;
+        stopped = false;
         while (true)
         {
             var kind = (Say)Take(1)[0];

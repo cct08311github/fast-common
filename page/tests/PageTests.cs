@@ -698,6 +698,24 @@ public sealed class PageTests(ITestOutputHelper log)
     }
 
     [Fact]
+    public void A_picture_that_comes_after_the_stop_is_dropped()
+    {
+        // More than one block of the talk. After the stop the reader sends the picture anyway, and then draws again.
+        var part = new PagePart(0, 0, 0, 200, 100, 200, 100, 0);
+        var sent = Enumerable.Repeat((byte)7, 200 * 100 * 4).ToArray();
+        using var output = new MemoryStream([(byte)Say.StillWanted, (byte)Say.Answer, .. sent, (byte)Say.Answer, .. sent]);
+        using var input = new MemoryStream();
+        var talk = new PageTalk(input, output, 1, (_, _) => false);
+        var pixels = new byte[sent.Length];
+        Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, new CancellationToken(true)));
+        Assert.Equal(0, input.ToArray()[^1]);
+        Assert.All(pixels, b => Assert.Equal(0, b));
+        Assert.Null(talk.Draw(part, pixels));
+        Assert.Equal(sent, pixels);
+        Assert.Equal(output.Length, output.Position);
+    }
+
+    [Fact]
     public async Task Refuses_a_page_that_is_too_large()
     {
         var document = Encoding.ASCII.GetBytes(Encoding.ASCII.GetString(Document(0)).Replace("[0 0 200 200]", "[0 0 2e7 200]").Replace("2e7", "20000000"));
