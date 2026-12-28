@@ -33,6 +33,38 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release --no-fail-fast -- --show-output
+      # A tool may lie on a removable drive, and FAT32 and exFAT answer less than NTFS does.
+      - name: Start a reader from FAT drives
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: pwsh
+        run: |
+          $work = (New-Item -ItemType Directory -Force artifacts/fat).FullName
+          function Invoke-DiskPart([string[]]$commands) {
+            Set-Content "$work/diskpart.txt" $commands -Encoding ascii
+            diskpart /s "$work/diskpart.txt"
+            if ($LASTEXITCODE -ne 0) { throw "diskpart ended with $LASTEXITCODE" }
+          }
+          $failed = @()
+          foreach ($format in 'fat32', 'exfat') {
+            $used = [IO.DriveInfo]::GetDrives().Name
+            $letter = [char[]](90..68) | Where-Object { $used -notcontains "${_}:\" } | Select-Object -First 1
+            $disk = "$work\$format.vhdx"
+            try {
+              Invoke-DiskPart "create vdisk file=`"$disk`" maximum=256 type=expandable", 'attach vdisk',
+                'create partition primary', "format fs=$format quick", "assign letter=$letter"
+              $env:FAST_SANDBOX_FAT = [IO.Directory]::CreateDirectory("${letter}:\work").FullName
+              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_reads_its_folder --show-output
+              if ($LASTEXITCODE -ne 0) { $failed += $format }
+            } catch {
+              Write-Host "${format}: $_"
+              $failed += $format
+            } finally {
+              try { Invoke-DiskPart "select vdisk file=`"$disk`"", 'detach vdisk' }
+              catch { Write-Host "${format}: $_" }
+            }
+          }
+          if ($failed) { throw "Failed on: $($failed -join ', ')" }
+          exit 0
       # Built together, one package can get a feature that only another one asks for. The target is Windows, as the
       # features that matter are those of its calls.
       - name: Check each package on its own

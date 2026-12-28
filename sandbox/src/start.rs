@@ -16,9 +16,10 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
@@ -204,11 +205,10 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
     // SAFETY: just opened for us.
     let handle = unsafe { owned(handle) }?;
     // SAFETY: a structure of numbers, for which zero is a value.
-    let mut about: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-    let size = size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
-    // SAFETY: the handle is open, and the pointer and the size describe `about`.
-    ok(unsafe { GetFileInformationByHandleEx(raw(&handle), FileAttributeTagInfo, (&raw mut about).cast(), size) })?;
-    if !is_folder_itself(about.FileAttributes, about.ReparseTag)
+    let mut about: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the handle is open, and Windows fills in the structure.
+    ok(unsafe { GetFileInformationByHandle(raw(&handle), &mut about) })?;
+    if !is_folder_itself(about.dwFileAttributes, || reparse_tag(&handle))
         || !real_path(&handle).is_some_and(|real| is_local(&real) && real.parent().is_some())
     {
         return Err(Refused::NotOwn);
@@ -219,11 +219,22 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
 /// A folder that does not stand for another place. Of the reparse points, those do whose tag says that they stand in for
 /// a name, such as junctions and symbolic links. Others, such as a folder that is kept in step with a cloud, are
 /// themselves, and a program may well lie in one.
-fn is_folder_itself(attributes: u32, tag: u32) -> bool {
+fn is_folder_itself(attributes: u32, tag: impl FnOnce() -> Option<u32>) -> bool {
     const NAME_SURROGATE: u32 = 0x2000_0000;
-    // Without a reparse point the tag says nothing.
+    // Only a reparse point has a tag, and only there is it asked for: FAT32 and exFAT have neither and refuse the
+    // question. One whose tag cannot be read counts as standing for another place.
     attributes & FILE_ATTRIBUTE_DIRECTORY != 0
-        && (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 || tag & NAME_SURROGATE == 0)
+        && (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 || tag().is_some_and(|tag| tag & NAME_SURROGATE == 0))
+}
+
+fn reparse_tag(folder: &OwnedHandle) -> Option<u32> {
+    // SAFETY: a structure of numbers, for which zero is a value.
+    let mut about: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+    let size = size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    // SAFETY: the handle is open, and the pointer and the size describe `about`.
+    ok(unsafe { GetFileInformationByHandleEx(raw(folder), FileAttributeTagInfo, (&raw mut about).cast(), size) })
+        .ok()?;
+    Some(about.ReparseTag)
 }
 
 /// Where an open folder is, with all links on the way resolved.
@@ -489,11 +500,13 @@ mod tests {
     #[test]
     fn only_a_folder_that_stands_for_no_other_place_is_its_own() {
         const LINKED: u32 = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
-        assert!(is_folder_itself(FILE_ATTRIBUTE_DIRECTORY, 0));
-        assert!(!is_folder_itself(LINKED, 0xA000_0003)); // A junction.
-        assert!(!is_folder_itself(LINKED, 0xA000_000C)); // A symbolic link.
-        assert!(is_folder_itself(LINKED, 0x9000_001A)); // Kept in step with a cloud.
-        assert!(!is_folder_itself(0x80, 0)); // A file.
+        // Not asked for where there is no reparse point: not every file system knows the question.
+        assert!(is_folder_itself(FILE_ATTRIBUTE_DIRECTORY, || panic!("asked for a tag")));
+        assert!(!is_folder_itself(LINKED, || Some(0xA000_0003))); // A junction.
+        assert!(!is_folder_itself(LINKED, || Some(0xA000_000C))); // A symbolic link.
+        assert!(is_folder_itself(LINKED, || Some(0x9000_001A))); // Kept in step with a cloud.
+        assert!(!is_folder_itself(LINKED, || None));
+        assert!(!is_folder_itself(0x80, || None)); // A file.
     }
 
     /// Removes a link, never what it leads to, also when the test fails.

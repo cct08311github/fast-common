@@ -136,6 +136,10 @@ impl Container {
             return Ok(());
         }
         let (folder, rules) = read(READ_CONTROL | WRITE_DAC)?;
+        // Whoever takes no turns may have changed them since the last look.
+        if rules.suffice(self.0, all.0)? {
+            return Ok(());
+        }
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: READ,
             grfAccessMode: GRANT_ACCESS,
@@ -491,7 +495,10 @@ fn confirm(holds: bool) -> Result<(), Code> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
     use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
     const OWN: &str = "S-1-15-2-100-200-300-400-500-600-700";
     const ALL: &str = "S-1-15-2-2";
@@ -514,6 +521,51 @@ mod tests {
         // SAFETY: the descriptor is alive, and Windows fills in the rest.
         ok(unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut list, &mut defaulted) })?;
         reads_already(list, sid(OWN)?.0, sid(ALL)?.0)
+    }
+
+    /// The rules that are written are read through the handle that writes them, so they are asked once more.
+    #[test]
+    fn what_is_enough_by_the_time_it_could_be_written_stays_as_it_is() {
+        let place =
+            std::env::current_exe().unwrap().with_file_name(format!("fast-sandbox-rules-{}", std::process::id()));
+        // A folder whose rules are these and no others.
+        let folder = |name: &str, rules: &[&str]| {
+            let path = place.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            let mut command = std::process::Command::new("icacls");
+            command.arg(&path).args(["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)F"]).args(rules);
+            assert!(command.status().unwrap().success());
+            path
+        };
+        let lacking = folder("lacking", &[]);
+        let enough = folder("enough", &[&format!("*{ALL}:(OI)(CI)(RX)")]);
+        let open = |path: &Path, access| {
+            let file = std::fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)
+                .unwrap();
+            OwnedHandle::from(file)
+        };
+        // SAFETY: a list that Windows has given us.
+        let count = |path| unsafe { (*Rules::of(&open(path, READ_CONTROL)).unwrap().list).AceCount };
+        let before = count(&enough);
+        // Another folder stands in for one whose rules another program has changed in the meantime.
+        let asked = std::cell::Cell::new(0);
+        let own = sid(OWN).unwrap();
+        // Never dropped: what `own` points to is not freed the way a container is.
+        let container = std::mem::ManuallyDrop::new(Container(own.0));
+        let result = container.may_read(
+            |access| {
+                asked.set(asked.get() + 1);
+                Ok(open(if access & WRITE_DAC == 0 { &lacking } else { &enough }, access))
+            },
+            true,
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(asked.get(), 3);
+        assert_eq!(count(&enough), before);
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     #[test]
