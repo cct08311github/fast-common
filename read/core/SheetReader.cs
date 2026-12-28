@@ -111,7 +111,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
     {
         var (name, sheet) = (reader.GetAttribute("name") ?? "", reader.GetAttribute("localSheetId"));
         // With these, a name could pass for another one with a sheet or a mark. Excel allows neither.
-        if ($"{name}{sheet}".Any(c => c == '=' || char.IsWhiteSpace(c))) throw RefusedException.Damaged;
+        if ($"{name}{sheet}".Any(c => c is '=' or ' ' or '\t' or '\r' or '\n')) throw RefusedException.Damaged;
         var note = new StringBuilder(name);
         if (sheet is not null) note.Append(" localSheetId=").Append(sheet);
         if (Xml.IsTrue(reader.GetAttribute("hidden"))) note.Append(" hidden=1");

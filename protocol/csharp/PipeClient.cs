@@ -69,9 +69,15 @@ public static partial class PipeClient
         return output is not null && Answer.ReadFromStarted(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
     }
 
-    /// <summary>Which actions a program offers, for a version that is known to support the question. Null when it does not say.</summary>
-    public static async Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file)
+    /// <summary>
+    /// Which actions a program offers, for a version that is known to support the question. Null when it does not say,
+    /// and without starting it when this program is raised or cannot tell who it runs as.
+    /// </summary>
+    public static Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file) => CapabilitiesOf(program, file, Identity.OfThisProgram);
+
+    internal static async Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file, Func<Identity> identity)
     {
+        if (Me(identity) is not { Raised: false }) return null;
         var (_, output) = await Run(file, "--capabilities", []);
         return output is null ? null : Format.ActionsIn(output, program);
     }

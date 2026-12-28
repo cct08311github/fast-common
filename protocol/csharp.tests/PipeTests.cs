@@ -305,6 +305,9 @@ public sealed class PipeTests
         }
         Assert.Equal(["word", "status"], await PipeClient.CapabilitiesOf(program, file));
         Assert.Null(await PipeClient.CapabilitiesOf(FastProgram.FastHub, file));
+        // A raised program, and one that cannot tell, does not start it.
+        Assert.Null(await PipeClient.CapabilitiesOf(program, file, () => Identity.OfThisProgram() with { Raised = true }));
+        Assert.Null(await PipeClient.CapabilitiesOf(program, file, () => throw new System.ComponentModel.Win32Exception()));
         // Here, because only one test at a time can have the program as the window.
         await AnAnswerThatIsNotReadDoesNotKeepTheProgram(program, file);
         // The program that becomes the window is not a process of this test. It ends on the request "end".

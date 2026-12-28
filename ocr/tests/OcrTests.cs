@@ -270,6 +270,18 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.Equal(traditional, PageReader.PrefersTraditional(chars, c => c is "臺" or "灣"));
     }
 
+    [Theory]
+    // 80 Chinese characters with a shop name, and then just enough and just too few kana for them.
+    [InlineData("ラーメン", 40, true)]
+    [InlineData("ラーメン", 30, false)]
+    [InlineData("ラメ", 20, false)]
+    [InlineData("ラメ", 21, true)]
+    public void A_few_kana_on_a_long_page_do_not_make_it_Japanese(string kana, int words, bool traditional)
+    {
+        ReadChar[] chars = [.. (string.Concat(Enumerable.Repeat("臺灣", words)) + kana).Select(c => new ReadChar(c.ToString(), 0, 1, null))];
+        Assert.Equal(traditional, PageReader.PrefersTraditional(chars, c => c is "臺" or "灣"));
+    }
+
     // Finding lines
 
     [Theory]

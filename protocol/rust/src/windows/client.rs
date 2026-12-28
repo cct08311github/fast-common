@@ -60,8 +60,16 @@ pub fn start_with(file: &Path, request: &Request) -> Result<Answer, Failed> {
     answer.and_then(|text| Answer::read_from_started(&text, &request.id)).ok_or(Failed::NoAnswer)
 }
 
-/// Which actions a program offers, for a version that is known to support the question.
+/// Which actions a program offers, for a version that is known to support the question. None when it does not say,
+/// and without starting it when this program is raised or cannot tell who it runs as.
 pub fn capabilities_of(program: Program, file: &Path) -> Option<Vec<String>> {
+    capabilities_as(&me().ok()?, program, file)
+}
+
+pub(super) fn capabilities_as(me: &Identity, program: Program, file: &Path) -> Option<Vec<String>> {
+    if me.raised {
+        return None;
+    }
     let fields = text::read(&output(file, "--capabilities", None, START).ok()??)?;
     if fields.get("version")?.as_u64()? != 1 || fields.get("program")?.as_str()? != program.name() {
         return None;

@@ -13,9 +13,9 @@ public interface IReceiver
     bool Offers(string action);
 
     /// <summary>
-    /// Hands the action to the window and answers at once; questions to the user come afterwards. Only `capture` is
-    /// answered with code 0 once it is saved, and with code 7 when it cannot be saved. The whole request is
-    /// given, so that one that comes again can be told from another with the same id; compare the texts or the fields one
+    /// Hands the action to the window and answers at once; questions to the user come afterwards. Only `capture` and
+    /// `lock` are answered with code 0 once it is done: saved, or locked. With code 7 when that cannot be done or told.
+    /// The whole request is given, so that one that comes again can be told from another with the same id; compare the texts or the fields one
     /// by one, as <c>Equals</c> compares the lists in it by reference. The answer gets its id here.
     /// </summary>
     /// <param name="caller">

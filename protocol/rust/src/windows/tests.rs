@@ -20,7 +20,7 @@ use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::channel::{Event, Until};
-use super::client::pass_on;
+use super::client::{capabilities_as, pass_on};
 use super::identity::Identity;
 use super::{ask, ok, owned, raw, Failed, Receiver, Server};
 use crate::{Action, Answer, Code, FileRef, Files, Program, Request, MOST};
@@ -383,4 +383,16 @@ fn act_with_low_integrity() {
         ok(SetTokenInformation(raw(&copy), TokenIntegrityLevel, (&raw const label).cast(), length)).unwrap();
         ok(ImpersonateLoggedOnUser(raw(&copy))).unwrap();
     }
+}
+
+#[test]
+fn a_raised_program_does_not_start_another_to_ask_it() {
+    // The example that `cargo test` of the whole package builds, as in tests/start.rs.
+    let tests = std::env::current_exe().unwrap();
+    let peer = tests.parent().unwrap().parent().unwrap().join(r"examples\peer.exe");
+    let mut me = Identity::of_this_program().unwrap();
+    me.raised = false;
+    assert!(capabilities_as(&me, Program::FastVault, &peer).is_some());
+    me.raised = true;
+    assert_eq!(capabilities_as(&me, Program::FastVault, &peer), None);
 }

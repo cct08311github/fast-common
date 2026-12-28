@@ -45,6 +45,25 @@ public sealed class OfficeTests
             Content(Make.Word(body), "Word"));
     }
 
+    [Theory]
+    [InlineData("<w:tbl><w:tr><w:tc>{0}</w:tc>{0}</w:tr></w:tbl>")]
+    [InlineData("<w:tbl><w:tr><w:tc/>{0}</w:tr></w:tbl>")]
+    [InlineData("<w:tbl>{0}<w:tr><w:tc/></w:tr></w:tbl>")]
+    // A table that stands in no cell would add its cells to one that is done.
+    [InlineData("<w:tbl><w:tr><w:tc>{0}</w:tc><w:tbl><w:tr><w:tc>{0}</w:tc></w:tr></w:tbl></w:tr></w:tbl>")]
+    // Its list would be there twice, and each table around would double it.
+    [InlineData("<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc><w:tc>{0}</w:tc></w:tc></w:tr></w:tbl></w:tc></w:tr></w:tbl>")]
+    public void Content_of_a_table_outside_its_cells_is_refused(string body) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Word(string.Format(body, "<w:p><w:r><w:t>a</w:t></w:r></w:p>"))));
+
+    [Fact]
+    public void Cells_with_something_around_them_are_read()
+    {
+        static string Cell(string text) => $"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>";
+        var body = $"<w:tbl><w:tr><w:sdt><w:sdtContent>{Cell("a")}</w:sdtContent></w:sdt><w:customXml>{Cell("b")}</w:customXml></w:tr></w:tbl>";
+        Assert.Equal(["Body 0 word/document.xml", "tr1 a | b"], Content(Make.Word(body), "Word"));
+    }
+
     [Fact]
     public void Cells()
     {
@@ -659,7 +678,14 @@ public sealed class OfficeTests
         Assert.Equal(["Name n = A1", "Name n localSheetId=0 = A1", "Name n localSheetId=1 hidden=1 = A1", "Name n = A2"], lines.Where(l => l.StartsWith("Name ")));
     }
 
+    [Fact]
+    public void A_name_with_other_spaces_than_those_of_XML_is_read() => Assert.Contains("Name 甲\u3000乙\u00A0丙 = A1",
+        Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='甲\u3000乙\u00A0丙'>A1</definedName>")));
+
     [Theory]
+    [InlineData("name='n&#9;x'")]
+    [InlineData("name='n&#10;x'")]
+    [InlineData("name='n&#13;x'")]
     [InlineData("name='n hidden=1'")]
     [InlineData("name='n=1'")]
     [InlineData("name='n' localSheetId='0 hidden=1'")]

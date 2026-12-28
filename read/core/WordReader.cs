@@ -261,6 +261,11 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool First = true;
         /// <summary>Whether the cell has had a paragraph or a row of a table in it, also an empty one.</summary>
         public bool Lines;
+        /// <summary>
+        /// Text and tables belong to a cell. Elsewhere in a table they would be added to a cell that is already done, and
+        /// to a table around it more than once.
+        /// </summary>
+        public bool InCell;
         /// <summary>What the row takes when written.</summary>
         public long Held;
         /// <summary>Whether the row is hidden, and whether a row around the table is, which hides all of its rows.</summary>
@@ -367,7 +372,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             case "del" or "moveFrom": _changes.Push(Changed | RunMarks.Deleted); break;
             // Other documents, whose content would be shown in this place.
             case "altChunk" or "subDoc": if (_unread.Add(name)) answer.Note(NoteKind.UnknownForm, name); break;
-            case "tbl": _box.Tables.Push(new() { HiddenAround = InHiddenRow }); break;
+            case "tbl":
+                if (_box.Tables.TryPeek(out var around) && !around.InCell) throw RefusedException.Damaged;
+                _box.Tables.Push(new() { HiddenAround = InHiddenRow });
+                break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var row)) break;
                 Release(row);
@@ -375,11 +383,15 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 break;
             // In the properties of a row.
             case "hidden": if (_box.Tables.TryPeek(out var hidden)) hidden.Hidden |= reader.IsOn(W); break;
-            case "tc": _box.Tables.TryPeek(out var cell); if (cell is not null) (cell.Cell, cell.Lines) = ([], false); break;
+            case "tc":
+                if (!_box.Tables.TryPeek(out var cell)) break;
+                if (cell.InCell) throw RefusedException.Damaged;
+                (cell.Cell, cell.Lines, cell.InCell) = ([], false, true);
+                break;
             case "txbxContent":
-                var around = InHiddenRow;
+                var hiding = InHiddenRow;
                 _outer.Push(_box);
-                _box = new() { InHiddenRow = around };
+                _box = new() { InHiddenRow = hiding };
                 Hold(_box, 256);
                 break;
         }
@@ -403,6 +415,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 if (cell.Cells.Count >= AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
                 Hold(cell, 4);
                 cell.Cells.Add(cell.Cell);
+                cell.InCell = false;
                 break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var table)) break;
@@ -431,6 +444,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     {
         if (_box.Tables.TryPeek(out var table))
         {
+            if (!table.InCell) throw RefusedException.Damaged;
             if (table.Lines) table.Cell.Add(new(RunMarks.None, "\n"));
             table.Cell.AddRange(runs);
             table.Lines = true;

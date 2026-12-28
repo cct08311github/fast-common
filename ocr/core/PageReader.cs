@@ -78,10 +78,15 @@ internal sealed class PageReader : IDisposable
     /// <summary>
     /// Japanese writes many characters like simplified or traditional Chinese, so none of them may be changed. Chinese text of
     /// Taiwan often has の, which therefore does not count, and one other kana can be a single name or a misread character.
+    /// A long page can also name a shop or two in kana, so there must be at least one kana for 20 Han characters.
     /// </summary>
-    private static bool IsJapanese(ReadChar[] chars) =>
-        chars.SelectMany(c => c.Text).Where(c => c != 'の' && c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ' or >= 'ｦ' and <= 'ｯ' or >= 'ｱ' and <= 'ﾝ')
-            .Distinct().Skip(1).Any();
+    private static bool IsJapanese(ReadChar[] chars)
+    {
+        var text = chars.SelectMany(c => c.Text).ToArray();
+        var kana = text.Where(c => c != 'の' && c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ' or >= 'ｦ' and <= 'ｯ' or >= 'ｱ' and <= 'ﾝ').ToArray();
+        var han = text.Count(c => c is >= '\u3400' and <= '\u4DBF' or >= '\u4E00' and <= '\u9FFF' or >= '\uF900' and <= '\uFAFF');
+        return kana.Distinct().Skip(1).Any() && kana.Length * 20 >= han;
+    }
 
     /// <summary>The direction of a short line is hard to see, so it follows the long lines of the page when it is close to theirs.</summary>
     internal static ReadBox[] Straighten(ReadBox[] read)
