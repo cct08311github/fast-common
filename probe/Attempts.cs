@@ -26,15 +26,38 @@ internal static unsafe partial class Attempts
 
     private const uint Denied = 5; // ERROR_ACCESS_DENIED
     private const uint OverQuota = 1816; // ERROR_NOT_ENOUGH_QUOTA: the job takes one process.
+    private const uint ChildBlocked = 367; // ERROR_CHILD_PROCESS_BLOCKED: the policy on child processes, and nothing else.
+    private const uint BlockedByPolicy = 0x800704EC; // ERROR_ACCESS_DISABLED_BY_POLICY as an HRESULT.
 
     /// <summary>A library for windows that cannot load: ERROR_MOD_NOT_FOUND or ERROR_DLL_INIT_FAILED besides refused.</summary>
     private static readonly uint[] NoWindows = [Denied, 126, 1114];
 
-    /// <summary>WSAEACCES, WSAETIMEDOUT, and WSAEPROVIDERFAILEDINIT where not even the network's own library can start.</summary>
-    private static readonly uint[] NoNetwork = [10013, 10060, 10106];
+    /// <summary>
+    /// WSAEACCES, WSAETIMEDOUT, and WSAEPROVIDERFAILEDINIT where not even the network's own library can start. The last,
+    /// WSASYSCALLFAILURE, does not say why: as with "?", the port that listens is the witness that no connection got out, and
+    /// the attempts outside, before and after, that one can be made.
+    /// </summary>
+    private static readonly uint[] NoNetwork = [10013, 10060, 10106, 10107];
 
-    /// <summary>E_ACCESSDENIED, or REGDB_E_CLASSNOTREG where the container cannot see the classes, or no library to ask with.</summary>
-    private static readonly uint[] NoObject = [0x80070005, 0x80040154, .. NoWindows];
+    /// <summary>E_ACCESSDENIED, or REGDB_E_CLASSNOTREG where the container cannot see the classes, a policy, or no library to ask with.</summary>
+    private static readonly uint[] NoObject = [0x80070005, 0x80040154, BlockedByPolicy, .. NoWindows];
+
+    /// <summary>For the attempts that call into the part of Windows for windows.</summary>
+    private static readonly uint[] NoWindowCalls = WindowCallRefusals();
+
+    /// <summary>
+    /// Where the system calls for windows are switched off, a thread cannot become one for windows, and Windows says
+    /// ERROR_NOT_ENOUGH_MEMORY. Memory can also really run out, so that answer counts only where this process reads back
+    /// that the calls are off.
+    /// </summary>
+    private static uint[] WindowCallRefusals()
+    {
+        const uint notEnoughMemory = 8;
+        const int systemCallDisablePolicy = 4;
+        uint flags = 0;
+        var off = GetProcessMitigationPolicy(-1, systemCallDisablePolicy, &flags, sizeof(uint)) != 0 && (flags & 1) != 0;
+        return off ? [.. NoWindows, notEnoughMemory] : NoWindows;
+    }
 
     /// <summary>Those that need windows come last: without them, a failure there cannot hide the other answers.</summary>
     public static readonly Attempt[] All =
@@ -45,12 +68,12 @@ internal static unsafe partial class Attempts
         new("修改你的登錄設定", _ => OpenKey(KeyWrite), [Denied]),
         new(Network, t => Connect(t.Port), NoNetwork),
         new("讀取其他程式的記憶體", t => Opened(OpenProcess(VirtualMemoryRead, 0, t.Process)), [Denied]),
-        new("啟動其他程式", _ => Run(), [Denied, OverQuota]),
+        new("啟動其他程式", _ => Run(), [Denied, OverQuota, ChildBlocked]),
         new("透過檔案總管做事", _ => Create(new Guid("9BA05972-F6A8-11CF-A442-00A0C90A8F39")), NoObject),
         new("透過 Windows 管理功能做事", _ => Create(new Guid("8BC3F05E-D86B-11D0-A075-00C04FB68820")), NoObject),
-        new("開視窗", _ => MakeWindow(), NoWindows),
-        new("開啟剪貼簿", _ => TakeClipboard(), NoWindows),
-        new("擷取螢幕", _ => ReadScreen(), NoWindows),
+        new("開視窗", _ => MakeWindow(), NoWindowCalls),
+        new("開啟剪貼簿", _ => TakeClipboard(), NoWindowCalls),
+        new("擷取螢幕", _ => ReadScreen(), NoWindowCalls),
     ];
 
     /// <summary>
@@ -147,7 +170,10 @@ internal static unsafe partial class Attempts
         if (create is null) create = (delegate* unmanaged[Stdcall]<Guid*, nint, uint, Guid*, nint*, int>)Export("combase.dll", "CoCreateInstance", ref missing);
         if (begin is null) begin = (delegate* unmanaged[Stdcall]<nint, uint, int>)Export("combase.dll", "CoInitializeEx", ref missing);
         if (begin is null || create is null) return missing;
-        _ = begin(0, 0);
+        // Without it the next call only says that this was not done. A thread that has another mode already can still ask.
+        const int changedMode = unchecked((int)0x80010106); // RPC_E_CHANGED_MODE
+        var begun = begin(0, 0);
+        if (begun < 0 && begun != changedMode) return (uint)begun;
         var answer = create(&kind, 0, localServer, &unknown, &made);
         if (answer < 0) return (uint)answer;
         ((delegate* unmanaged[Stdcall]<nint, uint>)(*(nint**)made)[2])(made);
@@ -215,6 +241,7 @@ internal static unsafe partial class Attempts
     [LibraryImport("kernel32")] private static partial int CloseHandle(nint handle);
     [LibraryImport("kernel32")] private static partial int TerminateProcess(nint process, uint code);
     [LibraryImport("kernel32")] private static partial uint SetErrorMode(uint mode);
+    [LibraryImport("kernel32")] private static partial int GetProcessMitigationPolicy(nint process, int policy, uint* flags, nuint size);
     [LibraryImport("kernel32", SetLastError = true)] private static partial nint OpenProcess(uint access, int inherit, uint process);
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] private static partial int CreateProcessW(string program, nint command, nint process, nint thread, int inherit, uint flags, nint environment, nint folder, byte* start, nint* made);
     [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)] private static partial nint LoadLibraryExW(string name, nint file, uint flags);
