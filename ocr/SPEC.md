@@ -1,6 +1,6 @@
 # FastOcr: the text in pictures, read where it can do no harm
 
-Version 1. `FastOcr.exe` finds the lines of text in a picture and reads them with two small networks from PaddleOCR. It is started by `sandbox/` in a container without rights, and may read only its own folder, which holds the networks and the library that runs them. Everything happens on this computer. **Its answer is as untrusted as the picture.**
+Version 1. `FastOcr.exe` finds the lines of text in a picture and reads them with two small networks from PaddleOCR. It is started by `sandbox/` in a container without rights, and may read only its own folder, which holds the networks and the library that runs them. That folder must lie on a drive that keeps rules about who may read, such as NTFS or ReFS: on FAT32 or exFAT the start fails at the folder step with error 50, and the tool asks the user to put it on an NTFS drive. Everything happens on this computer. **Its answer is as untrusted as the picture.**
 
 One reader reads the pictures of **one** document, one after another, because loading the networks takes longer than reading a small picture. It is never told a name or a path.
 

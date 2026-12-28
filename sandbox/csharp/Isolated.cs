@@ -64,7 +64,7 @@ public sealed partial class Isolated : IDisposable
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
     /// <param name="container">The name of the container, with a letter or digit at both ends; case does not matter. One program at a time runs in it for each user; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
-    /// <param name="folder">The folder on this computer with the libraries and data that belong to it. Everything in it can be read from this container from now on.</param>
+    /// <param name="folder">The folder on this computer with the libraries and data that belong to it. Everything in it can be read from this container from now on. Its drive must keep rules about who may read, as NTFS and ReFS do: on FAT32 or exFAT the start fails at <see cref="StartStep.Folder"/> with ERROR_NOT_SUPPORTED (50), and the user has to put the tool on an NTFS drive. A start without a folder does not ask this of the drive.</param>
     public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
     {
         // A negative number would become a very large one.

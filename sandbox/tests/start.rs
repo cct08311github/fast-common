@@ -421,10 +421,11 @@ fn a_folder_can_be_opened_for_reading_only() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// FAT32 and exFAT keep no rules and do not know every question about a folder. FAST_SANDBOX_FAT names a folder on such
-/// a drive; the program lies there too, as that of a tool on a removable drive does.
+/// FAT32 and exFAT keep no rules, so the container cannot be given a folder there: a program may run, but not read what
+/// lies beside it. FAST_SANDBOX_FAT names a folder on such a drive; the program lies there too, as that of a tool on a
+/// removable drive does.
 #[test]
-fn a_program_on_a_fat_drive_reads_its_folder() {
+fn a_program_on_a_fat_drive_runs_but_gets_no_folder() {
     let Some(place) = std::env::var_os("FAST_SANDBOX_FAT") else {
         // Written past the capture of the tests, so that it is seen when they pass.
         writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_FAT names no folder on a FAT drive").unwrap();
@@ -437,12 +438,30 @@ fn a_program_on_a_fat_drive_reads_its_folder() {
     std::fs::copy(child(), &program).unwrap();
     std::fs::write(&file, "content").unwrap();
     let order = format!("look\n{}\n", file.display());
+    // All of them first, so that one run tells about each.
+    let mut seen = Vec::new();
     for kind in [Kind::Strict, Kind::Ordinary] {
-        let launch =
-            Launch { program: &program, container: "Fast.Test.Fat", kind, memory: MEMORY, folder: Some(&folder) };
-        let child = start(&launch).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
-        assert_eq!(finish(child, order.as_bytes()), (0, b"content".to_vec()), "{kind:?}");
+        for given in [None, Some(folder.as_path())] {
+            let launch = Launch { program: &program, container: "Fast.Test.Fat", kind, memory: MEMORY, folder: given };
+            let result = match start(&launch) {
+                Ok(child) => {
+                    let (code, output) = finish(child, order.as_bytes());
+                    format!("ran, {code}, {}", String::from_utf8_lossy(&output))
+                }
+                Err(e) => format!("{:?}, {}", e.step, e.code),
+            };
+            seen.push(format!("{kind:?}, folder {}: {result}", given.is_some()));
+        }
     }
+    assert_eq!(
+        seen,
+        [
+            "Strict, folder false: ran, 0, nothing",
+            "Strict, folder true: Folder, 50",
+            "Ordinary, folder false: ran, 0, nothing",
+            "Ordinary, folder true: Folder, 50",
+        ]
+    );
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
