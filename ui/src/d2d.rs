@@ -462,6 +462,10 @@ impl Measure for Renderer {
     fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
         self.size_of(measured(text, font, wrap).sensitive())
     }
+
+    fn measure_text(&self, text: &Text) -> (f32, f32) {
+        self.size_of(text.clone())
+    }
 }
 
 /// What a system edit control needs to look like part of the input box around it. Keep

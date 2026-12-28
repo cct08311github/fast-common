@@ -424,26 +424,26 @@ fn a_long_name_keeps_its_end() {
     let width = |s: &str| Fake.measure(s, Font::Body, None).0;
     let name = "二〇二六年第四季度跨部門工作會議紀錄與後續追蹤事項彙整.docx";
     let at = |s: &str| name.find(s).map(|a| a..a + s.len()).unwrap();
-    let (short, marked) = elide_middle(name, &[at("二〇"), at("docx"), at("部門")], 200.0, width);
+    let (short, marked) = elide_middle(name, &[at("二〇"), at("docx"), at("部門")], 200.0, |s, _| width(s));
     assert!(short.starts_with("二〇") && short.ends_with("彙整.docx") && short.contains('…'), "{short}");
     assert!(width(&short) <= 200.0);
     let shown: Vec<&str> = marked.iter().map(|m| &short[m.clone()]).collect();
     assert_eq!(shown, ["二〇", "docx"]);
-    assert_eq!(elide_middle("短.txt", &[], 200.0, width).0, "短.txt");
+    assert_eq!(elide_middle("短.txt", &[], 200.0, |s, _| width(s)).0, "短.txt");
     for w in [0.0, 5.0, 40.0] {
-        let (s, m) = elide_middle(name, std::slice::from_ref(&(0..name.len())), w, width);
+        let (s, m) = elide_middle(name, std::slice::from_ref(&(0..name.len())), w, |s, _| width(s));
         assert!(s.contains('…') && m.iter().all(|m| s.get(m.clone()).is_some()), "{s}");
     }
-    assert!(elide_middle(&"a".repeat(100_000), &[], 100.0, width).0.len() < 40);
+    assert!(elide_middle(&"a".repeat(100_000), &[], 100.0, |s, _| width(s)).0.len() < 40);
     // Marks stay with their letter, and an emoji of several stays one.
     for one in ["e\u{301}", "👩\u{200D}💻", "葛\u{E0100}", "🇹🇼"] {
         let name = one.repeat(60);
         for w in 0..400 {
-            let short = elide_middle(&name, &[], w as f32, width).0;
+            let short = elide_middle(&name, &[], w as f32, |s, _| width(s)).0;
             assert!(short.split('\u{2026}').all(|part| part.replace(one, "").is_empty()), "{short} at {w}");
         }
     }
-    assert!(elide_middle(&"\u{301}".repeat(1000), &[], 100.0, width).0.len() < 40);
+    assert!(elide_middle(&"\u{301}".repeat(1000), &[], 100.0, |s, _| width(s)).0.len() < 40);
 }
 
 fn texts(l: &mut List, items: &dyn Items) -> Vec<(String, bool)> {
@@ -515,7 +515,12 @@ fn a_secret_is_never_measured_or_drawn_to_be_remembered() {
             1
         }
         fn row(&self, _: usize) -> Row {
-            Row::new("秘".repeat(80)).detail("秘密").trailing("秘密").middle().sensitive()
+            Row::new("秘".repeat(80))
+                .matched(std::iter::once(0..3).collect())
+                .detail("秘密")
+                .trailing("秘密")
+                .middle()
+                .sensitive()
         }
     }
     let now = std::time::Instant::now();
@@ -654,13 +659,15 @@ fn enter_opens_only_a_selection_that_was_drawn_or_chosen() {
     assert_eq!(key(&mut l, &items, Key::Enter), None);
     l.paint(&mut p, &items);
     assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(0, 2)));
-    // Moving or clicking is the person's own choice, drawn or not.
+    // Moving is the person's own choice, drawn or not.
     items.0.remove(0);
     l.update(&items);
     key(&mut l, &items, Key::Down);
     assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(1, 4)));
+    // So is a click, on what has been drawn.
     items.0.remove(1);
     l.update(&items);
+    l.paint(&mut p, &items);
     click(&mut l, &items, row(0));
     assert_eq!(key(&mut l, &items, Key::Enter), Some(ListAction::Activated(0, 3)));
     // Results that arrive in a list drawn without any.
@@ -936,4 +943,106 @@ fn saying_the_same_again_keeps_a_press_on_the_button() {
     l.event(&down(at), &items);
     l.set_empty("無", Some("新增"));
     assert_eq!(l.event(&up(at), &items), Some(ListAction::EmptyAction));
+}
+
+#[test]
+fn a_press_reaches_only_what_was_drawn_there() {
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let mut items = ids(100);
+    let mut l = list(&items);
+    l.paint(&mut p, &items);
+    // Other data, then a scroll, put another item under the mouse.
+    let changes: [fn(&mut List, &mut Ids); 2] = [
+        |l, items| (items.0.remove(0), l.update(items)).1,
+        |l, items| {
+            l.event(&Event::Wheel(-1.0), items);
+        },
+    ];
+    for change in changes {
+        change(&mut l, &mut items);
+        let was = l.selected_id();
+        assert_eq!(click(&mut l, &items, row(2)), None);
+        for _ in 0..2 {
+            assert_eq!(l.event(&Event::DoubleClick(row(2).0, row(2).1), &items), None);
+            assert_eq!(l.event(&up(row(2)), &items), None);
+        }
+        assert_eq!(l.selected_id(), was);
+        // Nothing was held for after the painting.
+        l.event(&down(row(2)), &items);
+        l.paint(&mut p, &items);
+        assert_eq!(l.event(&up(row(2)), &items), None);
+        assert!(matches!(click(&mut l, &items, row(2)), Some(ListAction::Selected(..))));
+        l.paint(&mut p, &items);
+    }
+    // A list that grew shows nothing yet below what was drawn.
+    l.set_rect(Rect::new(10.0, 20.0, 300.0, 12.0 * ROW));
+    assert_eq!(click(&mut l, &items, row(11)), None);
+    l.paint(&mut p, &items);
+    assert!(click(&mut l, &items, row(11)).is_some());
+}
+
+#[test]
+fn the_button_of_an_empty_list_is_pressed_only_once_drawn() {
+    let (none, some) = (ids(0), ids(3));
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let mut l = List::new("").with_action("新增");
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+    l.update(&some);
+    l.paint(&mut p, &some);
+    l.update(&none);
+    let at = (150.0, 2.0 * GAP + ROW + 1.0);
+    assert_eq!(click(&mut l, &none, at), None);
+    l.paint(&mut p, &none);
+    assert_eq!(click(&mut l, &none, at), Some(ListAction::EmptyAction));
+}
+
+/// Marked characters are twice as wide, as bold ones are wider.
+struct Bold;
+impl Measure for Bold {
+    fn measure(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
+        Fake.measure(text, font, wrap)
+    }
+    fn measure_text(&self, text: &Text) -> (f32, f32) {
+        let width = |s: &str| Fake.measure(s, text.font(), None).0;
+        let marked: f32 = text.marks().iter().map(|m| width(&text.text()[m.clone()])).sum();
+        (width(text.text()) + marked, text.font().line())
+    }
+}
+
+#[test]
+fn a_name_with_marks_keeps_its_end() {
+    struct Name(String);
+    impl Items for Name {
+        fn count(&self) -> usize {
+            1
+        }
+        fn id(&self, _: usize) -> u64 {
+            1
+        }
+        fn row(&self, _: usize) -> Row {
+            let end = self.0.len();
+            Row::new(&self.0).matched(vec![0..12, end - 4..end]).detail("說明").middle()
+        }
+    }
+    // Both a name that only just fits unmarked and one that never does.
+    for n in [28, 80] {
+        let items = Name(format!("{}.docx", "紀".repeat(n / 2)));
+        let mut l = List::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+        let mut p = Painter::new(LIGHT, 1.0, &Bold);
+        l.paint(&mut p, &items);
+        let drawn: Vec<Text> = p
+            .finish()
+            .into_iter()
+            .filter_map(|s| match s {
+                Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let name = &drawn[0];
+        assert!(name.text().ends_with(".docx"), "{}", name.text());
+        assert!(Bold.measure_text(name).0 <= name.rect().w, "{}", name.text());
+        // What follows starts after it.
+        assert!(drawn[1..].iter().all(|t| t.rect().x >= name.rect().x + Bold.measure_text(name).0));
+    }
 }

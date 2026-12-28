@@ -33,8 +33,10 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   itself, so `paint` takes `&mut self`. Once painted, a list acts on Enter (and Space on the button of an empty list)
   only for what has been drawn or what the person has moved to or clicked: after new data put another item under the
   selection, after `select`, or when the empty list or a new button comes in, a press before the next painting does
-  nothing and is not kept. A painting counts for the selected row also where that row is scrolled out of view, so Enter
-  then opens an item that replaced it there. While a list has no room for a row, its scroll position is kept.
+  nothing and is not kept. A mouse press likewise does nothing unless the last painting showed that item (or the empty
+  list's button) there, as after new data or a scroll. A painting counts for the selected row also where that row is
+  scrolled out of view, so Enter then opens an item that replaced it there. While a list has no room for a row, its
+  scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed. If you close the panel on a
   click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field

@@ -148,6 +148,8 @@ pub enum Finish {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Ime {
     composing: Cell<bool>,
+    /// A composition was given up and the input method has not been seen to end it.
+    given_up: Cell<bool>,
     /// Counts [`Event::Started`] and [`Event::Updated`], to see whether a call was
     /// answered with a composition.
     updates: Cell<u32>,
@@ -158,7 +160,7 @@ pub struct Ime {
 impl Ime {
     /// Nothing is being composed.
     pub const fn new() -> Ime {
-        Ime { composing: Cell::new(false), updates: Cell::new(0), placed: Cell::new(None) }
+        Ime { composing: Cell::new(false), given_up: Cell::new(false), updates: Cell::new(0), placed: Cell::new(None) }
     }
 
     /// Whether something is being composed.
@@ -173,10 +175,12 @@ impl Ime {
 
     #[cfg_attr(not(windows), allow(dead_code))]
     fn end_message(&self) -> Option<Event> {
+        self.given_up.set(false);
         self.composing.replace(false).then_some(Event::Cancelled)
     }
 
     fn started(&self) -> Event {
+        self.given_up.set(false);
         // The input method is told of the caret again.
         self.placed.set(None);
         self.updates.set(self.updates.get().wrapping_add(1));
@@ -209,9 +213,40 @@ impl Ime {
             // A start or an update means there is a composition, a new one perhaps.
             Finish::StillComposing
         } else {
-            self.composing.set(false);
+            self.abandon();
             Finish::GivenUp
         }
+    }
+
+    /// [`Ime::settle`] for a cancel. An input method that was given up on may still hold
+    /// that composition and insert it later, so it is asked again.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn settle_cancel(&self, ask: impl FnOnce()) -> Finish {
+        if self.composing.get() || !self.given_up.get() {
+            return self.settle(ask);
+        }
+        ask();
+        if self.composing.get() {
+            Finish::StillComposing
+        } else {
+            Finish::Ended
+        }
+    }
+
+    /// Stops counting a composition that the input method has not ended.
+    fn abandon(&self) {
+        if self.composing.replace(false) {
+            self.given_up.set(true);
+        }
+    }
+
+    /// `remove` takes the input context away. Messages during it can start composing
+    /// again, which nothing would end.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn detach(&self, remove: impl FnOnce()) {
+        self.abandon();
+        remove();
+        self.abandon();
     }
 
     /// One `WM_IME_COMPOSITION`. `get` is `ImmGetCompositionStringW` on the window's
@@ -231,6 +266,10 @@ impl Ime {
             }
         }
         let comp = flags & GCS_COMPSTR != 0;
+        // A result, a new text or a cancel: the input method has moved on.
+        if result || comp || flags == 0 {
+            self.given_up.set(false);
+        }
         // Only the attributes or the cursor changed.
         let moved = on && !comp && !result && flags & (GCS_COMPATTR | GCS_CURSORPOS) != 0;
         if comp || moved {

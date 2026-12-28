@@ -294,6 +294,15 @@ pub trait Measure {
         let room = wrap.map_or(f32::INFINITY, |room| room.max(1.0));
         (width.min(room), (width / room).ceil().max(1.0) * font.line())
     }
+    /// The size of `text` as it is drawn, with its marks, which are bold. Without an
+    /// override the marks are left out of account. A sensitive one must not be remembered.
+    fn measure_text(&self, text: &Text) -> (f32, f32) {
+        let wrap = text.wraps().then(|| text.rect().w);
+        match text.is_sensitive() {
+            true => self.measure_sensitive(text.text(), text.font(), wrap),
+            false => self.measure(text.text(), text.font(), wrap),
+        }
+    }
 }
 
 /// Collects the shapes of one frame.
@@ -335,6 +344,10 @@ impl<'a> Painter<'a> {
     /// See [`Measure::measure_sensitive`].
     pub fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
         self.measure.measure_sensitive(text, font, wrap)
+    }
+
+    pub(crate) fn measure_text(&self, text: &Text) -> (f32, f32) {
+        self.measure.measure_text(text)
     }
 
     fn at(&self, v: f32) -> f32 {

@@ -152,6 +152,8 @@ pub struct List {
     unseen: bool,
     /// Whether it has been painted, so that there is a picture to be behind.
     painted: bool,
+    /// Where the last painting showed each item, by id.
+    drawn: Vec<(Rect, u64)>,
     /// While there is no room for a row: whether the selected one is to show once
     /// there is.
     show_later: bool,
@@ -184,6 +186,7 @@ impl List {
             pressed: None,
             unseen: false,
             painted: false,
+            drawn: vec![],
             show_later: true,
             pointer: None,
             bar: Scrollbar::default(),
@@ -488,6 +491,12 @@ impl List {
         self.row_at(x, y).filter(|&i| items.enabled(i))
     }
 
+    /// Whether the last painting showed this item at this point. Before the first there
+    /// is no picture to go by.
+    fn as_drawn(&self, x: f32, y: f32, id: u64) -> bool {
+        !self.painted || self.drawn.iter().any(|d| d.1 == id && d.0.contains(x, y))
+    }
+
     /// What is under the pointer after the rows have moved under it.
     fn rehover(&mut self, items: &dyn Items) {
         let at = self.pointer.and_then(|(x, y)| self.item_at(x, y, items));
@@ -562,7 +571,8 @@ impl List {
         }
         if self.count == 0 {
             // Nor press a button that has not been shown.
-            if self.unseen && matches!(event, Event::Key(Key::Enter | Key::Space)) {
+            let press = matches!(event, Event::Key(Key::Enter | Key::Space) | Event::Down(..) | Event::DoubleClick(..));
+            if self.unseen && press {
                 return None;
             }
             let button = self.action.as_mut()?;
@@ -607,7 +617,13 @@ impl List {
         // has taken that place in between, this is one more press.
         let first = self.pressed;
         if let Event::Down(x, y) | Event::DoubleClick(x, y) = *event {
-            self.pressed = self.item_at(x, y, items).map(|i| items.id(i));
+            let hit = self.item_at(x, y, items).map(|i| items.id(i));
+            // Nor choose by the mouse what has not been drawn where it is pressed.
+            if hit.is_some_and(|id| !self.as_drawn(x, y, id)) {
+                (self.press.held, self.pressed) = (None, None);
+                return None;
+            }
+            self.pressed = hit;
         }
         let was_dragging = self.bar.dragging();
         if self.bar.event(event) {
@@ -645,6 +661,13 @@ impl List {
         };
         if seen {
             (self.unseen, self.painted) = (false, true);
+        }
+        self.drawn.clear();
+        for i in self.visible() {
+            // Only the part inside the list shows.
+            let r = self.place_of(i);
+            let y = r.y.max(self.rect.y);
+            self.drawn.push((Rect::new(r.x, y, r.w, r.bottom().min(self.rect.bottom()) - y), items.id(i)));
         }
         let t = p.theme;
         p.fill(self.rect, 0.0, t.surface);
@@ -726,12 +749,20 @@ impl List {
         }
         let mut end = r.right() - 2.0 * GAP;
         let keep = |t: Text| if row.sensitive { t.sensitive() } else { t };
-        let measure = |p: &Painter, s: &str, font| match row.sensitive {
-            true => p.measure_sensitive(s, font, None).0.ceil(),
-            false => p.measure(s, font, None).0.ceil(),
+        // Marks are drawn bold, which is wider.
+        let measure = |p: &Painter, s: &str, marked: &[Range<usize>], font: Font| {
+            let width = if !marked.is_empty() {
+                let line = Rect::new(0.0, 0.0, 1.0e6, font.line());
+                p.measure_text(&keep(Text::new(line, s, font, 0).marked(marked))).0
+            } else if row.sensitive {
+                p.measure_sensitive(s, font, None).0
+            } else {
+                p.measure(s, font, None).0
+            };
+            width.ceil()
         };
         if !row.trailing.is_empty() {
-            let w = measure(p, &row.trailing, Font::Small).min((end - x).max(0.0) * 0.5);
+            let w = measure(p, &row.trailing, &[], Font::Small).min((end - x).max(0.0) * 0.5);
             p.text(keep(Text::new(Rect::new(end - w, top.y, w, top.h), &row.trailing, Font::Small, dim).end()));
             end -= w + 3.0 * GAP;
         }
@@ -741,7 +772,7 @@ impl List {
             _ => Font::Body,
         };
         let (words, matched) = if row.middle {
-            elide_middle(&row.text, &row.matched, end - x, |s| measure(p, s, font))
+            elide_middle(&row.text, &row.matched, end - x, |s, m| measure(p, s, m, font))
         } else {
             (row.text.clone(), row.matched.clone())
         };
@@ -750,7 +781,7 @@ impl List {
             let under = Rect::new(x, top.bottom(), r.right() - 2.0 * GAP - x, Font::Small.line());
             p.text(keep(Text::new(under, &row.detail, Font::Small, dim)));
         } else {
-            let after = x + measure(p, &words, font) + 3.0 * GAP;
+            let after = x + measure(p, &words, &matched, font) + 3.0 * GAP;
             // A detail cut to a few letters says nothing.
             if end - after >= 6.0 * GAP {
                 p.text(keep(Text::new(Rect::new(after, r.y, end - after, r.h), &row.detail, Font::Small, dim)));
@@ -793,10 +824,10 @@ fn elide_middle(
     text: &str,
     matched: &[Range<usize>],
     width: f32,
-    measure: impl Fn(&str) -> f32,
+    measure: impl Fn(&str, &[Range<usize>]) -> f32,
 ) -> (String, Vec<Range<usize>>) {
     let short = text.chars().nth(HEAD).is_none();
-    if short && measure(text) <= width {
+    if short && measure(text, matched) <= width {
         return (text.to_string(), matched.to_vec());
     }
     let whole = |at: &usize| !splits(text, *at);
@@ -810,30 +841,38 @@ fn elide_middle(
         let to = starts.get(head).copied().unwrap_or(text.len()).min(from);
         (to, from, format!("{}\u{2026}{}", &text[..to], &text[from..]))
     };
-    while tail > 0 && measure(&join(0, tail).2) > width {
+    let gap = '\u{2026}'.len_utf8();
+    // Where the marks are in a text cut at `to` and `from`.
+    let shift = |to: usize, from: usize| {
+        let mut moved = vec![];
+        for r in matched.iter().filter(|r| r.start < r.end && r.end <= text.len()) {
+            if r.start < to {
+                moved.push(r.start..r.end.min(to));
+            }
+            if r.end > from {
+                moved.push(r.start.max(from) - from + to + gap..r.end - from + to + gap);
+            }
+        }
+        moved
+    };
+    let fits = |head: usize, tail: usize| {
+        let (to, from, out) = join(head, tail);
+        measure(&out, &shift(to, from)) <= width
+    };
+    while tail > 0 && !fits(0, tail) {
         tail -= 1;
     }
     let (mut low, mut high) = (0, if short { starts.len() } else { starts.len() - 1 });
     while low < high {
         let mid = (low + high).div_ceil(2);
-        if measure(&join(mid, tail).2) <= width {
+        if fits(mid, tail) {
             low = mid;
         } else {
             high = mid - 1;
         }
     }
     let (to, from, out) = join(low, tail);
-    let gap = '\u{2026}'.len_utf8();
-    let mut moved = vec![];
-    for r in matched.iter().filter(|r| r.start < r.end && r.end <= text.len()) {
-        if r.start < to {
-            moved.push(r.start..r.end.min(to));
-        }
-        if r.end > from {
-            moved.push(r.start.max(from) - from + to + gap..r.end - from + to + gap);
-        }
-    }
-    (out, moved)
+    (out, shift(to, from))
 }
 
 #[cfg(test)]

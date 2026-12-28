@@ -53,6 +53,14 @@ impl Drop for Context {
     }
 }
 
+/// Tells the input method what to do with the window's composition.
+fn notify(hwnd: HWND, how: NOTIFY_IME_INDEX) {
+    if let Some(c) = Context::of(hwnd) {
+        // SAFETY: a live context.
+        let _ = unsafe { ImmNotifyIME(c.1, NI_COMPOSITIONSTR, how, 0) };
+    }
+}
+
 impl Ime {
     /// Handles `WM_IME_SETCONTEXT`, `WM_IME_STARTCOMPOSITION`, `WM_IME_COMPOSITION` and
     /// `WM_IME_ENDCOMPOSITION`. `None` for every other message, which is the caller's;
@@ -93,21 +101,14 @@ impl Ime {
     /// composed text still shown if [`Ime::composing`] is false: an input method that
     /// did not answer sends no event. Do not insert it, as its result may yet come.
     pub fn commit(&self, hwnd: HWND) -> Finish {
-        self.finish(hwnd, CPS_COMPLETE)
+        self.settle(|| notify(hwnd, CPS_COMPLETE))
     }
 
-    /// Like [`Ime::commit`], throwing the composed text away.
+    /// Like [`Ime::commit`], throwing the composed text away. After
+    /// [`Finish::GivenUp`] it tells the input method again, until that is seen to have
+    /// ended the composition or started another.
     pub fn cancel(&self, hwnd: HWND) -> Finish {
-        self.finish(hwnd, CPS_CANCEL)
-    }
-
-    fn finish(&self, hwnd: HWND, how: NOTIFY_IME_INDEX) -> Finish {
-        self.settle(|| {
-            if let Some(c) = Context::of(hwnd) {
-                // SAFETY: a live context.
-                let _ = unsafe { ImmNotifyIME(c.1, NI_COMPOSITIONSTR, how, 0) };
-            }
-        })
+        self.settle_cancel(|| notify(hwnd, CPS_CANCEL))
     }
 
     /// Turns input methods off for the whole window, as while a password field has the
@@ -119,10 +120,11 @@ impl Ime {
     pub fn disable(&self, hwnd: HWND) -> bool {
         // The context goes, whatever comes of this.
         let _ = self.cancel(hwnd);
-        self.composing.set(false);
-        // SAFETY: a null context only removes the association; the default context
-        // belongs to the system and is not destroyed.
-        unsafe { ImmAssociateContext(hwnd, HIMC::default()) };
+        self.detach(|| {
+            // SAFETY: a null context only removes the association; the default context
+            // belongs to the system and is not destroyed.
+            unsafe { ImmAssociateContext(hwnd, HIMC::default()) };
+        });
         Context::of(hwnd).is_none()
     }
 

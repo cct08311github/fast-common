@@ -310,6 +310,58 @@ fn a_composition_started_during_the_call_is_not_given_up() {
     assert!(events == [committed("啊"), Started], "{events:?}");
 }
 
+/// Whether a cancel reaches the input method.
+fn cancel_asks(ime: &Ime) -> bool {
+    let mut asked = false;
+    let _ = ime.settle_cancel(|| asked = true);
+    asked
+}
+
+fn given_up() -> Ime {
+    let ime = Ime::new();
+    send(&ime, COMP, "", "a");
+    assert_eq!(ime.settle_cancel(|| {}), Finish::GivenUp);
+    ime
+}
+
+#[test]
+fn a_cancel_after_giving_up_asks_again_until_the_input_method_ends() {
+    assert!(!cancel_asks(&Ime::new()));
+    let ime = given_up();
+    assert!(cancel_asks(&ime) && cancel_asks(&ime));
+    // A cursor alone ends nothing.
+    send(&ime, GCS_CURSORPOS, "", "a");
+    assert!(cancel_asks(&ime));
+    // A commit has nothing to ask for.
+    assert_eq!(ime.settle(|| panic!("asked")), Finish::Ended);
+    let ends: [fn(&Ime); 4] = [
+        |i| drop(i.end_message()),
+        |i| drop(send(i, RESULT, "啊", "")),
+        |i| drop(send(i, COMP, "", "")),
+        |i| drop(send(i, 0, "", "")),
+    ];
+    for end in ends {
+        let ime = given_up();
+        end(&ime);
+        assert!(!cancel_asks(&ime));
+    }
+    // A new composition ended in the usual way leaves nothing behind.
+    let ime = given_up();
+    ime.start_message();
+    assert_eq!(ime.settle_cancel(|| drop(send(&ime, 0, "", ""))), Finish::Ended);
+    assert!(!cancel_asks(&ime));
+}
+
+#[test]
+fn composing_does_not_survive_the_loss_of_the_context() {
+    let ime = Ime::new();
+    send(&ime, COMP, "", "a");
+    ime.detach(|| drop(ime.start_message()));
+    assert!(!ime.composing());
+    // The input method may still hold it, so a cancel tells it.
+    assert!(cancel_asks(&ime));
+}
+
 #[test]
 fn a_caret_that_could_not_be_told_is_told_again() {
     let ime = Ime::new();

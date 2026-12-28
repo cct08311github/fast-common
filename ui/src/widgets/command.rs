@@ -190,6 +190,23 @@ mod tests {
     }
 
     #[test]
+    fn a_click_does_not_pick_what_has_not_been_drawn() {
+        let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        l.update(&ids(10));
+        l.paint(&mut p, &ids(10));
+        let items = crate::widgets::list::tests::Ids((11..=20).collect());
+        l.update(&items);
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        l.paint(&mut p, &items);
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+    }
+
+    #[test]
     fn a_position_that_is_no_number_lets_nothing_go() {
         let items = ids(10);
         let mut l = CommandList::new("");
