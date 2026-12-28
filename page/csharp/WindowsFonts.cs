@@ -22,6 +22,14 @@ public sealed unsafe partial class WindowsFonts : IPageFonts, IDisposable
 
     public (int Length, int Start)? Find(WantedFont wanted)
     {
+        var found = Look(wanted);
+        // Only here, because a font must not be deleted while a device context has it selected.
+        if (found is null) Drop();
+        return found;
+    }
+
+    private (int Length, int Start)? Look(WantedFont wanted)
+    {
         Drop();
         var (name, weight, italic) = Standard(wanted.Name, wanted.Weight, wanted.Italic);
         Choose(name, weight, italic, wanted.Charset, wanted.Pitch);
@@ -56,7 +64,6 @@ public sealed unsafe partial class WindowsFonts : IPageFonts, IDisposable
             var length = _table == 0 ? rest : whole;
             if (length <= MostLength && rest <= length) return ((int)length, (int)(length - rest));
         }
-        Drop();
         return null;
     }
 

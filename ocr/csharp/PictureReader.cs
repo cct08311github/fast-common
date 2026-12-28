@@ -38,6 +38,7 @@ public sealed class PictureReader : IDisposable
     /// <summary>
     /// The lines in reading order. Null when there was no right answer in time; this reader is of no more use then, and
     /// the document may be a harmful one.
+    /// One call at a time: the calls share the two pipes, and questions or answers of two would mix.
     /// </summary>
     /// <param name="pixels">Blue, green, red and one byte that is ignored, row by row.</param>
     public Task<IReadOnlyList<ReadLine>?> Read(ReadOnlyMemory<byte> pixels, int width, int height, TimeSpan limit, CancellationToken stop = default)

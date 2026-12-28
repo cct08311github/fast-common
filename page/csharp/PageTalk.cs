@@ -48,7 +48,8 @@ public interface IPageFonts
 /// <summary>
 /// The side of the program that shows a document, over the two pipes. It alone has the file: the reader asks for the bytes
 /// that it needs, and whatever it asks for, it gets nothing but that file and fonts. It may ask for
-/// ever, so every question needs a limit in time that ends the reader, as Isolated.Talk has it.
+/// ever, so every question needs a limit in time that ends the reader, as Isolated.Talk has it. After Open or Draw has
+/// thrown once it has begun to talk, both throw InvalidOperationException: the reader has to be ended.
 /// </summary>
 /// <param name="read">Fills the whole span from this place of the document, or returns false.</param>
 /// <param name="fonts">Without it, PDFium uses the few fonts that it brings along.</param>
@@ -61,6 +62,8 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
     public const float MostPoints = 1e7f;
     private readonly byte[] _numbers = new byte[256];
     private int _fontLength;
+    // Set while a question is open. It stays when that ends with an exception, and the two sides are out of step then.
+    private bool _open;
     private byte[] _block = new byte[64 * 1024];
 
     /// <summary>Null in Pages when there is a failure.</summary>
@@ -71,12 +74,19 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         head[0] = (byte)Ask.Open;
         BinaryPrimitives.WriteInt64LittleEndian(head[1..], length);
         BinaryPrimitives.WriteUInt16LittleEndian(head[9..], checked((ushort)secret.Length));
+        Begin();
         input.Write(head);
         input.Write(secret);
-        if (Answer() is { } failure) return failure is PageFailure.Page or PageFailure.Stopped ? throw new WrongPageAnswerException() : (null, failure);
+        if (Answer() is { } failure)
+        {
+            if (failure is PageFailure.Page or PageFailure.Stopped) throw new WrongPageAnswerException();
+            _open = false;
+            return (null, failure);
+        }
         var answer = Take(12);
         var (count, width, height) = (BinaryPrimitives.ReadInt32LittleEndian(answer), BinaryPrimitives.ReadSingleLittleEndian(answer[4..]), BinaryPrimitives.ReadSingleLittleEndian(answer[8..]));
         if (count is < 1 or > MostPages || !(width is > 0 and <= MostPoints) || !(height is > 0 and <= MostPoints)) throw new WrongPageAnswerException();
+        _open = false;
         return (new(count, width, height), default);
     }
 
@@ -90,10 +100,19 @@ public sealed class PageTalk(Stream input, Stream output, long length, PageTalk.
         ReadOnlySpan<int> numbers = [part.Page, part.X, part.Y, part.Width, part.Height, part.PageWidth, part.PageHeight];
         for (var i = 0; i < numbers.Length; i++) BinaryPrimitives.WriteInt32LittleEndian(head[(1 + i * 4)..], numbers[i]);
         head[29] = part.Turns;
+        Begin();
         input.Write(head);
-        if (Answer(stop) is { } failure) return failure is PageFailure.Page or PageFailure.Stopped ? failure : throw new WrongPageAnswerException();
-        output.ReadExactly(pixels);
-        return null;
+        var failure = Answer(stop);
+        if (failure is null) output.ReadExactly(pixels);
+        else if (failure is not (PageFailure.Page or PageFailure.Stopped)) throw new WrongPageAnswerException();
+        _open = false;
+        return failure;
+    }
+
+    private void Begin()
+    {
+        if (_open) throw new InvalidOperationException("An earlier question did not come to its end.");
+        _open = true;
     }
 
     /// <summary>Gives the reader what it asks for until it answers. Null when it does, and its answer follows.</summary>

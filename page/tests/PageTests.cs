@@ -123,15 +123,14 @@ public sealed class PageTests(ITestOutputHelper log)
         try
         {
             await Task.Run(() => talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, length ?? document.Length, Read, fonts))).WaitAsync(Patience);
+            ordinary.StandardInput.Close();
+            Assert.True(ordinary.WaitForExit(Patience));
+            return ordinary.ExitCode == 0;
         }
-        catch (TimeoutException)
+        finally
         {
-            ordinary.Kill();
-            throw;
+            if (!ordinary.HasExited) ordinary.Kill();
         }
-        ordinary.StandardInput.Close();
-        Assert.True(ordinary.WaitForExit(Patience));
-        return ordinary.ExitCode == 0;
     }
 
     [Theory]
@@ -332,6 +331,57 @@ public sealed class PageTests(ITestOutputHelper log)
             Assert.Null(talk.Draw(Whole, pixels));
         }, fonts));
         Assert.InRange(Dark(pixels), 2000, 40_000);
+    }
+
+    [Fact]
+    public async Task A_document_that_cannot_be_loaded_anew_is_loaded_for_a_later_page()
+    {
+        var file = (OperatingSystem.IsWindows() ? @"C:\Windows\Fonts\verdana.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        Assert.SkipUnless(File.Exists(file), "There is no font to try it with.");
+        var fonts = new OneFont(File.ReadAllBytes(file), 0);
+        // Longer than what the reader keeps, so that loading it anew has to ask for bytes again.
+        var content = "%" + new string('x', 66 << 20) + "\nBT /F 40 Tf 20 140 Td (Hello) Tj ET";
+        var document = Document(0, content, "/TrueType /BaseFont /Unheard,Bold");
+        var (expected, pixels) = (new byte[Side * Side * 4], new byte[Side * Side * 4]);
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            Assert.Null(talk.Draw(Whole, expected));
+        }, fonts));
+        var (gone, refused) = (false, 0);
+        fonts.Gone = true;
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            // The font does not come, so the next page needs the document loaded anew, which does not work either.
+            Assert.Equal(PageFailure.Page, talk.Draw(Whole, pixels));
+            (fonts.Gone, gone) = (false, true);
+            Assert.Equal(PageFailure.Page, talk.Draw(Whole, pixels));
+            Assert.NotEqual(0, refused);
+            gone = false;
+            // What was loaded without the font is not what is drawn now.
+            Assert.Null(talk.Draw(Whole, pixels));
+        }, fonts, refuse: (_, _) =>
+        {
+            if (gone) refused++;
+            return gone;
+        }));
+        Assert.Equal(expected, pixels);
+    }
+
+    /// <summary>A reader that asks for bytes, followed by an answer that would fit a question of its own.</summary>
+    [Fact]
+    public void A_talk_that_has_thrown_is_not_used_again()
+    {
+        byte[] asks = [(byte)Say.BytesPlease, .. new byte[8], 1, 0, 0, 0];
+        byte[] answers = [(byte)Say.Failure, (byte)PageFailure.Damaged];
+        foreach (var first in (Action<PageTalk>[])[talk => talk.Open(null), talk => talk.Draw(new(0, 0, 0, 1, 1, 1, 1, 0), new byte[4])])
+        {
+            var talk = new PageTalk(new MemoryStream(), new MemoryStream([.. asks, .. answers]), 1, (_, _) => throw new TimeoutException());
+            Assert.Throws<TimeoutException>(() => first(talk));
+            Assert.Throws<InvalidOperationException>(() => talk.Open(null));
+            Assert.Throws<InvalidOperationException>(() => talk.Draw(new(0, 0, 0, 1, 1, 1, 1, 0), new byte[4]));
+        }
     }
 
     /// <summary>How many points are dark where the word is.</summary>

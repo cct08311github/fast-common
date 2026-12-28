@@ -31,8 +31,18 @@ internal sealed class LineReader
     public LineReader(InferenceSession session)
     {
         _session = session;
-        _characters = ["", .. session.ModelMetadata.CustomMetadataMap["character"].Split('\n').Select(c => c.TrimEnd('\r')), " "];
+        _characters = Characters(session.ModelMetadata.CustomMetadataMap.GetValueOrDefault("character"), session.OutputMetadata[session.OutputNames[0]].Dimensions[^1]);
         (_traditional, _onlyTraditional) = Forms(_characters);
+    }
+
+    /// <summary>What each class stands for, from the list that comes in the network. The two have to fit each other.</summary>
+    internal static string[] Characters(string? list, int classes)
+    {
+        if (list is null) throw new InvalidDataException("The reading network has no list of its characters.");
+        string[] characters = ["", .. list.Split('\n').Select(c => c.TrimEnd('\r')), " "];
+        if (characters.Length != classes)
+            throw new InvalidDataException($"The reading network has {classes} classes, but its list of characters is for {characters.Length}.");
+        return characters;
     }
 
     /// <summary>Reads the list of simplified characters into the classes of the network. The first class is no character.</summary>

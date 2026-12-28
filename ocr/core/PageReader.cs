@@ -52,7 +52,7 @@ internal sealed class PageReader : IDisposable
         var turns = FindDirection(picture, boxes, ct);
         var read = _reader.Read(picture, boxes.Select(b => b.Turn(turns)).ToArray(), ct)
             .Where(r => r.Sure >= SureEnough && r.Chars.Any(c => !string.IsNullOrWhiteSpace(c.Text))).ToArray();
-        var traditional = PrefersTraditional(read);
+        var traditional = PrefersTraditional(read.SelectMany(r => r.Chars).ToArray(), _reader.IsTraditional);
         return ReadingOrder.Sort(Straighten(read).Select(r => ToLine(r, traditional)).ToArray(), turns);
     }
 
@@ -72,11 +72,16 @@ internal sealed class PageReader : IDisposable
     }
 
     /// <summary>The network sometimes gives a simplified character on a page in traditional Chinese.</summary>
-    private bool PrefersTraditional(ReadBox[] read)
-    {
-        var chars = read.SelectMany(r => r.Chars).ToArray();
-        return chars.Count(c => _reader.IsTraditional(c.Text)) > chars.Count(c => c.Traditional is not null);
-    }
+    internal static bool PrefersTraditional(ReadChar[] chars, Func<string, bool> isTraditional) =>
+        !IsJapanese(chars) && chars.Count(c => isTraditional(c.Text)) > chars.Count(c => c.Traditional is not null);
+
+    /// <summary>
+    /// Japanese writes many characters like simplified or traditional Chinese, so none of them may be changed. Chinese text of
+    /// Taiwan often has の, which therefore does not count, and one other kana can be a single name or a misread character.
+    /// </summary>
+    private static bool IsJapanese(ReadChar[] chars) =>
+        chars.SelectMany(c => c.Text).Where(c => c != 'の' && c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ' or >= 'ｦ' and <= 'ｯ' or >= 'ｱ' and <= 'ﾝ')
+            .Distinct().Skip(1).Any();
 
     /// <summary>The direction of a short line is hard to see, so it follows the long lines of the page when it is close to theirs.</summary>
     internal static ReadBox[] Straighten(ReadBox[] read)

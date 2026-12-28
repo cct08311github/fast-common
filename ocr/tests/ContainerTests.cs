@@ -17,7 +17,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
     private static string Folder()
     {
         var folder = Environment.GetEnvironmentVariable("FAST_OCR");
-        Assert.SkipWhen(string.IsNullOrEmpty(folder), "Needs Windows and FAST_OCR.");
+        Assert.SkipWhen(!OperatingSystem.IsWindows() || string.IsNullOrEmpty(folder), "Needs Windows and FAST_OCR.");
         return Path.GetFullPath(folder);
     }
 

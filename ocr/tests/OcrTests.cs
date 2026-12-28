@@ -81,6 +81,29 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.Equal(lines.Count, OcrFormat.Read(OcrFormat.Write(lines).AsSpan(4), picture.Width, picture.Height).Count);
     }
 
+    /// <summary>As many pixels as are allowed, with the page five times as large in the upper part.</summary>
+    [Fact]
+    public void The_largest_picture_is_read()
+    {
+        using var reader = new PageReader(Parts());
+        var page = Page();
+        const int side = 5000, times = 5;
+        var pixels = new byte[4 * side * side];
+        pixels.AsSpan().Fill(255);
+        for (var y = 0; y < page.Height * times; y++)
+            for (var x = 0; x < page.Width * times; x++)
+                page.Pixels.AsSpan((y / times * page.Width + x / times) * 4, 4).CopyTo(pixels.AsSpan((y * side + x) * 4));
+        AssertPage(reader.Read(new Picture(pixels, side, side)));
+    }
+
+    [Fact]
+    public void The_list_of_characters_has_to_fit_the_network()
+    {
+        Assert.Equal(["", "a", "b", " "], LineReader.Characters("a\r\nb", 4));
+        foreach (var (list, classes) in ((string?, int)[])[(null, 4), ("a\nb", 3), ("a\nb", 5), ("a", -1)])
+            Assert.Throws<InvalidDataException>(() => LineReader.Characters(list, classes));
+    }
+
     [Fact]
     public void A_conversation()
     {
@@ -233,6 +256,20 @@ public sealed class OcrTests(ITestOutputHelper log)
         foreach (var other in others) Assert.DoesNotContain(other.ToString(), only);
     }
 
+    [Theory]
+    // A shop sign with の, also twice, a long mark and a middle dot, or one other kana.
+    [InlineData("優の良品", true)]
+    [InlineData("の之のー・ｰ･", true)]
+    [InlineData("阿給の店なな", true)]
+    [InlineData("会議のお知らせ", false)]
+    [InlineData("電話番号コピー", false)]
+    [InlineData("ﾃﾚﾋﾞ", false)]
+    public void Japanese_is_left_as_it_is(string kana, bool traditional)
+    {
+        ReadChar[] chars = [.. ("臺灣" + kana).Select(c => new ReadChar(c.ToString(), 0, 1, null))];
+        Assert.Equal(traditional, PageReader.PrefersTraditional(chars, c => c is "臺" or "灣"));
+    }
+
     // Finding lines
 
     [Theory]
@@ -368,11 +405,13 @@ public sealed class OcrTests(ITestOutputHelper log)
         ];
         foreach (var page in pages)
         {
+            var named = page.Select((line, i) => ($"{i:D4}", line.Item2, line.Item3, line.Item4)).ToArray();
             var clock = Stopwatch.StartNew();
-            Assert.Equal(page.Length, Order(page).Length);
+            var order = Order(named);
             log.WriteLine($"{clock.ElapsedMilliseconds} ms");
             // Far above what it takes, so that only a search that grows out of bounds fails.
             Assert.InRange(clock.Elapsed.TotalSeconds, 0, 0.5);
+            Assert.Equal(named.Select(l => l.Item1), order.Chunk(4).Select(c => new string(c)).Order(StringComparer.Ordinal));
         }
     }
 
