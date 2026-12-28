@@ -6,12 +6,14 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -231,6 +233,45 @@ class Push(Repository):
                 signature = f"gpgsig -----BEGIN PGP SIGNATURE-----\n Comment: {comment}\n \n {letters}\n -----END PGP SIGNATURE-----"
                 self.raw_commit(lambda raw: raw.replace(b"\n\n", f"\n{signature}\n\n".encode(), 1))
                 (self.passes if fine else lambda **more: self.refused("private-term 1: commit", **more))(FAST_PRIVATE_TERMS="Acme")
+
+    def test_the_letters_of_a_signature_of_a_tag_are_no_words(self):
+        letters = "A" * 30 + "+acme+" + "A" * 30
+        more = {"FAST_PRIVATE_TERMS": "acme"}
+        head = self.git("rev-parse", "HEAD").stdout.decode().strip()
+
+        def tag(message, kind="PGP SIGNATURE", comment="x", after=""):
+            block = f"-----BEGIN {kind}-----\nComment: {comment}\n\n{letters}\n-----END {kind}-----\n"
+            return f"object {head}\ntype commit\ntag v1\ntagger someone <{MINE}> 0 +0000\n\n{message}\n{block}{after}"
+
+        def cases():
+            yield "passes", tag("release")
+            yield "passes", tag("release", "SSH SIGNATURE")
+            yield "passes", tag("release", "SIGNED MESSAGE")
+            yield "message", tag("acme")
+            yield "comment", tag("release", comment="acme")
+            # Only the block that ends a tag is its signature.
+            yield "not last", tag("release", after=f"{letters}\n")
+
+        for number, (case, text) in enumerate(cases()):
+            with self.subTest("tag", case=case, number=number):
+                made = subprocess.run(["git", "mktag"], cwd=self.repo, input=text.encode(), capture_output=True, check=True, env=self.environment())
+                self.git("update-ref", "refs/tags/v1", made.stdout.decode().strip())
+                if case == "passes":
+                    self.passes("v1", **more)
+                    self.git("--git-dir", str(self.remote), "update-ref", "-d", "refs/tags/v1")
+                else:
+                    self.refused("private-term 1: tag", "v1", **more)
+            with self.subTest("mergetag", case=case, number=number), self.undone():
+                self.commit({f"{number}.txt": "a"})
+                merged = "\nmergetag " + text.rstrip("\n").replace("\n", "\n ") + "\n\n"
+                self.raw_commit(lambda raw: raw.replace(b"\n\n", merged.encode(), 1))
+                if case == "passes":
+                    self.passes(**more)
+                else:
+                    self.refused("private-term 1: tag in commit", **more)
+        # A commit has its signature in a header, so such a block in its message is text.
+        self.commit({"b.txt": "b"}, message=f"-----BEGIN PGP SIGNATURE-----\n{letters}\n-----END PGP SIGNATURE-----")
+        self.refused("private-term 1: commit", **more)
 
     def test_the_names_in_a_tagged_tree(self):
         blob = self.git("rev-parse", "HEAD:README.md").stdout.decode().strip()
@@ -704,6 +745,69 @@ class Push(Repository):
         for name in parts:
             self.assertIn(f"public-check: author: {name}\n", said)
 
+    def test_office_attributes_in_other_shapes(self):
+        """XML allows `>` in a value and spaces beside the equals sign."""
+        parts = {
+            "a.docx": ("word/comments.xml", '<w:comment w:author = "王小明"/>'),
+            "b.docx": ("word/comments.xml", '<w:comment w:author="a>王小明"/>'),
+            "c.xlsx": ("xl/persons/person.xml", '<person id="a>b" displayName\n=\n"王小明"/>'),
+            "d.pptx": ("ppt/commentAuthors.xml", '<p:cmAuthor x=\'>\' name = \'王小明\'/>'),
+            "e.docx": ("docProps/core.xml", '<dc:creator x=">">王小明</dc:creator>'),
+        }
+        for name, (part, text) in parts.items():
+            self.package(name, {part: text})
+        self.commit({".public-check-allow": "author e.docx 王小明\n"})
+        said = self.refused("author: a.docx")
+        for name in list(parts)[:-1]:
+            self.assertIn(f"public-check: author: {name}\n", said)
+        # The name is read whole and alone, so that an exception for it still holds.
+        self.assertNotIn("author: e.docx", said)
+
+    def test_office_values_in_other_shapes(self):
+        cases = {
+            "space": '<a Target = "{}"/>',
+            "after": '<a descr="a>{}"/>',
+            "before": '<a descr="{}>b"/>',
+            "escaped": '<a descr="{}&gt;b"/>',
+            "split": '<w:r a="x>y"><w:t>{}</w:t></w:r>',
+        }
+        for case, form in cases.items():
+            for rule, value, terms in (("private-term 1", "某某銀行", "某某銀行"), ("email", PERSON, ""), ("secret", SAMPLE, "")):
+                with self.subTest(case, rule=rule), self.undone():
+                    self.package("a.docx", {"word/document.xml": form.format(value)})
+                    self.commit({})
+                    self.refused(f"{rule}: a.docx!word/document.xml", FAST_PRIVATE_TERMS=terms)
+        # A word over two elements is still one word.
+        self.package("a.docx", {"word/document.xml": '<w:t a="x>y">某某</w:t><w:t a="x>y">銀行</w:t>'})
+        self.commit({})
+        self.refused("private-term 1: a.docx!word/document.xml:1", FAST_PRIVATE_TERMS="某某銀行")
+
+    def test_what_looks_like_an_attribute_takes_no_longer(self):
+        forms = (
+            '<person a="1" ' * 40_000,
+            "<person " + 'a="" ' * 100_000,
+            "<person " + " name " * 100_000,
+            '<author x="' * 40_000,
+            "author='" * 50_000 + 'author="' * 50_000,
+            "<a" + " " * 200_000 + "b" + " " * 200_000,
+            "<" + '""' * 200_000,
+        )
+        for number, form in enumerate(forms):
+            self.package(f"{number}.docx", {"word/document.xml": form})
+        self.commit({})
+        start = time.monotonic()
+        # Some of these do name an author, so only the time counts here.
+        self.push()
+        self.assertLess(time.monotonic() - start, 60)
+
+    def test_names_inside_office_files_in_another_encoding(self):
+        with zipfile.ZipFile(self.repo / "a.docx", "w") as out:
+            # zipfile would write such a name as UTF-8, so the bytes are put in afterwards.
+            out.writestr("x" * 8, "a")
+        raw = (self.repo / "a.docx").read_bytes().replace(b"x" * 8, "某某銀行".encode("cp950"))
+        self.commit({"a.docx": raw})
+        self.refused("private-term 1: a name inside a.docx", FAST_PRIVATE_TERMS="某某銀行")
+
     def test_office_text_names_and_encodings(self):
         self.package("cdata.docx", {"word/document.xml": f"<w:t><![CDATA[{PERSON}]]></w:t>"})
         self.package("name.docx", {f"word/media/{PERSON}.bin": b"\x89\0\0"})
@@ -721,6 +825,22 @@ class Push(Repository):
         start = time.monotonic()
         self.passes()
         self.assertLess(time.monotonic() - start, 30)
+
+    def test_a_second_name_of_a_part_inside_an_office_file(self):
+        """A ZIP file may give a part another name in UTF-8, in the extra field 0x7075."""
+        plain, other = "word/a.xml", "word/某某銀行.xml"
+        field = struct.pack("<BL", 1, zlib.crc32(plain.encode())) + other.encode()
+        part = zipfile.ZipInfo(plain)
+        part.extra = struct.pack("<HH", 0x7075, len(field)) + field
+        with zipfile.ZipFile(self.repo / "a.docx", "w") as out:
+            out.writestr(part, f"<t>{PERSON}</t>")
+        with zipfile.ZipFile(self.repo / "a.docx") as made:
+            if made.namelist() == [plain]:
+                self.skipTest("this Python does not read the extra field 0x7075, which came with 3.12")
+        self.commit({})
+        said = self.refused("private-term 1: a name inside a.docx", FAST_PRIVATE_TERMS="某某銀行")
+        self.assertIn("email: a.docx!part 1:1", said)
+        self.assertNotIn("某某銀行", said)
 
     def test_the_author_of_a_pdf(self):
         name = "王小明"
@@ -751,6 +871,15 @@ class Push(Repository):
             self.assertIn(f"public-check: author: {name}.pdf\n", said)
         # A text that only names the format is still read as text.
         self.assertIn("public-check: email: f.txt:1", said)
+
+    def test_the_author_of_a_pdf_in_utf_8(self):
+        text = "%PDF-1.7\n/Author (王小明)".encode()
+        xmp = "%PDF-1.7\n<dc:creator><rdf:Seq><rdf:li>王小明</rdf:li>".encode()
+        allow = "author a.pdf 王小明\nauthor b.pdf 王小明\n"
+        self.commit({"a.pdf": text, "b.pdf": xmp, ".public-check-allow": allow})
+        self.passes()
+        self.commit({"c.pdf": b"%PDF-1.7\n/Author (Jos\xe9)", ".public-check-allow": allow + "author c.pdf José\n"})
+        self.passes()
 
     def test_what_looks_like_an_author_takes_no_longer(self):
         forms = (
@@ -966,10 +1095,17 @@ class Objects(Repository):
         """More than a command line holds."""
         base = self.git("rev-parse", "HEAD").stdout.decode().strip()
         new = self.commit({"a.txt": "a"})
+        made = "".join(
+            f"commit refs/heads/many\ncommitter a <{MINE}> {number} +0000\ndata 0\n" + (f"from {base}\n" if not number else "")
+            for number in range(60_000)
+        )
+        subprocess.run(["git", "fast-import", "--quiet"], cwd=self.repo, input=made.encode(), check=True, env=self.environment())
+        known = self.git("rev-list", "many").stdout.decode().split()
+        self.assertGreater(len(set(known)), 60_000)
         with mock.patch.dict(os.environ, self.environment(), clear=True):
             git = check.Git(str(self.repo))
             git.has = lambda name: True
-            self.assertEqual(check.Check(git).pushed(new, [base] * 60_000), 1)
+            self.assertEqual(check.Check(git).pushed(new, known), 1)
 
 
 class Encodings(Repository):
@@ -988,6 +1124,43 @@ class Encodings(Repository):
         self.passes("HEAD:測試\u3000分支", **more)
         self.commit({"b.txt": "b"})
         self.refused("private-term 1: a branch name", "HEAD:某某銀行", **more)
+
+    def commit_of(self, name):
+        """A commit with a file of that name, made without the file system, which may not take the bytes."""
+        def made(*line, given=None):
+            done = subprocess.run(["git", *line], cwd=self.repo, input=given, capture_output=True, check=True, env=self.environment())
+            return done.stdout.decode().strip()
+
+        blob = made("hash-object", "-w", "--stdin", given=b"a")
+        tree = made("mktree", "-z", given=f"100644 blob {blob}\t".encode() + name + b"\0")
+        self.git("update-ref", "refs/heads/main", made("commit-tree", "-p", "HEAD", "-m", "a", tree))
+
+    def test_names_of_files_in_another_encoding(self):
+        for code, term in (("cp950", "某某銀行"), ("gb18030", "某某银行")):
+            with self.subTest(code), self.undone():
+                self.commit_of(f"{term}.txt".encode(code))
+                more = {"FAST_PRIVATE_TERMS": term}
+                said = self.refused("private-term 1: a file name in commit", **more)
+                self.assertNotIn(".txt", said)
+                code_, said = self.run_check("tree", **more)
+                self.assertEqual(code_, 1, said)
+                self.assertIn("private-term 1: a file name in the tree", said)
+        # Such a name is not refused for itself.
+        self.commit_of("測試.txt".encode("cp950"))
+        self.passes(FAST_PRIVATE_TERMS="某某銀行")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "other systems do not take such bytes in a name")
+    def test_names_of_branches_in_another_encoding(self):
+        self.commit({"a.txt": "a"})
+        name = os.fsdecode("某某銀行".encode("cp950"))
+        line = ["git", "push", "origin", f"HEAD:refs/heads/{name}"]
+        done = subprocess.run(line, cwd=self.repo, capture_output=True, env=self.environment(FAST_PRIVATE_TERMS="某某銀行"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(b"public-check: private-term 1: a branch name", done.stderr)
+        self.git("branch", name)
+        code, said = self.run_check("history", FAST_PRIVATE_TERMS="某某銀行")
+        self.assertEqual(code, 1, said)
+        self.assertIn("private-term 1: a branch or tag name", said)
 
     def test_a_local_name_with_spaces(self):
         self.commit({"a.txt": "a"}, message="two words")

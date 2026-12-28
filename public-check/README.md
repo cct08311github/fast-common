@@ -19,12 +19,15 @@ git config core.hooksPath .githooks
 切到沒有 `.githooks` 的舊分支時，Git 找不到 hook，推送不會被檢查，也不會有任何提示。推送前先把 `main` 合併進來，或在本儲存庫手動執行 `main` 上的檢查（檢查本機全部分支與標籤的歷史，例外清單用目前提交裡的那一份，不採用 `reviewed`）：
 
 ```
-git show origin/main:public-check/check.py | python3 - history
+git fetch origin
+git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-check.py" && python3 "$(git rev-parse --git-dir)/public-check.py" history
 ```
+
+`main` 上有 `check.py` 之後這個指令才能用；在那之前它會在第二行以錯誤結束，什麼都沒查。檔案存在 `.git/` 裡，不會留下未追蹤的檔案。
 
 ## 檢查什麼
 
-這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字（含註解與處理指示）、連結、內嵌檔案與作者。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
+這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字（含註解與處理指示）、連結、內嵌檔案與作者。檔名、分支名稱與 Office 檔裡的名稱不是 UTF-8 時，另以 Big5（cp950）、GB18030 等編碼解讀後查找。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
 
 | 規則 | 內容 |
 | --- | --- |
@@ -52,7 +55,7 @@ git show origin/main:public-check/check.py | python3 - history
 
 ## 誤報
 
-確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。`private-term` 沒有例外。
+確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。可以寫例外的規則只有 `secret`、`email`、`private-address`、`private-host`、`home-folder`、`project-link`、`file-name`、`author`。`commit-email`、`unreadable`、`private-term` 沒有例外，寫進檔案會讓檢查以錯誤中止。
 
 工作階段連結（`claude.ai/code/session_…`）刻意不擋：開啟需要該帳號，而且是提交訊息的固定標示。
 
@@ -61,6 +64,8 @@ git show origin/main:public-check/check.py | python3 - history
 ## 擋不住的
 
 - 圖片與 PDF 裡的字、加密 PDF 的作者、壓縮檔裡的檔案。會列出檔名，要自己看過。
+- `.xlsb` 裡的二進位部分與舊式的 `.xls`、`.doc`、`.ppt` 不查信箱，也不查註解等作者；舊式檔案的文件作者同樣不查。
+- Office 檔的 ZIP 註解，以及 ZIP 前後附加的資料，不檢查。
 - PDF 的作者只看直接寫出的；用間接參照或寫在壓縮串流裡的看不到。每個新的 PDF 都會列出檔名，請人查看。
 - 二進位檔裡很短的私人字詞（UTF-8 不超過 4 個位元組，例如一個中文字或四個英文字母）刻意不報，因為壓縮資料常碰巧拼出來。
 - 三個英文字母以內的字詞連在其他英文字裡（只找獨立的字，否則每段金鑰雜湊都會誤報），以及中間換行的中文字詞。

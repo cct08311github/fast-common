@@ -82,24 +82,36 @@ FORBIDDEN_NAME = re.compile(
     re.I,
 )
 OFFICE = re.compile(r"\.(?:do[ct][xm]|xl[st][xm]|xlsb|pp[st][xm]|pot[xm]|od[tspg]|ot[tsp]|vsd[xm])$", re.I)
+# What follows the name of an element. A value in quotes may hold `>`. Each part begins with a quote and no part
+# goes past `<`, so there is one way to read a tag and a broken one takes no longer.
+ATTRIBUTES = r"""[^<>"']*(?:(?:"[^"<]*"|'[^'<]*')[^<>"']*)*"""
+VALUE = r"""\s*=\s*(?:"([^"<]+)"|'([^'<]+)')"""
 OFFICE_PERSON = re.compile(
-    r"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)(?:\s[^<>]*)?>\s*([^<\s][^<]*)<"
-    r"|<(?:\w+:)?author(?:\s[^<>]*)?>\s*([^<\s][^<]*)<"
-    r"|\b(?:author|userName)=[\"']([^\"'<>]+)[\"']"
+    rf"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<"
+    rf"|<(?:\w+:)?author(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<"
+    rf"|\b(?:author|userName){VALUE}"
     # The people of comments, in Excel and PowerPoint.
-    r"|<(?:\w+:)?(?:person|cmAuthor|author)\s(?:[^<>]*\s)?(?:displayName|name)=[\"']([^\"'<>]+)[\"']", re.I
+    rf"|<(?:\w+:)?(?:person|cmAuthor|author)\s{ATTRIBUTES}(?<=\s)(?:displayName|name){VALUE}", re.I
 )
-ATTRIBUTE = re.compile(r"\s(?!xmlns)[\w:.-]+=(?:\"([^\"<>]*)\"|'([^'<>]*)')")
+ATTRIBUTE = re.compile(r"""\s(?!xmlns)[\w:.-]+\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 # Every repeat has a bound, so that no file takes long. The end is not asked for: a longer author is one as well.
 PDF_PERSON = re.compile(
     rb"/Author\s{0,100}(?:\(((?:\\.|[^\\)]){1,1000})|<([0-9A-Fa-f\s]{1,4000}))"
     rb"|<dc:creator(?:\s[^<>]{0,500})?>\s*(?:<rdf:\w{1,20}(?:\s[^<>]{0,500})?>\s*){0,5}([^<\s][^<]{0,999})", re.S
 )
 TOOL_AUTHOR = re.compile(r"^\(?(?:anonymous|python-docx|openpyxl|unknown)\)?$", re.I)
-TAG = re.compile(r"<[^<>]*>")
+# The second form is for comments and the like, where a quote may stand alone.
+TAG = re.compile(rf"<(?![!?]){ATTRIBUTES}>|<[^<>]*>")
 # Where a comment or a processing instruction begins, and what ends each.
 ASIDE = re.compile(r"<!--|<\?")
 ASIDE_ENDS = {"<!--": "-->", "<?": "?>"}
+# The block that ends a signed tag. It begins at the last such line.
+SIGNATURE = re.compile(
+    rb"(?m)^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$"
+    rb"(?:(?!\n-----BEGIN )[\s\S])*?\n-----END \1-----\n*\Z"
+)
+# A line of a signature that holds nothing but its letters. In a header each line begins with a space.
+SIGNATURE_LINE = re.compile(rb"(?m)^( ?)[A-Za-z0-9+/=]{40,}$")
 # A character written as an escape in program code, data or markup.
 ESCAPE = re.compile(
     r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
@@ -123,7 +135,8 @@ class Git:
 
     def text(self, *arguments, check=True, given=None):
         out = self.run(*arguments, check=check, given=given)
-        return None if out is None else out.decode("utf-8", "replace").strip()
+        # A name need not be UTF-8, and its bytes are wanted again.
+        return None if out is None else out.decode("utf-8", "surrogateescape").strip()
 
     def has(self, name):
         return self.run("cat-file", "-e", f"{name}^{{commit}}", check=False) is not None
@@ -152,7 +165,7 @@ class Git:
     def changed(self, commit):
         """The id and the whole path of every file that a commit brings, against each of its parents."""
         raw = self.run("diff-tree", "--root", "--no-commit-id", "-r", "-m", "-z", "--diff-filter=d", commit).split(b"\0")
-        return {(about.split()[3].decode(), path.decode("utf-8", "replace")) for about, path in zip(raw[::2], raw[1::2])}
+        return {(about.split()[3].decode(), path.decode("utf-8", "surrogateescape")) for about, path in zip(raw[::2], raw[1::2])}
 
 
 class Allowed:
@@ -292,13 +305,18 @@ class Check:
                 if not binary or len(match[0].encode()) > 4:
                     found(f"private-term {number}", match.start())
 
+    def of_name(self, name, path, place):
+        """A name as Git or a ZIP file holds it, read in every encoding it may be in. Whether anything was found."""
+        texts = decoded(name.encode("utf-8", "surrogateescape"))[0]
+        return any([self.text(text, path, place) for text in texts])
+
     def shown(self, path, blob):
         """What to print for a file."""
         return f"the file of object {blob[:12]}" if path in self.hidden else path
 
     def name(self, path, blob, place):
         # The name itself may be the secret, so a hit names the object, not the file.
-        if self.text(path, path, f"a file name in {place}"):
+        if self.of_name(path, path, f"a file name in {place}"):
             self.hidden.add(path)
         if FORBIDDEN_NAME.search(path) and not self.allowed("file-name", path, path):
             self.report("file-name", self.shown(path, blob))
@@ -319,7 +337,13 @@ class Check:
         if pdf:
             for match in PDF_PERSON.finditer(content):
                 raw = match[1] or match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
-                self.author(raw.decode("utf-16" if raw[:2] in (b"\xfe\xff", b"\xff\xfe") else "latin-1", "replace"), path, shown)
+                if raw[:2] in (b"\xfe\xff", b"\xff\xfe"):
+                    name = raw.decode("utf-16", "replace")
+                else:
+                    # XML and many programs write UTF-8; any bytes can be read as Latin-1.
+                    name = strictly(raw, "utf-8-sig")
+                    name = raw.decode("latin-1") if name is None else name
+                self.author(name, path, shown)
         if binary or pdf:
             self.unseen.append(shown)
         # A text may only name the format, so only a file that begins as a PDF does is not searched for addresses.
@@ -332,8 +356,14 @@ class Check:
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as package:
                 for number, part in enumerate(package.infolist(), 1):
+                    # A name that is not marked as UTF-8 is read as cp437, which keeps every byte.
+                    raw = part.orig_filename
+                    if not part.flag_bits & 0x800:
+                        raw = raw.encode("cp437").decode("utf-8", "surrogateescape")
+                    # Python may take another name from an extra field, so both are searched.
+                    names = dict.fromkeys((part.filename, raw))
                     # A name that holds something is not printed again as a place.
-                    hit = self.text(part.filename, path, f"a name inside {shown}")
+                    hit = any([self.of_name(name, path, f"a name inside {shown}") for name in names])
                     inside = f"{path}!{part.filename}"
                     place = f"{shown}!part {number}" if hit else f"{shown}!{part.filename}"
                     if part.is_dir():
@@ -368,6 +398,11 @@ class Check:
     def header(self, content, kind, name):
         """A commit or an annotated tag."""
         head, _, message = content.partition(b"\n\n")
+        # Chance letters of a signature now and then spell a private term, which has no exception.
+        # Emptied, so lines keep their numbers. A tag ends with its signature, a commit holds it in a header.
+        if kind != "commit" and (blocks := list(SIGNATURE.finditer(message))):
+            at = blocks[-1].start()
+            message = message[:at] + SIGNATURE_LINE.sub(rb"\1", message[at:])
         place = f"{kind} {name[:12]}"
         # A line that begins with a space continues the one before it.
         for line in re.split(rb"\n(?! )", head):
@@ -384,8 +419,7 @@ class Check:
                 # The name and the address.
                 line = value
             elif what in (b"gpgsig", b"gpgsig-sha256"):
-                # Chance letters now and then spell a private term, which has no exception. Emptied, so lines keep their numbers.
-                line = re.sub(rb"(?m)^ [A-Za-z0-9+/=]{40,}$", b" ", line)
+                line = SIGNATURE_LINE.sub(rb"\1", line)
             for text in decoded(line.replace(b"\n ", b"\n"))[0]:
                 self.text(text, "", place)
         for text in decoded(message)[0]:
@@ -422,8 +456,8 @@ class Check:
         return len(commits)
 
     def history(self):
-        for name in self.git.text("for-each-ref", "--format=%(refname:short)").splitlines():
-            self.text(name, "", "a branch or tag name")
+        for name in self.git.text("for-each-ref", "--format=%(refname:short)").split("\n"):
+            self.of_name(name, "", "a branch or tag name")
         return self.pushed("--all", [])
 
     def tree(self, commit):
@@ -433,7 +467,7 @@ class Check:
             about, path = line.split(b"\t", 1)
             _, kind, name = about.decode().split()
             if kind == "blob":
-                paths.setdefault(name, []).append(path.decode("utf-8", "replace"))
+                paths.setdefault(name, []).append(path.decode("utf-8", "surrogateescape"))
                 self.name(paths[name][-1], name, "the tree")
         for name, _, content in self.git.objects(paths):
             for path in paths[name]:
@@ -548,7 +582,7 @@ def pre_push(check, address, lines):
         if new == NO_COMMIT:
             continue
         check.allow(new)
-        check.text(name, "", "a branch name")
+        check.of_name(name, "", "a branch name")
         looked += check.pushed(new, [*known, old])
     return looked
 
@@ -595,7 +629,7 @@ def main():
     check = Check(git)
     if asked.way == "pre-push":
         # Git writes the names in UTF-8, whatever the system's own encoding is.
-        lines = sys.stdin.buffer.read().decode("utf-8", "replace").split("\n")
+        lines = sys.stdin.buffer.read().decode("utf-8", "surrogateescape").split("\n")
         looked = f"{pre_push(check, asked.address, lines)} new commits"
     elif asked.way == "github":
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text("utf-8"))
