@@ -27,7 +27,7 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 
 ## 檢查什麼
 
-這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字（含註解與處理指示）、連結、元素與屬性的名稱、命名空間網址、內嵌檔案與作者。作者欄位在屬性檔（`docProps/`、`meta.xml`）不論命名空間前綴；屬性形式的作者只看標籤裡的。檔名、分支名稱與 Office 檔裡的名稱不是 UTF-8 時，另以 Big5（cp950）、GB18030 等編碼解讀後查找。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
+這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字（含註解與處理指示）、連結、元素與屬性的名稱、命名空間網址、內嵌檔案與作者。作者欄位在屬性檔（`docProps/`、`meta.xml`、`.psmdcp`）不論命名空間前綴；屬性形式的作者只看標籤裡的。內嵌檔案的名稱也套用 `file-name` 規則。副檔名不是 XML、但內容以 `<` 開頭的部分，也當 XML 讀。檔名、分支名稱與 Office 檔裡的名稱不是 UTF-8 時，另以 Big5（cp950）、GB18030 等編碼解讀後查找。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
 
 | 規則 | 內容 |
 | --- | --- |
@@ -35,10 +35,10 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 | `commit-email` | 提交者不是 GitHub 的 noreply 信箱 |
 | `email` | 信箱，`example.com`、`.test` 等保留名稱除外 |
 | `private-address`、`private-host` | 內網位址（10、172.16 到 172.31、192.168）與 `.corp`、`.lan`、`.internal`、`.intranet` 主機名稱 |
-| `home-folder` | 含使用者名稱的資料夾、外接硬碟路徑（`/Volumes/` 緊接在英數字、`_`、`.`、`-` 之後的視為網址路徑） |
+| `home-folder` | 含使用者名稱的資料夾、外接硬碟路徑（照這個寫法的 `/Volumes/` 只放過 `http`、`https` 網址裡的；其他大小寫緊接在英數字、`_`、`.`、`-` 之後的視為網址路徑） |
 | `project-link` | 私人對話與專案的連結 |
 | `file-name` | 憑證、密碼庫、遠端桌面設定、郵件、記憶體傾印等檔案 |
-| `author`、`unreadable` | Office 與 PDF 的作者；打不開的 Office 檔 |
+| `author`、`unreadable` | Office 與 PDF 的作者；打不開、某部分超過 64 MiB 或用了 stored、deflate 以外壓縮法的 Office 檔 |
 | `private-term` | 私人字詞清單裡的字 |
 
 結果只寫規則與位置，不寫找到的內容，因為檢查結果本身也可能公開。檔名本身命中規則時，改寫內容物件編號（用 `git ls-tree -r <提交>` 查是哪個檔案）；不可列印字元會跳脫。檢查看的是實際會推送的物件，不套用 `git replace`。
@@ -63,9 +63,10 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 
 ## 擋不住的
 
+- 這個檢查防的是不小心推出去。刻意改寫、拆開或特別構造來躲過檢查的內容不在範圍內，仍要人看。
 - 圖片與 PDF 裡的字、加密 PDF 的作者、壓縮檔裡的檔案。會列出檔名，要自己看過。
 - `.xlsb` 裡的二進位部分與舊式的 `.xls`、`.doc`、`.ppt` 不查信箱，也不查註解等作者；舊式檔案的文件作者同樣不查。
-- Office 檔的屬性存在 `docProps/`、`meta.xml` 以外的位置，且用了非慣用的命名空間前綴時，作者、公司與主管欄位認不出。
+- Office 檔的人名欄位只認列出的元素與屬性。屬性檔（`docProps/`、`meta.xml`、`.psmdcp`）以外的位置，要用慣用的命名空間前綴才認得出。
 - Office 檔的 ZIP 註解，以及 ZIP 前後附加的資料，不檢查。
 - PDF 的作者只看直接寫出的；用間接參照或寫在壓縮串流裡的看不到。每個新的 PDF 都會列出檔名，請人查看。
 - 二進位檔裡很短的私人字詞（UTF-8 不超過 4 個位元組，例如一個中文字或四個英文字母）刻意不報，因為壓縮資料常碰巧拼出來。

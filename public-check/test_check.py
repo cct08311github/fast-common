@@ -2,6 +2,7 @@
 
 import codecs
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 import zipfile
 import zlib
@@ -572,7 +574,8 @@ class Push(Repository):
     def test_a_number_beside_a_term(self):
         for term, found, not_found in (
             ("Acme", ("Acme2", "ACME2", "acme2024", "2acme", "2Acme", "x2ACME9"), ("Acmex", "xacme", "ACMES")),
-            ("Acme1", ("Acme1Client", "ACME1Client", "2Acme1"), ("Acme1client", "xacme1", "Acme12")),
+            ("Acme1", ("Acme1Client", "ACME1Client", "2Acme1", "Acme1client"), ("xacme1", "Acme12")),
+            ("acme2", ("acme2client", "ACME2CLIENT", "x2acme2y"), ("xacme2", "acme23")),
             ("1Acme", ("x1Acme", "X1ACME"), ("1Acmex", "21Acme")),
             # Three letters stay whole words only.
             ("Abc", ("Abc", "an abc."), ("Abc2", "2abc", "ABC2", "xAbc")),
@@ -866,6 +869,121 @@ class Push(Repository):
         self.commit({})
         self.refused("private-term 1: a.docx!word/document.xml:1", FAST_PRIVATE_TERMS="某某銀行")
 
+    def test_a_volume_beside_other_letters(self):
+        volume = "/Vol" + "umes/disk/x"
+        for number, before in enumerate(("-L", "-I", "file://localhost", "a\\n", "http://host.example/a\\n", "https://host.example ")):
+            with self.subTest(before=before), self.undone():
+                self.commit({f"{number}.txt": before + volume})
+                self.refused(f"home-folder: {number}.txt:1")
+        addresses = ("http://host.example", "https://host.example/api", "HTTPS://host.example/?at=")
+        self.commit({"web.txt": "".join(f"see <{address}{volume}>\n" for address in addresses)})
+        self.passes()
+
+    def test_what_opens_first_holds_what_follows(self):
+        name = '<w:comment w:author="王小明"/>'
+        forms = {
+            "comment": f"<a><!-- <![CDATA[ -->{name}<t><![CDATA[x]]></t></a>",
+            "instruction": f"<a><?x <![CDATA[ ?>{name}<t><![CDATA[x]]></t></a>",
+            "section": f"<a><![CDATA[<!--]]>{name}<!-- x --></a>",
+            "no end": f"<a><!-- <![CDATA[ {name}</a>",
+        }
+        for number, form in enumerate(forms.values()):
+            self.package(f"{number}.docx", {"word/comments.xml": form})
+        self.commit({})
+        said = self.refused("author: 0.docx")
+        for number in range(len(forms)):
+            self.assertIn(f"public-check: author: {number}.docx\n", said)
+        self.back()
+        # What a comment holds is still read, also a section that is written in it, and the lines stay.
+        self.package("a.docx", {"word/document.xml": "<a>\n<!-- <![CDATA[Zorblax]]> -->\n</a>"})
+        self.package("b.docx", {"word/document.xml": "<a><?x <![CDATA[ ?>\n<t>Zorb<![CDATA[lax]]></t></a>"})
+        self.commit({})
+        said = self.refused("private-term 1: a.docx!word/document.xml", FAST_PRIVATE_TERMS="Zorblax")
+        self.assertIn("private-term 1: b.docx!word/document.xml", said)
+
+    def test_core_properties_and_xml_under_other_endings(self):
+        core = "<coreProperties><creator>王小明</creator></coreProperties>"
+        self.package("a.docx", {"package/services/metadata/core-properties/1f.psmdcp": core})
+        self.package("b.docx", {"word/other.data": '\ufeff \n<a><b w:author="王小明"/></a>'})
+        self.package("c.docx", {"word/other": '<?xml version="1.0"?><a><author>王小明</author></a>'.encode("utf-16")})
+        self.package("d.docx", {"word/other.data": '<a><w:t>Zorb</w:t><w:t>lax</w:t></a>'})
+        self.commit({})
+        said = self.refused("author: a.docx", FAST_PRIVATE_TERMS="Zorblax")
+        for found in ("author: b.docx", "author: c.docx", "private-term 1: d.docx!word/other.data"):
+            self.assertIn(f"public-check: {found}", said)
+
+    def test_the_other_fields_that_name_people(self):
+        fields = ["meta:printed-by", "meta:creator-initials", "text:author-name", "text:author-initials", "text:creator",
+                  "text:initial-creator", "text:printed-by"]
+        fields += [f"text:sender-{part}" for part in ("firstname", "lastname", "initials", "email", "company")]
+        for number, field in enumerate(fields):
+            self.package(f"{number}.odt", {"content.xml": f'<text:p><{field} text:fixed="true">王小明</{field}></text:p>'})
+        self.package("shared.xlsx", {"xl/revisions/userNames.xml": '<users><userInfo guid="{1}" name="王小明" id="1"/></users>'})
+        self.package("printed.ods", {"meta.xml": "<m:printed-by>王小明</m:printed-by>"})
+        # A field without content names nobody, and what follows it is not its own.
+        self.package("empty.odt", {"content.xml": '<text:p><text:creator text:fixed="false"/> said</text:p>'})
+        self.package("words.docx", {"word/document.xml": "<a><sender-firstname>x</sender-firstname><creator>x</creator></a>"})
+        self.commit({})
+        said = self.refused("author: shared.xlsx")
+        for number in range(len(fields)):
+            self.assertIn(f"public-check: author: {number}.odt\n", said)
+        self.assertIn("public-check: author: printed.ods\n", said)
+        self.assertNotIn("empty.odt", said)
+        self.assertNotIn("words.docx", said)
+
+    def test_the_names_of_files_inside_office_files(self):
+        self.package("a.docx", {"word/embeddings/key.pfx": "x", "b/.env": "x"})
+        self.package("inner.xlsx", {"id_rsa": "x"})
+        self.package("c.docx", {"word/embeddings/book.xlsx": (self.repo / "inner.xlsx").read_bytes()})
+        (self.repo / "inner.xlsx").unlink()
+        self.package("d.docx", {"Zorblax.pem.pfx": "x"})
+        self.commit({})
+        said = self.refused("file-name: a.docx!word/embeddings/key.pfx", FAST_PRIVATE_TERMS="Zorblax")
+        for place in ("a.docx!b/.env", "c.docx!word/embeddings/book.xlsx!id_rsa", "d.docx!part 1"):
+            self.assertIn(f"public-check: file-name: {place}\n", said)
+        self.assertNotIn("Zorblax", said)
+        self.back()
+        allow = "file-name a.docx key\\.pfx\n"
+        self.package("a.docx", {"key.pfx": "x"})
+        self.commit({".public-check-allow": allow})
+        self.passes()
+
+    def test_the_other_name_of_a_file_inside_an_office_file(self):
+        """The name in the extra field 0x7075 is the one that Python shows, the other stays in the file."""
+        plain, other = "word/key.pfx", "word/a.bin"
+        field = struct.pack("<BL", 1, zlib.crc32(plain.encode())) + other.encode()
+        part = zipfile.ZipInfo(plain)
+        part.extra = struct.pack("<HH", 0x7075, len(field)) + field
+        with zipfile.ZipFile(self.repo / "a.docx", "w") as out:
+            out.writestr(part, "x")
+        self.commit({})
+        self.refused("file-name: a.docx!")
+
+    def test_a_part_that_is_larger_than_it_says(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as out:
+            out.writestr("word/a.xml", bytes(200 * 1024 * 1024))
+        forged = bytearray(data.getvalue())
+        # The size in the central directory, which is what is read.
+        at = forged.index(b"PK\x01\x02") + 24
+        forged[at : at + 4] = struct.pack("<L", 10)
+        with mock.patch.dict(os.environ, self.environment(), clear=True):
+            looked = check.Check(check.Git(str(self.repo)))
+        tracemalloc.start()
+        try:
+            looked.file(bytes(forged), "a.docx", "a.docx")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertIn(("unreadable", "a.docx"), looked.found)
+        self.assertLess(peak, 32 * 1024 * 1024)
+
+    def test_other_ways_of_packing_are_not_read(self):
+        with zipfile.ZipFile(self.repo / "a.docx", "w", zipfile.ZIP_BZIP2) as out:
+            out.writestr("word/document.xml", "<a/>")
+        self.commit({})
+        self.refused("unreadable: a.docx")
+
     def test_what_looks_like_an_attribute_takes_no_longer(self):
         forms = (
             '<person a="1" ' * 40_000,
@@ -878,11 +996,12 @@ class Push(Repository):
             "<a " + "b" * 400_000 + ">",
             "<" + "a:" * 200_000 + ">",
             "<a>\n" * 100_000,
+            "<!--<?<![CDATA[" * 100_000,
         )
         for number, form in enumerate(forms):
             self.package(f"{number}.docx", {"word/document.xml": form})
-        self.commit({})
         self.package("properties.docx", {"docProps/core.xml": "<a:creator " * 40_000 + "<" + "a." * 200_000})
+        self.commit({})
         start = time.monotonic()
         # Some of these do name an author, so only the time counts here.
         self.push()
@@ -969,6 +1088,37 @@ class Push(Repository):
         self.commit({"c.pdf": b"%PDF-1.7\n/Author (Jos\xe9)", ".public-check-allow": allow + "author c.pdf José\n"})
         self.passes()
 
+    def test_parentheses_in_the_author_of_a_pdf(self):
+        forms = (b"((anonymous) Wang)", b"(anonymous (Wang))", b"(\\( (a (b)) Wang)", b"(anonymous (Wang", b"((anonymous", b"(unknown))")
+        self.commit({f"{number}.pdf": b"%PDF-1.7\n/Author " + form for number, form in enumerate(forms)})
+        said = self.refused("author: 0.pdf")
+        for number in (1, 2, 3):
+            self.assertIn(f"public-check: author: {number}.pdf\n", said)
+        self.assertIn("public-check: author: 4.pdf\n", said)
+        self.assertNotIn("5.pdf\n", said.replace("cannot be read: 5.pdf\n", ""))
+        self.back()
+        self.commit({"a.pdf": b"%PDF-1.7\n/Author ((anonymous))"})
+        self.passes()
+
+    def test_the_author_of_a_pdf_in_other_encodings(self):
+        name = "王小明"
+        forms = {
+            "hex": b"/Author <" + (b"\xfe\xff" + name.encode("utf-16-be")).hex().encode() + b">",
+            "wide": b"/Author (\xfe\xff" + name.encode("utf-16-be") + b")",
+            "little": b"/Author (\xff\xfe" + name.encode("utf-16-le") + b")",
+            "marked": b"/Author (\xef\xbb\xbf" + name.encode() + b")",
+        }
+        files = {f"{form}.pdf": b"%PDF-1.7\n" + text for form, text in forms.items()}
+        self.commit(files)
+        said = self.refused("author: hex.pdf")
+        for form in forms:
+            self.assertIn(f"public-check: author: {form}.pdf\n", said)
+        # An exception holds only when the name is read as what it is.
+        self.commit({".public-check-allow": "".join(f"author {file} {name}\n" for file in files)})
+        self.back()
+        self.commit(files | {".public-check-allow": "".join(f"author {file} {name}\n" for file in files)})
+        self.passes()
+
     def test_what_looks_like_an_author_takes_no_longer(self):
         forms = (
             b"/Author(" * 100_000,
@@ -976,6 +1126,7 @@ class Push(Repository):
             b"<dc:creator><rdf:" + b"a" * 400_000,
             b"<dc:creator>" * 50_000,
             b"<dc:creator><rdf:a " * 50_000,
+            (b"/Author(" + b"(" * 992) * 500,
         )
         self.commit({f"{number}.pdf": b"%PDF-1.7\n" + form for number, form in enumerate(forms)})
         start = time.monotonic()
@@ -1403,6 +1554,21 @@ class Actions(Repository):
         self.commit({"a.txt": SAMPLE})
         self.commit({"a.txt": "a"})
         self.assertEqual(self.run_event("pull_request", self.pull()).returncode, 1)
+
+    def test_the_title_and_the_branch_of_a_pull_request(self):
+        self.commit({"a.txt": "a"})
+        for where, event in (("title or description", self.pull(title=PERSON)), ("a branch name", self.pull())):
+            if where == "a branch name":
+                event["pull_request"]["head"]["ref"] = PERSON
+            with self.subTest(where):
+                done = self.run_event("pull_request", event)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(where, done.stderr)
+                self.assertNotIn(PERSON, done.stderr)
+        after = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        event = {"ref": f"refs/heads/{PERSON}", "before": after, "after": after, "repository": {"default_branch": "main"}}
+        done = self.run_event("push", event)
+        self.assertIn("email: a branch name", done.stderr)
 
     def test_a_push(self):
         before = self.git("rev-parse", "HEAD").stdout.decode().strip()

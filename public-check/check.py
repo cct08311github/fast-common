@@ -70,7 +70,9 @@ RULES = {
     "home-folder": re.compile(
         r"(?<![A-Za-z0-9_.])/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
         r"|(?<![A-Za-z0-9_.])(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
-        # The boundary leaves the path of a web address alone.
+        # As macOS writes it, it may follow anything, as a linker's option does. Check.text leaves out web addresses.
+        r"|(?-i:/Volumes/)[^\W_][\w.-]*"
+        # In other letters, the boundary leaves the path of a web address alone.
         r"|(?<![A-Za-z0-9_.-])/Volumes/[^\W_][\w.-]*"
         r"|(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\\/\s\"'`<>|*?{}$%]+",
         re.I,
@@ -78,6 +80,8 @@ RULES = {
     "project-link": re.compile(r"claude\.ai/(?:code/)?(?:project|chat|share)/", re.I),
 }
 
+# A web address ends at a space, a quote or an angle bracket, and here also at a backslash and at Chinese punctuation.
+WEB_ADDRESS = re.compile(r"""https?://[^\s"'`<>\\\u3000-\u303f\uff00-\uffef]*""", re.I)
 FORBIDDEN_NAME = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|private-terms\.txt|[^/]+\.(?:pfx|p12|ppk|kdbx?|rdp|rdg|pst|ost|msg|eml|dmp))$",
     re.I,
@@ -87,32 +91,44 @@ OFFICE = re.compile(r"\.(?:do[ct][xm]|xl[st][xm]|xlsb|pp[st][xm]|pot[xm]|od[tspg
 # goes past `<`, so there is one way to read a tag and a broken one takes no longer.
 ATTRIBUTES = r"""[^<>"']*(?:(?:"[^"<]*"|'[^'<]*')[^<>"']*)*"""
 VALUE = r"""\s*=\s*(?:"([^"<]+)"|'([^'<]+)')"""
+# The end of the start tag of an element that has content: `<a/>` has none, and what follows it is not its own.
+OPENED = rf"(?:\s{ATTRIBUTES})?(?<!/)>\s*([^<\s][^<]*)<"
+# The elements of OpenDocument that name a person in the text of a document.
+ODF_PERSON = (
+    "meta:(?:initial-creator|printed-by|creator-initials)"
+    "|text:(?:author-name|author-initials|initial-creator|creator|printed-by"
+    "|sender-(?:firstname|lastname|initials|email|company))"
+)
 OFFICE_PERSON = re.compile(
-    rf"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<"
-    rf"|<(?:[\w.-]+:)?author(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<", re.I
+    rf"<(?:dc:creator|cp:lastModifiedBy|Company|Manager|{ODF_PERSON}){OPENED}|<(?:[\w.-]+:)?author{OPENED}", re.I
 )
 # A file of properties may give their namespaces any prefix, or none. Elsewhere such a name may be of the content.
-PROPERTY_PART = re.compile(r"(?:^|/)(?:docProps/[^/]+|meta\.xml)$", re.I)
+# The Open XML SDK keeps the core properties in a .psmdcp file.
+PROPERTY_PART = re.compile(r"(?:^|/)(?:docProps/[^/]+|meta\.xml|[^/]+\.psmdcp)$", re.I)
 OFFICE_PROPERTY = re.compile(
-    rf"<(?:[\w.-]+:)?(?:creator|initial-creator|lastModifiedBy|Company|Manager)(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<", re.I
+    rf"<(?:[\w.-]+:)?(?:creator|initial-creator|lastModifiedBy|printed-by|Company|Manager){OPENED}", re.I
 )
+XML_PARTS = (".xml", ".rels", ".vml", ".psmdcp")
 # One attribute of a tag. Only from where its name begins, so that a long word takes no longer.
 NAMED_ATTRIBUTE = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 AUTHOR_ATTRIBUTE = re.compile(r"(?:^|[:.-])(?:author|userName)$", re.I)
-# The people of comments, in Excel and PowerPoint.
-PERSON_TAG = re.compile(r"<(?:[\w.-]+:)?(?:person|cmAuthor|author)\s", re.I)
+# The people of comments, in Excel and PowerPoint, and those who share an Excel workbook.
+PERSON_TAG = re.compile(r"<(?:[\w.-]+:)?(?:person|cmAuthor|author|userInfo)\s", re.I)
 ATTRIBUTE = re.compile(r"""\s(?!xmlns)[\w:.-]+\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 # Every repeat has a bound, so that no file takes long. The end is not asked for: a longer author is one as well.
 PDF_PERSON = re.compile(
-    rb"/Author\s{0,100}(?:\(((?:\\.|[^\\)]){1,1000})|<([0-9A-Fa-f\s]{1,4000}))"
+    rb"/Author\s{0,100}(?:(\()|<([0-9A-Fa-f\s]{1,4000}))"
     rb"|<dc:creator(?:\s[^<>]{0,500})?>\s*(?:<rdf:\w{1,20}(?:\s[^<>]{0,500})?>\s*){0,5}([^<\s][^<]{0,999})", re.S
 )
-TOOL_AUTHOR = re.compile(r"^\(?(?:anonymous|python-docx|openpyxl|unknown)\)?$", re.I)
+# What may open or close a string of a PDF, or is escaped in it.
+PDF_PARENTHESIS = re.compile(rb"\\.|[()]", re.S)
+# A name in parentheses has both of them.
+TOOL_AUTHOR = re.compile(r"^(\()?(?:anonymous|python-docx|openpyxl|unknown)(?(1)\))$", re.I)
 # The second form is for comments and the like, where a quote may stand alone.
 TAG = re.compile(rf"<(?![!?]){ATTRIBUTES}>|<[^<>]*>")
-# Where a comment or a processing instruction begins, and what ends each.
-ASIDE = re.compile(r"<!--|<\?")
-ASIDE_ENDS = {"<!--": "-->", "<?": "?>"}
+# Where a comment, a processing instruction or a CDATA section begins, and what ends each.
+SECTION = re.compile(r"<!--|<\?|<!\[CDATA\[")
+SECTION_ENDS = {"<!--": "-->", "<?": "?>", "<![CDATA[": "]]>"}
 # The block that ends a signed tag. It begins at the last such line.
 SIGNATURE = re.compile(
     rb"(?m)^-----BEGIN (PGP SIGNATURE|SSH SIGNATURE|SIGNED MESSAGE)-----$"
@@ -242,7 +258,7 @@ def term_pattern(term):
         # Names in programs join words: someAcmeClient, ACMEClient. Three letters would be found in any long key.
         # A number beside a name is not part of it either: 2acme, ACME2, Acme1Client.
         before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[0-9])(?=[a-z])|(?<=[A-Za-z])(?=[0-9])))"
-        after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Z])))"
+        after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])))"
     before = before if term[0].isascii() and term[0].isalnum() else ""
     after = after if term[-1].isascii() and term[-1].isalnum() else ""
     return re.compile(before + pattern + after, re.I)
@@ -282,8 +298,14 @@ class Check:
             return found
 
         found = lines_of(text)
+        webs = None
         for rule, pattern in RULES.items():
             for match in pattern.finditer(text):
+                if match[0].startswith("/Volumes/"):
+                    webs = [web.span() for web in WEB_ADDRESS.finditer(text)] if webs is None else webs
+                    before = bisect.bisect_right(webs, (match.start(),)) - 1
+                    if before >= 0 and match.start() < webs[before][1]:
+                        continue
                 if not self.allowed(rule, path, match[0]):
                     found(rule, match.start())
         # Compressed bytes look like short words and addresses now and then.
@@ -344,7 +366,10 @@ class Check:
         marked = content.startswith(tuple(mark for mark, _ in MARKS))
         if pdf:
             for match in PDF_PERSON.finditer(content):
-                raw = match[1] or match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
+                if match[1]:
+                    raw = pdf_string(content, match.end(1))
+                else:
+                    raw = match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
                 if raw[:2] in (b"\xfe\xff", b"\xff\xfe"):
                     name = raw.decode("utf-16", "replace")
                 else:
@@ -376,19 +401,33 @@ class Check:
                     place = f"{shown}!part {number}" if hit else f"{shown}!{part.filename}"
                     if part.is_dir():
                         continue
-                    if part.file_size > LARGEST_PART:
+                    for name in names:
+                        if FORBIDDEN_NAME.search(name) and not self.allowed("file-name", path, name):
+                            self.report("file-name", place)
+                    # Office writes no other methods, and some of them cannot be unpacked a piece at a time.
+                    if part.file_size > LARGEST_PART or part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                         self.report("unreadable", shown)
                         continue
-                    if not part.filename.lower().endswith((".xml", ".rels", ".vml")):
-                        # Pictures, and whole files inside this one.
-                        self.file(package.read(part), inside, place)
+                    content = unpacked(package, part)
+                    properties = PROPERTY_PART.search(part.filename)
+                    if part.filename.lower().endswith(XML_PARTS):
+                        for text in decoded(content)[0]:
+                            self.part(text, path, shown, place, properties)
                         continue
-                    for text in decoded(package.read(part))[0]:
-                        # As it stands, and with what CDATA holds written the usual way.
-                        for form in dict.fromkeys((text, without_cdata(text))):
-                            self.xml(form, path, shown, place, PROPERTY_PART.search(part.filename))
+                    # Pictures, and whole files inside this one.
+                    self.file(content, inside, place)
+                    # XML under another ending is read as XML as well.
+                    texts, binary = decoded(content)
+                    for text in () if binary else texts:
+                        if text.lstrip("\ufeff \t\r\n").startswith("<"):
+                            self.part(text, inside, shown, place, properties)
         except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError, RuntimeError, EOFError, OSError, ValueError):
             self.report("unreadable", shown)
+
+    def part(self, text, path, shown, place, properties):
+        """As it stands, and with what CDATA holds written the usual way."""
+        for form in dict.fromkeys((text, without_cdata(text))):
+            self.xml(form, path, shown, place, properties)
 
     def xml(self, text, path, shown, place, properties):
         for pattern in (OFFICE_PERSON, OFFICE_PROPERTY) if properties else (OFFICE_PERSON,):
@@ -506,30 +545,63 @@ def strictly(content, encoding):
         return None
 
 
+def sections(text):
+    """Comments, instructions and CDATA sections from left to right: the one that opens first holds what follows
+    up to its own end. An opening without an end is passed over. Yields where it begins and ends, and its content."""
+    at, endless = 0, set()
+    while opened := SECTION.search(text, at):
+        closing = SECTION_ENDS[opened[0]]
+        # An end that was not found once is not looked for again, so that such openings take no longer.
+        end = -1 if closing in endless else text.find(closing, opened.end())
+        if end < 0:
+            endless.add(closing)
+            at = opened.end()
+            continue
+        at = end + len(closing)
+        yield opened.start(), opened[0], text[opened.end() : end], at
+
+
 def without_cdata(text):
-    """Looks for each end once, so that sections without one take no longer."""
     pieces, at = [], 0
-    while (start := text.find("<![CDATA[", at)) >= 0 and (end := text.find("]]>", start + 9)) >= 0:
-        pieces += [text[at:start], html.escape(text[start + 9 : end])]
-        at = end + 3
+    for start, opening, content, end in sections(text):
+        if opening == "<![CDATA[":
+            pieces += [text[at:start], html.escape(content)]
+            at = end
     return "".join([*pieces, text[at:]])
 
 
 def asides(text):
     """The text without its comments and processing instructions, and what those say, each on its line."""
     outside, inside, at = [], [], 0
-    while opened := ASIDE.search(text, at):
-        closing = ASIDE_ENDS[opened[0]]
-        end = text.find(closing, opened.end())
-        # Looked for once, so that openings without an end take no longer.
-        if end < 0:
-            break
-        before = text[at : opened.start()]
-        outside.append(before)
-        # A space keeps two of them apart, and the line ends between them keep their count.
-        inside += [" ", "\n" * before.count("\n"), text[opened.end() : end]]
-        at = end + len(closing)
+    for start, opening, content, end in sections(text):
+        if opening != "<![CDATA[":
+            before = text[at:start]
+            outside.append(before)
+            # A space keeps two of them apart, and the line ends between them keep their count.
+            # A section written in a comment is read like any other.
+            inside += [" ", "\n" * before.count("\n"), without_cdata(content)]
+            at = end
     return "".join([*outside, text[at:]]), "".join(inside)
+
+
+def pdf_string(content, at):
+    """A string of a PDF from behind its `(` up to the `)` that closes it, parentheses in pairs included.
+    Only so far, so that no file takes long."""
+    depth, end = 0, at + 1000
+    for match in PDF_PARENTHESIS.finditer(content, at, end):
+        if match[0] == b"(":
+            depth += 1
+        elif match[0] == b")":
+            if not depth:
+                return content[at : match.start()]
+            depth -= 1
+    return content[at:end]
+
+
+def unpacked(package, part):
+    """A piece at a time: read in one go, a part whose size is understated is unpacked whole before that shows."""
+    with package.open(part) as stream:
+        return b"".join(iter(lambda: stream.read(1024 * 1024), b""))
 
 
 def attribute_authors(text):
