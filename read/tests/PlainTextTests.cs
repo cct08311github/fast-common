@@ -50,6 +50,90 @@ public sealed class PlainTextTests
         Assert.Equal("p0.0.0 <Unreadable:00D8>a", Of([0, 0xD8, (byte)'a', 0], 2)[3]);
     }
 
+    private const int Start = 1 << 20;
+
+    /// <summary>Short lines of plain letters, the last one ended, so that what follows stands on a line of its own.</summary>
+    private static byte[] Plain(int length) => [.. Enumerable.Range(1, length).Select(i => i % 100 == 0 || i == length ? (byte)'\n' : (byte)'a')];
+
+    private static List<string> After(int plain, params byte[] rest) => Of([.. Plain(plain), .. rest]);
+
+    [Theory]
+    [InlineData(950, 4, Traditional)]
+    [InlineData(54936, 5, Simplified)]
+    public void What_is_no_UTF_8_far_behind_the_start_is_seen(int page, int number, string text)
+    {
+        var lines = After(Start + 10, Encoding.GetEncoding(page).GetBytes(text));
+        Assert.Equal($"document Text {number} 2", lines[1]);
+        Assert.Equal($"p0.0.0 {text}", lines[^2]);
+    }
+
+    /// <summary>A character may stand across any boundary that the file is looked at in.</summary>
+    [Theory]
+    [InlineData(Start - 1)]
+    [InlineData(Start)]
+    [InlineData(Start + 1)]
+    [InlineData(2 * Start - 1)]
+    public void UTF_8_stays_UTF_8_with_a_character_across_a_boundary(int plain)
+    {
+        var lines = After(plain, "好"u8.ToArray());
+        Assert.Equal(["document Text 1 0", "p0.0.0 好", "end 1 None"], [lines[1], lines[^2], lines[^1]]);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(Start + 10)]
+    public void A_character_cut_at_the_end_does_not_change_the_encoding(int plain)
+    {
+        var lines = After(plain, [.. "會議紀錄"u8, 0xE5, 0xA5]);
+        Assert.Equal(["document Text 1 2", "p0.0.0 會議紀錄<Unreadable:E5A5>"], [lines[1], lines[^2]]);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(Start + 10)]
+    public void A_broken_byte_in_the_middle_does_not_change_the_encoding(int plain)
+    {
+        var lines = After(plain, [.. "會議"u8, 0xFF, .. "紀錄\n"u8, .. Plain(plain)]);
+        Assert.Equal("document Text 1 2", lines[1]);
+        Assert.Contains("p0.0.1 會議<Unreadable:FF>紀錄", lines);
+    }
+
+    /// <summary>One broken place in a hundred characters beyond plain letters, and one in any case.</summary>
+    [Theory]
+    [InlineData(2, 1, false)]
+    [InlineData(3, 1, true)]
+    [InlineData(199, 2, false)]
+    [InlineData(200, 2, true)]
+    [InlineData(200, 3, false)]
+    public void Only_few_broken_places_leave_it_UTF_8(int characters, int broken, bool utf8)
+    {
+        var file = Encoding.UTF8.GetBytes(new string('好', characters)).Concat(Enumerable.Range(0, broken).SelectMany(_ => (byte[])[(byte)' ', 0xFF])).ToArray();
+        Assert.Equal(utf8, Of(file)[1].StartsWith("document Text 1 "));
+    }
+
+    [Theory]
+    [InlineData(950, 4, Traditional)]
+    [InlineData(950, 4, "中華民國台北市信義區松仁路，聯絡人王小明，電話分機一二三。請於下週五前回覆，謝謝您的配合與協助。")]
+    [InlineData(950, 4, "品名,數量,金額\n筆記型電腦,3,90000\n螢幕,5,25000\n合計,8,115000\n")]
+    [InlineData(950, 4, "name,amount,note\nalpha,100,ok\nbeta,200,王\ngamma,300,ok\n")]
+    [InlineData(950, 4, "A long line of plain letters with only very little of anything else: 台北.")]
+    [InlineData(950, 4, "version 2 (測試版)")]
+    [InlineData(54936, 5, Simplified)]
+    [InlineData(54936, 5, "姓名,部门\n张伟,财务\n王芳,信息科技\n")]
+    public void Big5_and_GB18030_are_not_taken_for_UTF_8(int page, int number, string text)
+    {
+        var bytes = Encoding.GetEncoding(page).GetBytes(text);
+        foreach (var file in (byte[][])[bytes, [.. Plain(Start + 10), .. bytes]]) Assert.Equal($"document Text {number} 2", Of(file)[1]);
+    }
+
+    [Fact]
+    public void A_text_is_not_cut_within_a_surrogate_pair()
+    {
+        var plain = new string('a', Limits.TextLength - 1);
+        var lines = Of(Encoding.UTF8.GetBytes(plain + "😀z"));
+        Assert.Equal(["p0.0.0 " + plain, "end 0 Text"], lines[^2..]);
+    }
+
     [Fact]
     public void Not_a_text()
     {

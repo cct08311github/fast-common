@@ -204,7 +204,7 @@ fn a_place_at_the_edge_of_a_sheet_is_accepted() {
         cells.extend(column.to_le_bytes());
         let formats = (7, vec![1, 0, 0, 0, 0, 0, 0, 0]);
         let sheet = (3, vec![8, 0, 0, 0, 0, 0]);
-        let answer = answer([(2, vec![1, 1, 0]), formats, sheet, (6, cells), (10, vec![1, 0, 0, 0, 0])]);
+        let answer = answer([(2, vec![3, 0, 0]), formats, sheet, (6, cells), (10, vec![1, 0, 0, 0, 0])]);
         let taken = blocks(&answer, Purpose::Show, Some(0)).find_map(|block| match block.unwrap() {
             Block::SheetRow { cells, .. } => cells[0].taken_from,
             _ => None,
@@ -217,36 +217,51 @@ fn a_place_at_the_edge_of_a_sheet_is_accepted() {
 #[test]
 fn more_than_the_limits() {
     const END: [u8; 5] = [0, 4, 0, 0, 0];
-    let text = || (2, vec![1, 1, 0]);
+    let book = || (2, vec![3, 0, 0]);
     let blocks = |count| {
-        answer([text()].into_iter().chain((1..count).map(|_| (9, vec![1, 0, 0, 0, 0]))).chain([(10, END.into())]))
+        answer([book()].into_iter().chain((1..count).map(|_| (9, vec![5, 0, 0, 0, 0]))).chain([(10, END.into())]))
     };
     assert!(is_right(&blocks(3_000_000), Purpose::Show));
     assert!(!is_right(&blocks(3_000_002), Purpose::Show));
     assert!(is_right(&blocks(3_000_002), Purpose::OnlyCells));
 
-    let note = |length: usize| (9, [vec![1], (length as u32).to_le_bytes().into(), vec![b'a'; length]].concat());
+    let note = |length: usize| (9, [vec![5], (length as u32).to_le_bytes().into(), vec![b'a'; length]].concat());
     let long =
-        |count| answer([text()].into_iter().chain((0..count).map(|_| note(10_000_000))).chain([(10, END.into())]));
+        |count| answer([book()].into_iter().chain((0..count).map(|_| note(10_000_000))).chain([(10, END.into())]));
     assert!(is_right(&long(9), Purpose::Show));
     assert!(!is_right(&long(10), Purpose::Show));
     assert!(is_right(&long(10), Purpose::OnlyCells));
 
     let table = |cells: u32| (5, [vec![0], cells.to_le_bytes().into(), vec![0; 4 * cells as usize]].concat());
-    assert!(is_right(&answer([text(), table(16_384), (10, END.into())]), Purpose::Show));
-    assert!(!is_right(&answer([text(), table(16_385), (10, END.into())]), Purpose::Show));
+    assert!(is_right(&answer([book(), table(16_384), (10, END.into())]), Purpose::Show));
+    assert!(!is_right(&answer([book(), table(16_385), (10, END.into())]), Purpose::Show));
 
     let row = |number: u32| {
         let cells = (1..=16_384u32).flat_map(|c| [c.to_le_bytes().as_slice(), &[0; 18]].concat());
         (6, [number.to_le_bytes().as_slice(), &[0, 0, 64, 0, 0]].concat().into_iter().chain(cells).collect())
     };
     let sheet = |rows| {
-        let start = [text(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (3, vec![8, 0, 0, 0, 0, 0])];
+        let start = [book(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (3, vec![8, 0, 0, 0, 0, 0])];
         answer(start.into_iter().chain((1..=rows).map(row)).chain([(10, END.into())]))
     };
     assert!(is_right(&sheet(122), Purpose::Show));
     assert!(!is_right(&sheet(123), Purpose::Show));
     assert!(is_right(&sheet(123), Purpose::OnlyCells));
+}
+
+/// As `Only_cells_come_from_a_workbook_alone` in the tests in C#.
+#[test]
+fn only_cells_come_from_a_workbook_alone() {
+    let book = || (2, vec![3, 0, 0]);
+    let end = || (10, vec![1, 0, 0, 0, 0]);
+    let right = |blocks: Vec<(u8, Vec<u8>)>| is_right(&answer(blocks), Purpose::OnlyCells);
+    assert!(right(vec![book(), (9, vec![5, 0, 0, 0, 0]), end()]));
+    assert!(!right(vec![(2, vec![2, 0, 0]), end()]));
+    assert!(!right(vec![(2, vec![1, 1, 0]), end()]));
+    assert!(!right(vec![book(), (8, vec![0; 45]), end()]));
+    for kind in [1, 2, 3] {
+        assert!(!right(vec![book(), (9, vec![kind, 0, 0, 0, 0]), end()]));
+    }
 }
 
 /// As `Each_sheet_counts_its_rows_from_the_start` in the tests in C#.

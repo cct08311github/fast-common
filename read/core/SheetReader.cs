@@ -70,7 +70,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var names = new List<string>();
         StringBuilder? defined = null;
         var position = new Place();
-        // At most each namespace of the part once, so no larger than the part itself and without a limit of its own.
+        // At most each namespace of the part once, so the limit of the names of a part holds for it.
         var unknown = new List<string>();
         // Excel names the folder of the file in a choice without a fallback; it changes with every move and is no content.
         var forms = new Alternatives(unknown.Add) { IgnoresFolder = true };
@@ -85,12 +85,16 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                     throw RefusedException.Damaged;
                 if (reader.LocalName == "workbookPr") _from1904 = Xml.IsTrue(reader.GetAttribute("date1904"));
                 else if (reader.LocalName == "sheet")
+                {
+                    Limits.Keep(sheets.Count);
                     sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => SectionMarks.Hidden, "veryHidden" => SectionMarks.VeryHidden, _ => SectionMarks.None }));
+                }
                 else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = new StringBuilder(reader.GetAttribute("name")).Append(" = ");
             }
             else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined.Append(reader.Value);
             else if (reader.NodeType == XmlNodeType.EndElement && reader.Is("definedName", S) && defined is not null)
             {
+                Limits.Keep(names.Count);
                 names.Add(defined.ToString());
                 defined = null;
             }
@@ -114,11 +118,16 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                 case "numFmts" or "cellXfs" when position.Depth != 1: throw RefusedException.Damaged;
                 // Outside of its list a format is that of a conditional one, not of cells; a style of another list has no cells.
                 case "numFmt" when position.Under("numFmts"):
-                    var (defined, code) = (Xml.Number(reader.GetAttribute("numFmtId")), reader.GetAttribute("formatCode") ?? "");
+                    // Taken for 0 when it cannot be read, it would be the format of every cell without one.
+                    var (defined, code) = (Index(reader.GetAttribute("numFmtId") ?? ""), reader.GetAttribute("formatCode") ?? "");
+                    Limits.Keep(own.Count);
                     // With two codes for one id, programs could differ in which they take; the same one again reads one way.
                     if (!own.TryAdd(defined, code) && own[defined] != code) throw RefusedException.Damaged;
                     break;
-                case "xf" when position.Under("cellXfs"): used.Add(Xml.Number(reader.GetAttribute("numFmtId"))); break;
+                case "xf" when position.Under("cellXfs"):
+                    Limits.Keep(used.Count);
+                    used.Add(Index(reader.GetAttribute("numFmtId")));
+                    break;
             }
         });
         // Cells with the same format share one entry, so that only a real difference counts as one.
@@ -149,7 +158,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             if (depth != 1 && reader.NodeType == XmlNodeType.Element && reader.Is("si", S)) throw RefusedException.Damaged;
             if (!text.Take(reader, "si", depth)) return;
             var value = answer.Cut(text.Take());
-            if (_shared.WrittenCount + (long)value.Length > limits.SharedTexts)
+            // Also an empty one takes room in the list.
+            if (_shared.WrittenCount + (long)value.Length + (_texts.Count + 1L) * Limits.SharedText > limits.SharedTexts)
             {
                 (full, Reached) = (true, Reached | Reached.SharedTexts);
                 return;
@@ -204,6 +214,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             // A range claims to be the original, also without a text: then nobody can tell for this id. Nor can anybody
             // when the range of the first cannot be read or does not hold that cell itself.
             var first = isShared && range is not null && sharedId is { } unclaimed && !shared.ContainsKey(unclaimed);
+            if (first) Limits.Keep(shared.Count);
             if (isShared && range is { } area && sharedId is { } claimed)
                 shared[claimed] = first && text.Length > 0 && area.Holds(number, column) ? (text, number, column, area) : null;
             // The original this cell is taken from: none outside of its range.
@@ -252,7 +263,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             switch (reader.LocalName)
             {
                 case "col" when start && Xml.IsTrue(reader.GetAttribute("hidden")):
-                    var (first, last) = (Math.Max(Xml.Number(reader.GetAttribute("min")), 1), Math.Min(Xml.Number(reader.GetAttribute("max")), Columns));
+                    var (first, last) = (Math.Max(Index(reader.GetAttribute("min")), 1), Math.Min(Index(reader.GetAttribute("max")), Columns));
                     if (first > last) break;
                     // Ranges of a sheet do not overlap, so there are no more than columns; a mark left out would be lost.
                     if (ranges++ >= Columns) throw RefusedException.Damaged;
@@ -263,7 +274,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                     {
                         if (inRow) throw RefusedException.Damaged;
                         // Numbers may be left out and then go on from the last one.
-                        var next = Xml.Number(reader.GetAttribute("r"), number + 1);
+                        var next = reader.GetAttribute("r") is { } given ? Index(given) : number + 1;
                         if (next <= number || next > Rows) throw RefusedException.Damaged;
                         (number, rowHidden, column) = (next, Xml.IsTrue(reader.GetAttribute("hidden")), 0);
                         row.Clear();
@@ -277,7 +288,9 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                         if (!inRow || inCell) throw RefusedException.Damaged;
                         var at = reader.GetAttribute("r") is { } place ? ColumnOf(place, number) : column + 1;
                         if (at <= column || at > Columns) throw RefusedException.Damaged;
-                        (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Xml.Number(reader.GetAttribute("s")), null, false, true);
+                        (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Index(reader.GetAttribute("s")), null, false, true);
+                        // Another style in its place could show a number as a date. 0 is there also without a list of styles.
+                        if (style >= Math.Max(_styles.Count, 1)) throw RefusedException.Damaged;
                         (isShared, range) = (false, null);
                         (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
                         value.Clear();
@@ -336,6 +349,13 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         if (inText && reader.NodeType == XmlNodeType.Element) throw RefusedException.Damaged;
     }
 
+    /// <summary>
+    /// A number from 0, such as one that points into a list; 0 when it is not there at all. Anything else is not taken
+    /// for a default, which would read something other than what stands there.
+    /// </summary>
+    private static int Index(string? value) =>
+        value is null ? 0 : Xml.Number(value.Trim(' ', '\t', '\r', '\n'), -1) is >= 0 and var index ? index : throw RefusedException.Damaged;
+
     /// <summary>The id of a shared formula, which is a number, so that "0" and "00" are one.</summary>
     private static uint? SharedId(string? value) =>
         value is null ? null
@@ -366,7 +386,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
 
     private RowCell MakeCell(int column, string kind, string value, string formula, CellMarks marks, int style)
     {
-        var format = style >= 0 && style < _styles.Count ? _styles[style] : 0;
+        var format = _styles.Count > 0 ? _styles[style] : 0;
         RowCell Of(CellKind what, ReadOnlyMemory<byte> bytes, string shown = "") => new(column, what, marks, format, bytes, formula, shown);
         ReadOnlyMemory<byte> own = answer.Cut(value);
         switch (kind)

@@ -30,13 +30,22 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         }
     }
 
+    /// <param name="Type">
+    /// A style is one only for what is of its type, and is based only on one of it. Null, when the file does not say,
+    /// stands for either.
+    /// </param>
+    private readonly record struct Said(string? Type, byte? Level, bool? Hidden, string? Base);
+
     private void ReadStyles(string part)
     {
-        var styles = new Dictionary<string, (byte? Level, bool? Hidden, string? Base)>();
+        // Styles of two types may have the same id.
+        var styles = new Dictionary<(string? Type, string Id), Said>();
         // The styles that are used where none is named, by their type.
-        var defaults = new Dictionary<string, (byte? Level, bool? Hidden, string? Base)>();
+        var defaults = new Dictionary<string, Said>();
         var inDefaults = false;
-        string? id = null, basedOn = null, type = null;
+        string? id = null, basedOn = null;
+        string? type = null;
+        var (isDefault, count) = (false, 0);
         byte? level = null;
         bool? hidden = null;
         // What a table style says for a part of the table, such as its first row, is not said for the whole style.
@@ -47,11 +56,13 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         // Without an id, or with an empty one, a style is not one that can be named.
         void Keep()
         {
-            var said = (level, hidden, basedOn);
-            if (type is not null && !defaults.TryAdd(type, said) && defaults[type] != said) throw RefusedException.Damaged;
+            Limits.Keep(count++);
+            var said = new Said(type, level, hidden, basedOn);
+            var kind = type ?? "paragraph";
+            if (isDefault && !defaults.TryAdd(kind, said) && defaults[kind] with { Type = null } != said with { Type = null }) throw RefusedException.Damaged;
             if (id is not { Length: > 0 }) return;
-            // With two of one id that say different things, programs could differ in which they take.
-            if (!styles.TryAdd(id, said) && styles[id] != said) throw RefusedException.Damaged;
+            // With two of one type and id that say different things, programs could differ in which they take.
+            if (!styles.TryAdd((type, id), said) && styles[(type, id)] != said) throw RefusedException.Damaged;
         }
 
         Xml.Read(package, part, limits, root => root.Is("styles", W), reader =>
@@ -64,7 +75,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
                 if (reader.LocalName == "style")
                 {
                     (id, basedOn, level, hidden) = (reader.GetAttribute("styleId", W), null, null, null);
-                    type = Xml.IsTrue(reader.GetAttribute("default", W)) ? reader.GetAttribute("type", W) ?? "paragraph" : null;
+                    (type, isDefault) = (reader.GetAttribute("type", W), Xml.IsTrue(reader.GetAttribute("default", W)));
                     if (reader.IsEmptyElement) Keep();
                 }
                 else if (reader.LocalName == "rPrDefault") inDefaults = !reader.IsEmptyElement;
@@ -79,17 +90,85 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
             else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "style" }) Keep();
             else if (reader is { NodeType: XmlNodeType.EndElement, LocalName: "rPrDefault" }) inDefaults = false;
         });
-        // What a style leaves open comes from the one it is based on, and so on; a circle ends after some steps.
-        Style Resolve((byte? Level, bool? Hidden, string? Base) all)
+
+        var resolved = Resolve(styles);
+        // Those without a type first: one that says its type comes before them.
+        foreach (var ((kind, name), _) in styles.OrderBy(s => s.Key.Type is not null))
         {
-            for (var steps = 0; steps < 10 && (all.Level is null || all.Hidden is null) && all.Base is { } from && styles.TryGetValue(from, out var more); steps++)
-                all = (all.Level ?? more.Level, all.Hidden ?? more.Hidden, more.Base);
-            return new(all.Level ?? 0, all.Hidden ?? false);
+            var all = resolved[(kind, name)];
+            var style = new Style(all.Level ?? 0, all.Hidden ?? false);
+            if (kind is null or "paragraph") _styles.Paragraphs[name] = style;
+            if (kind is null or "character") _styles.Characters[name] = style;
         }
 
-        foreach (var (name, own) in styles) _styles.ById[name] = Resolve(own);
-        if (defaults.TryGetValue("paragraph", out var paragraph)) _styles.Paragraph = Resolve(paragraph);
-        if (defaults.TryGetValue("character", out var character)) _styles.Character = Resolve(character);
+        Style Default(Said own)
+        {
+            var more = BaseOf(styles, own) is { } from ? resolved[from] : default;
+            return new(own.Level ?? more.Level ?? 0, own.Hidden ?? more.Hidden ?? false);
+        }
+
+        if (defaults.TryGetValue("paragraph", out var paragraph)) _styles.Paragraph = Default(paragraph);
+        if (defaults.TryGetValue("character", out var character)) _styles.Character = Default(character);
+    }
+
+    /// <summary>
+    /// The style that one is based on: of its type, or else one without a type. For one without a type, which stands for
+    /// either, a paragraph style comes before a character style.
+    /// </summary>
+    private static (string? Type, string Id)? BaseOf(Dictionary<(string? Type, string Id), Said> styles, Said own)
+    {
+        if (own.Base is not { } id) return null;
+        foreach (var type in own.Type is null ? (ReadOnlySpan<string?>)[null, "paragraph", "character"] : [own.Type, null])
+            if (styles.ContainsKey((type, id))) return (type, id);
+        return null;
+    }
+
+    /// <summary>
+    /// What a style leaves open comes from the one it is based on, and so on until that would come round again. Without
+    /// recursion and each style once: a chain can be as long as there are styles.
+    /// </summary>
+    private static Dictionary<(string? Type, string Id), (byte? Level, bool? Hidden)> Resolve(Dictionary<(string? Type, string Id), Said> styles)
+    {
+        var resolved = new Dictionary<(string? Type, string Id), (byte? Level, bool? Hidden)>();
+        var chain = new List<((string? Type, string Id) Key, Said Own)>();
+        var places = new Dictionary<(string? Type, string Id), int>();
+        foreach (var start in styles.Keys)
+        {
+            chain.Clear();
+            places.Clear();
+            (byte? Level, bool? Hidden) more = default;
+            var circle = -1;
+            for (var id = start; ;)
+            {
+                if (resolved.TryGetValue(id, out more)) break;
+                if (places.TryGetValue(id, out circle)) break;
+                circle = -1;
+                var own = styles[id];
+                places[id] = chain.Count;
+                chain.Add((id, own));
+                if (BaseOf(styles, own) is not { } from) break;
+                id = from;
+            }
+            var end = chain.Count;
+            if (circle >= 0)
+            {
+                // Each in a circle takes from those after it, up to itself: twice round from the back gives all of them.
+                var length = end - circle;
+                for (var i = 2 * length - 1; i >= 0; i--)
+                {
+                    var (key, own) = chain[circle + i % length];
+                    more = (own.Level ?? more.Level, own.Hidden ?? more.Hidden);
+                    if (i < length) resolved[key] = more;
+                }
+                (end, more) = (circle, resolved[chain[circle].Key]);
+            }
+            for (var i = end - 1; i >= 0; i--)
+            {
+                more = (chain[i].Own.Level ?? more.Level, chain[i].Own.Hidden ?? more.Hidden);
+                resolved[chain[i].Key] = more;
+            }
+        }
+        return resolved;
     }
 
     /// <summary>In the file 0 is the first heading and 9 is body text.</summary>
@@ -106,6 +185,7 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         {
             if (!forms.Skips(reader)) story.Take(reader);
         });
+        story.Finish();
     }
 
     internal static byte LevelOf(XmlReader reader) => Level(reader);
@@ -116,15 +196,15 @@ internal readonly record struct Style(byte Level, bool Hidden);
 
 internal sealed class Styles
 {
-    public readonly Dictionary<string, Style> ById = [];
+    public readonly Dictionary<string, Style> Paragraphs = [], Characters = [];
     /// <summary>Those used where none is named, or one that is not there.</summary>
     public Style Paragraph, Character;
     /// <summary>What the document says for all text.</summary>
     public bool Hidden;
 
-    public Style OfParagraph(string? id) => ById.TryGetValue(id ?? "", out var style) ? style : Paragraph;
+    public Style OfParagraph(string? id) => Paragraphs.TryGetValue(id ?? "", out var style) ? style : Paragraph;
 
-    public Style OfCharacter(string? id) => ById.TryGetValue(id ?? "", out var style) ? style : Character;
+    public Style OfCharacter(string? id) => Characters.TryGetValue(id ?? "", out var style) ? style : Character;
 
     /// <summary>
     /// What is said for all text holds whatever the styles say (ISO 29500-1, 17.7.3); otherwise a style of characters
@@ -166,6 +246,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool HiddenByStyle, Hidden;
         public string? LinkTarget;
         public bool PropertiesOfMark;
+        /// <summary>What <see cref="Done"/> and the box itself count in what is held back.</summary>
+        public long Held;
     }
 
     private sealed class Table
@@ -173,6 +255,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public List<List<Run>> Cells = [];
         public List<Run> Cell = [];
         public bool First = true;
+        /// <summary>Whether the cell has had a paragraph or a row of a table in it, also an empty one.</summary>
+        public bool Lines;
+        /// <summary>What the row takes when written.</summary>
+        public long Held;
     }
 
     private readonly Stack<Box> _outer = new();
@@ -180,6 +266,34 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     private Box _box = new();
     private string? _textKind;
     private readonly Former _former = new();
+    /// <summary>What all that is not written yet takes, at least: it is in memory until then.</summary>
+    private long _held;
+
+    private void Hold(Box box, long more)
+    {
+        box.Held += more;
+        if ((_held += more) > AnswerLimits.ToShow.Bytes) throw new ReachedException(Reached.Answer);
+    }
+
+    private void Hold(Table row, long more)
+    {
+        row.Held += more;
+        // A row is one block.
+        if ((_held += more) > AnswerLimits.ToShow.Bytes || row.Held > Answer.Longest) throw new ReachedException(Reached.Answer);
+    }
+
+    private void Release(Table row)
+    {
+        _held -= row.Held;
+        row.Held = 0;
+    }
+
+    /// <summary>A paragraph that waits to be written.</summary>
+    private void Wait(List<Run> runs, byte level, byte depth)
+    {
+        Hold(_box, 32 + Runs.Size(runs));
+        _box.Done.Add((runs, level, depth));
+    }
 
     public void Take(XmlReader reader)
     {
@@ -200,6 +314,9 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 break;
         }
     }
+
+    /// <summary>A text box that no paragraph follows would be lost.</summary>
+    public void Finish() => WriteBoxes();
 
     /// <summary>Of an equation only the characters are read, not how they stand.</summary>
     private static bool IsKnown(XmlReader reader) => reader.NamespaceURI == W || (reader.NamespaceURI == Xml.Math && reader.LocalName is "r" or "t");
@@ -233,17 +350,22 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             case "softHyphen": Add("\u00AD"); break;
             case "sym": Add($"[{reader.GetAttribute("font", W)} {reader.GetAttribute("char", W)}]"); break;
             case "footnoteReference" or "endnoteReference" or "commentReference": Add(reader.GetAttribute("id", W) ?? "", RunMarks.Reference); break;
-            case "footnote" or "endnote" or "comment": _box.Done.Add(([new(RunMarks.Reference, reader.GetAttribute("id", W) ?? "")], 0, 0)); break;
+            case "footnote" or "endnote" or "comment": Wait([new(RunMarks.Reference, reader.GetAttribute("id", W) ?? "")], 0, 0); break;
             case "fldSimple": Add(reader.GetAttribute("instr", W) ?? "", RunMarks.FieldCode); break;
             case "hyperlink": _box.LinkTarget = links.Target(reader.GetAttribute("id", Xml.Office)) + (reader.GetAttribute("anchor", W) is { } anchor ? "#" + anchor : ""); break;
             case "ins" or "moveTo": _changes.Push(Changed | RunMarks.Inserted); break;
             case "del" or "moveFrom": _changes.Push(Changed | RunMarks.Deleted); break;
             case "tbl": _box.Tables.Push(new()); break;
-            case "tr": _box.Tables.TryPeek(out var row); if (row is not null) row.Cells = []; break;
-            case "tc": _box.Tables.TryPeek(out var cell); if (cell is not null) cell.Cell = []; break;
+            case "tr":
+                if (!_box.Tables.TryPeek(out var row)) break;
+                Release(row);
+                row.Cells = [];
+                break;
+            case "tc": _box.Tables.TryPeek(out var cell); if (cell is not null) (cell.Cell, cell.Lines) = ([], false); break;
             case "txbxContent":
                 _outer.Push(_box);
                 _box = new();
+                Hold(_box, 256);
                 break;
         }
     }
@@ -262,14 +384,21 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 break;
             case "ins" or "moveTo" or "del" or "moveFrom": _ = _changes.TryPop(out _); break;
             case "tc":
-                if (_box.Tables.TryPeek(out var cell)) cell.Cells.Add(cell.Cell);
+                if (!_box.Tables.TryPeek(out var cell)) break;
+                if (cell.Cells.Count >= AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
+                Hold(cell, 4);
+                cell.Cells.Add(cell.Cell);
                 break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var table)) break;
                 EndRow(table);
                 break;
+            case "footnote" or "endnote" or "comment":
+                // One without content has no paragraph that would take its number along.
+                if (_outer.Count == 0 && _box.Tables.Count == 0) WriteDone(_box);
+                break;
             case "tbl":
-                _ = _box.Tables.TryPop(out _);
+                if (_box.Tables.TryPop(out var closed)) Release(closed);
                 WriteBoxes();
                 break;
             case "txbxContent" when _outer.Count > 0:
@@ -287,10 +416,12 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     {
         if (_box.Tables.TryPeek(out var table))
         {
-            if (table.Cell.Count > 0) table.Cell.Add(new(RunMarks.None, "\n"));
+            if (table.Lines) table.Cell.Add(new(RunMarks.None, "\n"));
             table.Cell.AddRange(runs);
+            table.Lines = true;
+            Hold(table, 7 + Runs.Size(runs));
         }
-        else if (_outer.Count > 0) _box.Done.Add((runs, level, depth));
+        else if (_outer.Count > 0) Wait(runs, level, depth);
         else
         {
             WriteDone(_box);
@@ -306,7 +437,12 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             // A table in a cell of another one: its rows become lines of that cell, parted by tabs.
             _box.Tables.Pop();
             var outer = _box.Tables.Peek();
-            if (outer.Cell.Count > 0) outer.Cell.Add(new(RunMarks.None, "\n"));
+            if (outer.Lines) outer.Cell.Add(new(RunMarks.None, "\n"));
+            outer.Lines = true;
+            // What was held for the inner row is now held for the outer one, with what parts its cells.
+            var moved = table.Held + 7L * table.Cells.Count;
+            Release(table);
+            Hold(outer, moved);
             for (var i = 0; i < table.Cells.Count; i++)
             {
                 if (i > 0) outer.Cell.Add(new(RunMarks.None, "\t"));
@@ -317,17 +453,19 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         else if (_outer.Count > 0)
         {
             var line = new List<Run>();
-            foreach (var cell in table.Cells)
+            for (var i = 0; i < table.Cells.Count; i++)
             {
-                if (line.Count > 0) line.Add(new(RunMarks.None, "\t"));
-                line.AddRange(cell);
+                if (i > 0) line.Add(new(RunMarks.None, "\t"));
+                line.AddRange(table.Cells[i]);
             }
-            _box.Done.Add((line, 0, 0));
+            Release(table);
+            Wait(line, 0, 0);
         }
         else
         {
             WriteDone(_box);
             answer.TableRow(table.Cells, table.First);
+            Release(table);
         }
         table.First = false;
         WriteBoxes();
@@ -337,6 +475,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     {
         foreach (var (runs, level, depth) in box.Done) answer.Paragraph(runs, level, depth);
         box.Done.Clear();
+        _held -= box.Held;
+        box.Held = 0;
     }
 
     /// <summary>Text boxes come once nothing around them is open any more.</summary>

@@ -216,6 +216,9 @@ enum Place {
 
 /// What has come so far, as far as it says what may come next.
 struct Order {
+    purpose: Purpose,
+    /// That of the document, once it has come.
+    document: Option<DocumentKind>,
     formats: usize,
     /// The number of the last row while in a sheet.
     sheet: Option<u32>,
@@ -255,7 +258,15 @@ impl<'a> Iterator for Blocks<'a> {
 
 impl Order {
     const fn new(purpose: Purpose) -> Self {
-        Self { formats: 0, sheet: None, sheets: false, place: Place::Start, left: Left::of(purpose) }
+        Self {
+            purpose,
+            document: None,
+            formats: 0,
+            sheet: None,
+            sheets: false,
+            place: Place::Start,
+            left: Left::of(purpose),
+        }
     }
 
     /// The length of the block that begins so.
@@ -279,8 +290,14 @@ impl Order {
             (Block::Refused(_), Place::Start | Place::Inside) => Place::Refused,
             (Block::Document { .. }, Place::Start) => Place::Inside,
             (Block::End { complete, reached }, place) => {
-                let may_be_complete = place == Place::Inside && *reached == 0;
-                if *complete && !may_be_complete {
+                // After a refusal nothing is said to be left out. Otherwise the answer is complete exactly when no limit
+                // was reached, which only a document can be.
+                let right = match place {
+                    Place::Refused => !*complete && *reached == 0,
+                    _ if *complete => place == Place::Inside && *reached == 0,
+                    _ => *reached != 0,
+                };
+                if !right {
                     return Err(Wrong);
                 }
                 Place::Over
@@ -289,8 +306,22 @@ impl Order {
             (_, Place::Inside) => Place::Inside,
             _ => return Err(Wrong),
         };
+        let show = self.purpose == Purpose::Show;
         match block {
+            Block::Document { kind, encoding, byte_order_mark, guessed, from_1904 } => {
+                if !self.fits(*kind, *encoding, *byte_order_mark, *guessed, *from_1904) {
+                    return Err(Wrong);
+                }
+                self.document = Some(*kind);
+            }
+            Block::Part { .. } if !show || self.document == Some(DocumentKind::Text) => return Err(Wrong),
+            Block::Note { kind: NoteKind::Outside | NoteKind::Macros | NoteKind::Embedded, .. } if !show => {
+                return Err(Wrong)
+            }
             Block::Section { kind, .. } => {
+                if !self.document.is_some_and(|document| has(document, *kind)) {
+                    return Err(Wrong);
+                }
                 self.sheet = (*kind == SectionKind::Sheet).then_some(0);
                 self.sheets |= self.sheet.is_some();
             }
@@ -302,7 +333,7 @@ impl Order {
             }
             Block::Paragraph { .. } | Block::TableRow { .. } if self.sheet.is_some() => return Err(Wrong),
             Block::Formats(list) => {
-                if self.sheets {
+                if self.sheets || self.document != Some(DocumentKind::Workbook) {
                     return Err(Wrong);
                 }
                 self.formats = list.len();
@@ -310,6 +341,34 @@ impl Order {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A plain text has an encoding and may have its two marks, only a workbook counts from 1904.
+    fn fits(
+        &self,
+        kind: DocumentKind,
+        encoding: Encoding,
+        byte_order_mark: bool,
+        guessed: bool,
+        from_1904: bool,
+    ) -> bool {
+        if self.purpose == Purpose::OnlyCells && kind != DocumentKind::Workbook {
+            return false;
+        }
+        if kind == DocumentKind::Text {
+            return encoding != Encoding::None && !(byte_order_mark && guessed) && !from_1904;
+        }
+        encoding == Encoding::None && !byte_order_mark && !guessed && (kind == DocumentKind::Workbook || !from_1904)
+    }
+}
+
+fn has(document: DocumentKind, section: SectionKind) -> bool {
+    use SectionKind::{Body, Comments, Sheet, Slide, SlideNotes};
+    match document {
+        DocumentKind::Text => section == Body,
+        DocumentKind::Word => !matches!(section, Sheet | Slide | SlideNotes),
+        DocumentKind::Workbook => matches!(section, Sheet | Comments),
+        DocumentKind::Slides => matches!(section, Slide | SlideNotes | Comments),
     }
 }
 
@@ -459,6 +518,12 @@ impl<'a> Content<'a> {
             return Err(Wrong);
         }
         let (value, formula, shown) = (self.text()?, self.text()?, self.text()?);
+        // Only a number and a yes or no are shown another way, and an empty cell has nothing.
+        if (kind == CellKind::Empty && !value.is_empty())
+            || (!shown.is_empty() && !matches!(kind, CellKind::Number | CellKind::Truth))
+        {
+            return Err(Wrong);
+        }
         let shared_formula = marks & 2 != 0;
         let taken_from = if shared_formula { self.place(formula)? } else { None };
         Ok(Cell {

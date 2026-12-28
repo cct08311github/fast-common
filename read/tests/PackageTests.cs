@@ -52,6 +52,76 @@ public sealed class PackageTests
         Assert.Equal("Damaged", Read([.. "PK\x03\x04"u8]));
     }
 
+    /// <summary>One entry whose directory and own header agree, so that only unpacking it can tell.</summary>
+    private static byte[] Claiming(int field, Func<uint, uint> change)
+    {
+        var file = Make.Zip(("a.txt", new string('a', 1000)));
+        foreach (var at in (int[])[14 + field, Directory(file) + 16 + field])
+            BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(at), change(BinaryPrimitives.ReadUInt32LittleEndian(file.AsSpan(at))));
+        return file;
+    }
+
+    [Fact]
+    public void Content_that_is_not_what_is_claimed_is_refused()
+    {
+        const int crc = 0, size = 8;
+        Assert.Equal("a.txt:1000", Read(Claiming(crc, c => c)));
+        Assert.Equal("Damaged", Read(Claiming(crc, c => c ^ 1)));
+        Assert.Equal("Damaged", Read(Claiming(size, s => s + 1)));
+        Assert.Equal("Damaged", Read(Claiming(size, s => s - 1)));
+    }
+
+    /// <summary>What unpacks to more than claimed is stopped at once, not at its end.</summary>
+    [Fact]
+    public void More_than_claimed_is_not_handed_out()
+    {
+        var file = Claiming(8, _ => 10);
+        using var part = new Package(file, Limits.ToShow).Open("a.txt");
+        var handed = 0;
+        Assert.Throws<RefusedException>(() =>
+        {
+            var buffer = new byte[100];
+            for (int count; (count = part.Read(buffer)) > 0;) handed += count;
+        });
+        Assert.Equal(0, handed);
+    }
+
+    private static byte[] Deflated(byte[] content, CompressionLevel level = CompressionLevel.Optimal)
+    {
+        var packed = new MemoryStream();
+        using (var deflate = new DeflateStream(packed, level, leaveOpen: true)) deflate.Write(content);
+        return packed.ToArray();
+    }
+
+    /// <summary>A whole deflate stream stands where the entry says its data is: nothing may follow it there.</summary>
+    [Fact]
+    public void Bytes_behind_the_packed_data_are_refused()
+    {
+        var random = new Random(1);
+        // Around the sizes of the buffers that deflate reads with.
+        foreach (var length in (int[])[0, 1, 3, 100, 8190, 8192, 8200, 16_384, 40_000, 200_000])
+        {
+            var content = new byte[length];
+            random.NextBytes(content);
+            foreach (var level in (CompressionLevel[])[CompressionLevel.Optimal, CompressionLevel.NoCompression])
+            {
+                var packed = Deflated(content, level);
+                string With(byte[] data) => Read(Zip([data], far: true, claimed: (ulong)data.Length, plain: content));
+                Assert.Equal($"a:{length}", With(packed));
+                foreach (var more in (int[])[1, 2, 10_000]) Assert.Equal("Damaged", With([.. packed, .. new byte[more]]));
+            }
+        }
+        // Streams of each size in small steps, so that one ends at every place of a buffer.
+        for (var length = 8150; length < 8230; length++)
+        {
+            var content = new byte[length];
+            random.NextBytes(content);
+            var packed = Deflated(content);
+            Assert.Equal($"a:{length}", Read(Zip([packed], far: true, claimed: (ulong)packed.Length, plain: content)));
+            Assert.Equal("Damaged", Read(Zip([[.. packed, 0]], far: true, claimed: (ulong)packed.Length + 1, plain: content)));
+        }
+    }
+
     [Fact]
     public void Two_ends_are_refused()
     {
@@ -180,6 +250,51 @@ public sealed class PackageTests
         Assert.Equal("TooLarge", Read(Far(f => [0, 0, 0xFFFF, 0xFFFF, .. f[4..]], record: false)));
         Assert.Equal("Damaged", Read(Far(f => [.. f[..4], uint.MaxValue, f[5]], record: false)));
         Assert.Equal("Damaged", Read(Far(f => [.. f[..5], uint.MaxValue], record: false)));
+    }
+
+    [Theory]
+    // In the far end record: the numbers of entries, the size and the start of the directory; in the locator: its place.
+    [InlineData(24)]
+    [InlineData(32)]
+    [InlineData(40)]
+    [InlineData(48)]
+    [InlineData(56 + 8)]
+    public void Values_of_a_far_record_that_cannot_be_are_refused(int field)
+    {
+        foreach (var value in (ulong[])[ulong.MaxValue, long.MaxValue, 1UL << 63, 1UL << 32])
+        {
+            // The old fields leave all to the far record.
+            var file = Far(_ => [0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, uint.MaxValue, uint.MaxValue]);
+            var far = Find(file, "PK\u0006\u0006");
+            BitConverter.GetBytes(value).CopyTo(file, far + field);
+            // Both numbers of entries must agree to be looked at further.
+            if (field is 24 or 32) BitConverter.GetBytes(value).CopyTo(file, far + 56 - field);
+            Assert.Contains(Read(file), (string[])["Damaged", "TooLarge"]);
+        }
+    }
+
+    [Fact]
+    public void A_negative_number_of_entries_is_refused()
+    {
+        // An empty directory, whose size and start fit, and 2^64 - 1 entries in it.
+        byte[] far =
+        [
+            .. "PK\x06\x06"u8, .. BitConverter.GetBytes(44L), 45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. BitConverter.GetBytes(-1L), .. BitConverter.GetBytes(-1L),
+            .. new byte[16], .. "PK\x06\x07"u8, 0, 0, 0, 0, .. BitConverter.GetBytes(0L), 1, 0, 0, 0,
+        ];
+        byte[] end = [.. "PK\x05\x06"u8, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0];
+        Assert.Equal("Damaged", Read([.. far, .. end]));
+    }
+
+    [Fact]
+    public void Far_values_that_cannot_be_are_refused()
+    {
+        const uint mark = uint.MaxValue;
+        foreach (var value in (long[])[-1, long.MinValue, long.MaxValue, 1L << 32])
+        {
+            Assert.NotEqual("a:3", Extra(mark, 3, [3, value]));
+            Assert.NotEqual("a:3", Extra(3, mark, [value, 3]));
+        }
     }
 
     /// <summary>One stored entry with this extra field in the directory, and these sizes outside of it.</summary>

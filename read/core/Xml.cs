@@ -30,6 +30,7 @@ internal static class Xml
         {
             var settings = Settings.Clone();
             settings.MaxCharactersInDocument = limits.Part;
+            settings.NameTable = new Names();
             using var reader = XmlReader.Create(package.Open(part), settings);
             var rooted = false;
             while (reader.Read())
@@ -44,6 +45,30 @@ internal static class Xml
             }
         }
         catch (XmlException) { throw RefusedException.Damaged; }
+    }
+
+    /// <summary>
+    /// The names of one part. The reader keeps every different one, also those of the attributes of one element, so
+    /// their number is a limit as well.
+    /// </summary>
+    private sealed class Names : XmlNameTable
+    {
+        private readonly NameTable _names = new();
+        private int _count;
+
+        public override string Add(string array) => _names.Get(array) ?? New(_names.Add(array));
+
+        public override string Add(char[] array, int offset, int length) => _names.Get(array, offset, length) ?? New(_names.Add(array, offset, length));
+
+        public override string? Get(string array) => _names.Get(array);
+
+        public override string? Get(char[] array, int offset, int length) => _names.Get(array, offset, length);
+
+        private string New(string name)
+        {
+            Limits.Keep(_count++);
+            return name;
+        }
     }
 
     public static bool Is(this XmlReader reader, string name, string space) => reader.LocalName == name && reader.NamespaceURI == space;
@@ -230,6 +255,7 @@ internal sealed class Links
             // The strict form has other names for the same kinds. Nothing else of it is understood.
             if (kind.StartsWith("http://purl.oclc.org/ooxml/", StringComparison.Ordinal)) throw new RefusedException(Refusal.Unknown);
             var outside = reader.GetAttribute("TargetMode") == "External";
+            Limits.Keep(links._byId.Count);
             // Two links with one id could be read in two ways.
             if (!links._byId.TryAdd(id, (KindOf(kind), outside ? target : Find(package, folder, target), outside))) throw RefusedException.Damaged;
         });

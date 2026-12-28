@@ -33,8 +33,14 @@ internal static class PlainText
         if (asked != TextEncoding.None) return (asked, asked == mark.Encoding ? DocumentMarks.ByteOrderMark : DocumentMarks.None, asked == mark.Encoding ? mark.Length : 0);
         if (mark.Length > 0) return (mark.Encoding, DocumentMarks.ByteOrderMark, mark.Length);
 
+        // UTF-16 shows at the start. Whether it is UTF-8 is only known at the end, and the two other encodings can be told
+        // apart only where there is more than plain letters, which may be anywhere.
         var sample = file[..Math.Min(file.Length, 1 << 20)];
-        if (System.Text.Unicode.Utf8.IsValid(WithoutCut(sample, file.Length)) && !sample.Contains((byte)0)) return (TextEncoding.Utf8, sample.ContainsAnyInRange((byte)0x80, (byte)0xFF) ? DocumentMarks.None : DocumentMarks.Guessed, 0);
+        if (!sample.Contains((byte)0))
+        {
+            if (System.Text.Unicode.Utf8.IsValid(file)) return (TextEncoding.Utf8, file.ContainsAnyInRange((byte)0x80, (byte)0xFF) ? DocumentMarks.None : DocumentMarks.Guessed, 0);
+            if (IsNearlyUtf8(file)) return (TextEncoding.Utf8, DocumentMarks.Guessed, 0);
+        }
         if (sample.Contains((byte)0))
         {
             // Plain letters in UTF-16 have their zero always on the same side.
@@ -45,29 +51,39 @@ internal static class PlainText
             if (even > 4 * odd && even > sample.Length / 20) return (TextEncoding.Utf16BigEndian, DocumentMarks.Guessed, 0);
             throw new RefusedException(Refusal.Unknown);
         }
-        return (Score(sample, TextEncoding.Big5) >= Score(sample, TextEncoding.Gb18030) ? TextEncoding.Big5 : TextEncoding.Gb18030, DocumentMarks.Guessed, 0);
+        return (Score(file, TextEncoding.Big5) >= Score(file, TextEncoding.Gb18030) ? TextEncoding.Big5 : TextEncoding.Gb18030, DocumentMarks.Guessed, 0);
     }
 
-    /// <summary>The sample may end inside a character.</summary>
-    private static ReadOnlySpan<byte> WithoutCut(ReadOnlySpan<byte> sample, int whole)
+    /// <summary>
+    /// UTF-8 with a few broken places, such as a character cut at the end: at least three characters beyond plain letters,
+    /// and no more broken places than one in a hundred of them, one in any case. Text in Big5 or GB18030 has far more.
+    /// </summary>
+    private static bool IsNearlyUtf8(ReadOnlySpan<byte> file)
     {
-        if (sample.Length == whole) return sample;
-        var end = sample.Length;
-        while (end > sample.Length - 4 && (sample[end - 1] & 0xC0) == 0x80) end--;
-        return sample[..(end - 1)];
+        var (valid, broken) = (0, 0);
+        // A character has two bytes at least, so more broken places than this are too many, however the rest goes.
+        var most = Math.Max(1, file.Length / 200);
+        for (var at = file.IndexOfAnyInRange((byte)0x80, (byte)0xFF); at >= 0; at = file.IndexOfAnyInRange((byte)0x80, (byte)0xFF))
+        {
+            file = file[at..];
+            if (Rune.DecodeFromUtf8(file, out _, out var used) == OperationStatus.Done) valid++;
+            else if (++broken > most) return false;
+            file = file[used..];
+        }
+        return valid >= 3 && broken <= Math.Max(1, valid / 100);
     }
 
     /// <summary>How well bytes fit: frequent characters count, bytes that are no text count heavily against.</summary>
-    private static double Score(ReadOnlySpan<byte> sample, TextEncoding encoding)
+    private static double Score(ReadOnlySpan<byte> file, TextEncoding encoding)
     {
         var (good, bad, all) = (0, 0, 0);
-        for (var i = 0; i < sample.Length; i++)
+        for (var i = 0; i < file.Length; i++)
         {
-            var lead = sample[i];
+            var lead = file[i];
             if (lead < 0x80) continue;
             all++;
-            if (i + 1 == sample.Length) break;
-            var trail = sample[++i];
+            if (i + 1 == file.Length) break;
+            var trail = file[++i];
             if (encoding == TextEncoding.Big5)
             {
                 // The first level holds the common characters; A1 to A3 are signs.

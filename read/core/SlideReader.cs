@@ -24,7 +24,9 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         Xml.Read(package, main, limits, root => root.Is("presentation", P), reader =>
         {
             if (forms.Skips(reader) || reader.NodeType != XmlNodeType.Element) return;
-            if (reader.Is("sldId", P)) order.Add(reader.GetAttribute("id", Xml.Office) ?? throw RefusedException.Damaged);
+            if (!reader.Is("sldId", P)) return;
+            Limits.Keep(order.Count);
+            order.Add(reader.GetAttribute("id", Xml.Office) ?? throw RefusedException.Damaged);
         });
         var slides = links.Inside(package, "slide").ToDictionary(l => l.Id, l => l.Part);
         for (var i = 0; i < order.Count; i++)
@@ -61,6 +63,14 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         var runs = new Runs();
         List<List<Run>>? cells = null;
         List<Run>? cell = null;
+        // Whether the cell has had a paragraph, and what the row takes when written.
+        var (lines, held) = (false, 0L);
+
+        void Hold(long more)
+        {
+            if ((held += more) > Answer.Longest) throw new ReachedException(Reached.Answer);
+        }
+
         var (inText, first, depth, begun, title) = (false, false, (byte)0, false, false);
         string? target = null;
         // A link is that of a text only in the properties of its run; a shape or the end of a paragraph has links too.
@@ -102,8 +112,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                     inRun = false;
                     break;
                 case "tbl": first = start; break;
-                case "tr" when start: cells = []; break;
-                case "tc" when start: cell = []; break;
+                case "tr" when start: (cells, held) = ([], 0); break;
+                case "tc" when start: (cell, lines) = ([], false); break;
             }
             if (!ends) return;
             switch (reader.LocalName)
@@ -113,13 +123,20 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                     if (cell is null) { if (done.Count > 0) answer.Paragraph(done, title ? (byte)1 : (byte)0, depth); }
                     else
                     {
-                        if (cell.Count > 0) cell.Add(new(RunMarks.None, "\n"));
+                        if (lines) cell.Add(new(RunMarks.None, "\n"));
                         cell.AddRange(done);
+                        lines = true;
+                        Hold(Runs.Size(done) + 7);
                     }
                     depth = 0;
                     break;
                 case "tc" when cell is not null:
-                    cells?.Add(cell);
+                    if (cells is not null)
+                    {
+                        if (cells.Count >= AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
+                        Hold(4);
+                        cells.Add(cell);
+                    }
                     cell = null;
                     break;
                 case "tr" when cells is not null:

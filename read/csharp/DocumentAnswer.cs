@@ -50,6 +50,7 @@ public static class DocumentAnswer
         var (blocks, cells) = (0, 0);
         if (Next(answer, ref buffer, ref left, formats) is not null) throw new WrongAnswerException();
         Block? before = null;
+        DocumentBlock? document = null;
         // The number of the last row while in a sheet, and whether there has been one.
         int? sheet = null;
         var sheets = false;
@@ -60,15 +61,18 @@ public static class DocumentAnswer
             var right = block switch
             {
                 RefusedBlock => true,
-                EndBlock end => !(end.Complete && (before is null or RefusedBlock || end.Reached != Reached.None)) && answer.ReadByte() < 0 && exitCode() == 0,
-                DocumentBlock => before is null,
+                EndBlock end => Ends(end, before) && answer.ReadByte() < 0 && exitCode() == 0,
+                DocumentBlock one => before is null && Fits(one, purpose),
                 _ => before is not (null or RefusedBlock),
             };
             right &= block switch
             {
                 SheetRowBlock cellsOf => cellsOf.Number > sheet,
                 ParagraphBlock or TableRowBlock => sheet is null,
-                FormatsBlock => !sheets,
+                FormatsBlock => !sheets && document?.Kind == DocumentKind.Workbook,
+                SectionBlock of => document is not null && Has(document.Kind, of.Kind),
+                PartBlock => purpose == Purpose.Show && document?.Kind != DocumentKind.Text,
+                NoteBlock note => purpose == Purpose.Show || note.Kind is not (NoteKind.Outside or NoteKind.Macros or NoteKind.Embedded),
                 _ => true,
             };
             if (block is SheetRowBlock at) sheet = at.Number;
@@ -80,11 +84,38 @@ public static class DocumentAnswer
             // A reader that refuses says so and ends.
             if (!right || (before is RefusedBlock && block is not EndBlock)) throw new WrongAnswerException();
             if (block is FormatsBlock list) formats = list.Formats.Count;
+            if (block is DocumentBlock kind) document = kind;
             before = block;
             yield return block;
             if (block is EndBlock) yield break;
         }
     }
+
+    /// <summary>
+    /// After a refusal nothing is said to be left out. Otherwise the answer is complete exactly when no limit was reached,
+    /// which only a document can be.
+    /// </summary>
+    private static bool Ends(EndBlock end, Block? before) =>
+        before is RefusedBlock ? !end.Complete && end.Reached == Reached.None
+        : end.Complete ? before is not null && end.Reached == Reached.None
+        : end.Reached != Reached.None;
+
+    /// <summary>A plain text has an encoding and may have its two marks, only a workbook counts from 1904.</summary>
+    private static bool Fits(DocumentBlock document, Purpose purpose)
+    {
+        var (kind, encoding, marks) = document;
+        if (purpose == Purpose.OnlyCells && kind != DocumentKind.Workbook) return false;
+        if (kind == DocumentKind.Text) return encoding != TextEncoding.None && marks is DocumentMarks.None or DocumentMarks.ByteOrderMark or DocumentMarks.Guessed;
+        return encoding == TextEncoding.None && (marks == DocumentMarks.None || kind == DocumentKind.Workbook && marks == DocumentMarks.From1904);
+    }
+
+    private static bool Has(DocumentKind document, SectionKind section) => document switch
+    {
+        DocumentKind.Text => section == SectionKind.Body,
+        DocumentKind.Word => section is >= SectionKind.Body and <= SectionKind.TextBox,
+        DocumentKind.Workbook => section is SectionKind.Sheet or SectionKind.Comments,
+        _ => section is SectionKind.Slide or SectionKind.SlideNotes or SectionKind.Comments,
+    };
 
     /// <summary>Null for "ready".</summary>
     private static Block? Next(Stream answer, ref byte[] buffer, ref long left, int formats)
@@ -128,6 +159,8 @@ public static class DocumentAnswer
                 {
                     var (column, kind, marks) = (c.Number(AnswerLimits.Columns, before + 1), (CellKind)c.Byte(5), (CellMarks)c.Byte(3));
                     var (format, value, formula, shown) = (c.Number(int.MaxValue), c.Text(), c.Text(), c.Text());
+                    // Only a number and a yes or no are shown another way, and an empty cell has nothing.
+                    if (kind == CellKind.Empty && value.Length > 0 || shown.Length > 0 && kind is not (CellKind.Number or CellKind.Truth)) throw new WrongAnswerException();
                     row[i] = new(column, kind, marks, format, value, formula, shown, marks.HasFlag(CellMarks.SharedFormula) ? c.Place(formula) : null);
                     if (row[i].Format >= formats) throw new WrongAnswerException();
                     before = row[i].Column;

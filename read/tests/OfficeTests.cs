@@ -270,6 +270,17 @@ public sealed class OfficeTests
         Assert.Equal(["ready 1", "refused TooLarge", "end 0 None"], Blocks.Lines(output.ToArray()));
     }
 
+    /// <summary>A length whose highest bit is set is a large one, not a negative one.</summary>
+    [Theory]
+    [InlineData(0x8000_0000)]
+    [InlineData(0xFFFF_FFFF)]
+    public void A_document_that_claims_2_GB_or_more_is_refused(uint length)
+    {
+        var output = new MemoryStream();
+        Assert.True(Document.Read(new MemoryStream([1, 1, 0, 0, .. BitConverter.GetBytes(length)]), output));
+        Assert.Equal(["ready 1", "refused TooLarge", "end 0 None"], Blocks.Lines(output.ToArray()));
+    }
+
     [Theory]
     [InlineData("0", "yyyy-mm-dd", false, "")]
     [InlineData("1", "yyyy-mm-dd", false, "1900-01-01")]
@@ -332,7 +343,244 @@ public sealed class OfficeTests
     [InlineData("1.5", "[hh]:mm", false, "")]
     [InlineData("1.5", "[mm]:ss", false, "")]
     [InlineData("1.5", "[S]", false, "")]
+    // Zero has the third part, a negative number the second, and a condition decides for itself.
+    [InlineData("0", "0%;-0%;\"-\"", false, "")]
+    [InlineData("0", "0%;-0%;0.00%", false, "0.00%")]
+    [InlineData("0", "0.00%;-0%", false, "0.00%")]
+    [InlineData("0.5", "0%;-0%;\"-\"", false, "50%")]
+    [InlineData("0", "yyyy-mm-dd;;\"-\"", true, "")]
+    [InlineData("0", "h:mm;;\"-\"", false, "")]
+    [InlineData("0", "0;0;h:mm", false, "00:00:00")]
+    [InlineData("-0.000001", "h:mm;\"-\"h:mm", true, "")]
+    [InlineData("45000", "[>100]yyyy-mm-dd", false, "")]
+    [InlineData("45000", "[Red][<=100]yyyy;0", false, "")]
+    [InlineData("45000", "0;[=0]yyyy;yyyy", false, "")]
+    [InlineData("0.5", "0%;[<0]0", false, "")]
+    [InlineData("45000", "[$-404]yyyy/m/d", false, "2023-03-15")]
+    [InlineData("45000", "yyyy\";<\"mm;@", false, "2023-03-15")]
+    [InlineData("0", "\\;0%", false, "")]
     public void Shown(string value, string format, bool from1904, string shown) => Assert.Equal(shown, NumberFormats.Show(value, format, from1904));
+
+    [Fact]
+    public void An_empty_cell_of_a_table_in_a_text_box_keeps_its_place()
+    {
+        var box = "<w:p><w:r><w:txbxContent><w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:txbxContent></w:r></w:p>";
+        Assert.Contains("p0.0.0 \tb", Content(Make.Word(box), "Word"));
+    }
+
+    [Fact]
+    public void A_text_box_that_no_paragraph_follows_is_read()
+    {
+        const string body = "<w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent>";
+        Assert.Contains("p0.0.0 boxed", Content(Make.Word(body), "Word"));
+    }
+
+    [Fact]
+    public void Empty_paragraphs_at_the_start_of_a_cell_are_lines()
+    {
+        const string a = "<w:p><w:r><w:t>a</w:t></w:r></w:p>";
+        var body = $"<w:tbl><w:tr><w:tc><w:p/><w:p/>{a}</w:tc><w:tc><w:p/><w:tbl><w:tr><w:tc>{a}</w:tc></w:tr></w:tbl></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+        Assert.Contains("tr1 \n\na | \na | ", Content(Make.Word(body), "Word"));
+        var table = "<a:tbl><a:tr><a:tc><a:txBody><a:p/><a:p><a:r><a:t>a</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl>";
+        Assert.Contains("tr1 \na", Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", table), "Slides"));
+    }
+
+    [Theory]
+    [InlineData("footnotes", "footnote")]
+    [InlineData("endnotes", "endnote")]
+    [InlineData("comments", "comment")]
+    public void A_note_without_content_keeps_its_number(string kind, string one)
+    {
+        var part = Make.WordPart(kind, $"<w:{one} w:id='1'/><w:{one} w:id='2'><w:p><w:r><w:t>two</w:t></w:r></w:p></w:{one}><w:{one} w:id='3'></w:{one}>");
+        var lines = Content(Make.Word("", ($"word/{kind}.xml", part), ("word/_rels/document.xml.rels", Make.Links($"r1 {kind} {kind}.xml"))), "Word");
+        Assert.Equal(["p0.0.0 <Reference:1>", "p0.0.0 <Reference:2>", "p0.0.0 two", "p0.0.0 <Reference:3>"], lines.Where(l => l.StartsWith('p')));
+    }
+
+    private static string StyleOf(string id, string type, string content) => $"<w:style w:type='{type}' w:styleId='{id}'>{content}</w:style>";
+
+    [Fact]
+    public void A_style_counts_only_for_what_is_of_its_type()
+    {
+        const string vanish = "<w:rPr><w:vanish/></w:rPr>";
+        var styles = StyleOf("P", "paragraph", vanish) + StyleOf("C", "character", vanish) + StyleOf("Based", "paragraph", "<w:basedOn w:val='C'/>")
+            + StyleOf("T", "table", vanish);
+        const string body = "<w:p><w:pPr><w:pStyle w:val='C'/></w:pPr><w:r><w:t>a</w:t></w:r><w:r><w:rPr><w:rStyle w:val='P'/></w:rPr><w:t>b</w:t></w:r>"
+            + "<w:r><w:rPr><w:rStyle w:val='T'/></w:rPr><w:t>c</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val='Based'/></w:pPr><w:r><w:t>d</w:t></w:r></w:p>";
+        Assert.Equal(["p0.0.0 abc", "p0.0.0 d"], Styled(body, styles).Skip(1));
+    }
+
+    [Fact]
+    public void Styles_of_two_types_may_have_one_id()
+    {
+        const string vanish = "<w:rPr><w:vanish/></w:rPr>";
+        // Under A the paragraph style is hidden, under B the character style; each is based on the one of its own type.
+        var styles = StyleOf("A", "paragraph", vanish) + StyleOf("A", "character", "") + StyleOf("B", "character", vanish) + StyleOf("B", "paragraph", "")
+            + StyleOf("P", "paragraph", "<w:basedOn w:val='A'/>") + StyleOf("C", "character", "<w:basedOn w:val='A'/>");
+        static string Of(string paragraph, string? character = null) =>
+            $"<w:p><w:pPr><w:pStyle w:val='{paragraph}'/></w:pPr><w:r>{(character is null ? "" : $"<w:rPr><w:rStyle w:val='{character}'/></w:rPr>")}<w:t>a</w:t></w:r></w:p>";
+        Assert.Equal(["p0.0.0 <Hidden:a>", "p0.0.0 a", "p0.0.0 <Hidden:a>", "p0.0.0 <Hidden:a>", "p0.0.0 a"],
+            Styled(Of("A") + Of("B") + Of("B", "B") + Of("P") + Of("B", "C"), styles).Skip(1));
+    }
+
+    [Theory]
+    [InlineData("paragraph")]
+    [InlineData("character")]
+    public void Two_styles_of_one_type_and_id_that_differ_are_refused(string type) => Assert.Contains("refused Damaged",
+        Blocks.Of(Make.Word("", ("word/styles.xml", Make.WordPart("styles", StyleOf("A", type, "") + StyleOf("A", type, "<w:rPr><w:vanish/></w:rPr>"))),
+            ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml")))));
+
+    [Theory]
+    [InlineData("<cols><col min='x' max='2' hidden='1'/></cols><sheetData/>")]
+    [InlineData("<cols><col min='1' max='' hidden='1'/></cols><sheetData/>")]
+    [InlineData("<cols><col min='-1' max='2' hidden='1'/></cols><sheetData/>")]
+    [InlineData("<cols><col min='1' max='99999999999' hidden='1'/></cols><sheetData/>")]
+    [InlineData("<sheetData><row r='x'><c><v>1</v></c></row></sheetData>")]
+    [InlineData("<sheetData><row r=''><c><v>1</v></c></row></sheetData>")]
+    [InlineData("<sheetData><row r='1.0'><c><v>1</v></c></row></sheetData>")]
+    public void A_number_that_is_none_is_refused(string sheet) => Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook(sheet)));
+
+    [Fact]
+    public void Numbers_may_be_left_out_or_stand_in_white_space()
+    {
+        Assert.Equal(["row 1 0 1:Number0 f0 '1' = ~", "row 3 0 1:Number0 f0 '1' = ~", "row 4 0 1:Number0 f0 '1' = ~"],
+            Sheet("<row><c><v>1</v></c></row><row r=' 3 '><c><v>1</v></c></row><row><c><v>1</v></c></row>"));
+        // A range without one of its ends marks nothing, or starts at the first column.
+        var lines = Blocks.Of(Make.Workbook("<cols><col min='2' hidden='1'/><col max='1' hidden='1'/></cols><sheetData><row><c><v>1</v></c><c><v>2</v></c></row></sheetData>"));
+        Assert.Contains("row 1 0 1:Number1 f0 '1' = ~ | 2:Number0 f0 '2' = ~", lines);
+    }
+
+    [Fact]
+    public void Styles_are_followed_as_far_as_they_go_and_once_around_a_circle()
+    {
+        static string Based(int id, int on, string more = "") => StyleOf($"S{id}", "paragraph", $"<w:basedOn w:val='S{on}'/>{more}");
+        const int far = 200_000;
+        var chain = string.Concat(Enumerable.Range(1, far).Select(i => Based(i, i - 1))) + StyleOf("S0", "paragraph", "<w:rPr><w:vanish/></w:rPr>");
+        // A circle of two, a third that leads into it, and one without anything to take.
+        var circle = Based(-1, -2) + Based(-2, -1, "<w:rPr><w:vanish/></w:rPr>") + Based(-3, -1) + Based(-4, -4);
+        static string P(int id) => $"<w:p><w:pPr><w:pStyle w:val='S{id}'/></w:pPr><w:r><w:t>a</w:t></w:r></w:p>";
+        Assert.Equal(["p0.0.0 <Hidden:a>", "p0.0.0 <Hidden:a>", "p0.0.0 <Hidden:a>", "p0.0.0 <Hidden:a>", "p0.0.0 a"],
+            Styled(P(far) + P(-1) + P(-2) + P(-3) + P(-4), chain + circle).Skip(1));
+    }
+
+    private static string Times(int count, string one) => string.Concat(Enumerable.Repeat(one, count));
+
+    private static string Numbered(int count, Func<int, string> one)
+    {
+        var all = new System.Text.StringBuilder();
+        for (var i = 0; i < count; i++) all.Append(one(i));
+        return all.ToString();
+    }
+
+    /// <summary>A small file can name more than the memory holds, so lists that are kept have a limit.</summary>
+    [Theory]
+    [InlineData("styles")]
+    [InlineData("formats")]
+    [InlineData("names")]
+    [InlineData("sheets")]
+    [InlineData("shared formulas")]
+    [InlineData("links")]
+    [InlineData("names of XML")]
+    [InlineData("styles of Word")]
+    [InlineData("slides")]
+    public void A_list_that_is_too_long_is_refused(string of)
+    {
+        const int many = Limits.Kept + 1;
+        var file = of switch
+        {
+            "styles" => Make.Workbook("<sheetData/>", styles: $"<cellXfs>{Times(many, "<xf/>")}</cellXfs>"),
+            "formats" => Make.Workbook("<sheetData/>", styles: $"<numFmts>{Numbered(many, i => $"<numFmt numFmtId='{i}'/>")}</numFmts>"),
+            "names" => Make.Workbook("<sheetData/>", names: Times(many, "<definedName>a</definedName>")),
+            "sheets" => Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument xl/workbook.xml")),
+                ("xl/workbook.xml", Make.Sheet("workbook", $"<sheets>{Times(many, "<sheet/>")}</sheets>"))),
+            "shared formulas" => Make.Workbook("<sheetData>" + Numbered(many / 16_000 + 1, row =>
+                $"<row>{Numbered(Math.Min(16_000, many - row * 16_000), i => $"<c><f t='shared' ref='' si='{row * 16_000 + i}'/></c>")}</row>") + "</sheetData>"),
+            "links" => Make.Word("", ("word/_rels/document.xml.rels", "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'>"
+                + Numbered(many, i => $"<Relationship Id='r{i}' Type='a' Target='b'/>") + "</Relationships>")),
+            "names of XML" => Make.Word(Numbered(many, i => $"<n{i}/>")),
+            "styles of Word" => Make.Word("", ("word/styles.xml", Make.WordPart("styles", Times(many, "<w:style/>"))),
+                ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))),
+            _ => Deck(Times(many, "<p:sldId r:id='r1'/>"), "r1 slide slides/slide1.xml", ""),
+        };
+        var lines = Blocks.Of(file);
+        Assert.Equal(["refused TooLarge", "end 0 None"], lines[^2..]);
+    }
+
+    /// <summary>Also an empty shared text takes room, or millions of them would take all the memory.</summary>
+    [Fact]
+    public void Empty_shared_texts_count_towards_their_limit()
+    {
+        var fit = (int)(Limits.ToShow.SharedTexts / Limits.SharedText);
+        var lines = Blocks.Of(Make.Workbook($"<sheetData><row><c t='s'><v>{fit}</v></c></row></sheetData>", Times(fit, "<si/>") + "<si><t>x</t></si>"));
+        Assert.Contains("row 1 0 1:Text0 f0 '' = ~", lines);
+        Assert.Equal("end 0 SharedTexts", lines[^1]);
+    }
+
+    /// <summary>What is held back until it can be written stops at what could be written, not at the end of the part.</summary>
+    [Theory]
+    [InlineData("cells", "Cells")]
+    [InlineData("paragraphs of a cell", "Answer")]
+    [InlineData("paragraphs of a text box", "Answer")]
+    [InlineData("text boxes", "Answer")]
+    [InlineData("cells of a slide", "Cells")]
+    [InlineData("paragraphs of a cell of a slide", "Answer")]
+    public void What_is_held_back_has_a_limit(string of, string limit)
+    {
+        static byte[] Slide(string row) => Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<a:tbl><a:tr>{row}</a:tr></a:tbl>");
+        var file = of switch
+        {
+            "cells" => Make.Word($"<w:tbl><w:tr>{Times(3_000_000, "<w:tc/>")}</w:tr></w:tbl>"),
+            "paragraphs of a cell" => Make.Word($"<w:tbl><w:tr><w:tc>{Times(6_000_000, "<w:p/>")}</w:tc></w:tr></w:tbl>"),
+            "paragraphs of a text box" => Make.Word($"<w:p><w:txbxContent>{Times(6_000_000, "<w:p/>")}</w:txbxContent></w:p>"),
+            "text boxes" => Make.Word($"<w:tbl><w:tr><w:tc><w:p>{Times(1_000_000, "<w:txbxContent/>")}</w:p></w:tc></w:tr></w:tbl>"),
+            "cells of a slide" => Slide(Times(3_000_000, "<a:tc/>")),
+            _ => Slide($"<a:tc>{Times(6_000_000, "<a:p/>")}</a:tc>"),
+        };
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var lines = Blocks.Of(file);
+        var used = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal($"end 0 {limit}", lines[^1]);
+        // Cells are counted while they are collected; for the rest it is the answer that would be too large in the end.
+        Assert.True(used < (limit == "Cells" ? 50_000_000 : 1_500_000_000), $"{used}");
+    }
+
+    [Theory]
+    [InlineData("", "0", true)]
+    [InlineData("", "1", false)]
+    [InlineData("<cellXfs><xf/><xf numFmtId='9'/></cellXfs>", "1", true)]
+    [InlineData("<cellXfs><xf/><xf numFmtId='9'/></cellXfs>", "2", false)]
+    [InlineData("<cellXfs><xf/></cellXfs>", "-1", false)]
+    [InlineData("<cellXfs><xf/></cellXfs>", "x", false)]
+    [InlineData("<cellXfs><xf/></cellXfs>", "", false)]
+    [InlineData("<cellXfs><xf numFmtId='-1'/></cellXfs>", "0", false)]
+    [InlineData("<cellXfs><xf numFmtId='x'/></cellXfs>", "0", false)]
+    [InlineData("<numFmts><numFmt numFmtId='x' formatCode='yyyy'/></numFmts>", "0", false)]
+    [InlineData("<numFmts><numFmt formatCode='yyyy'/></numFmts>", "0", false)]
+    public void A_style_or_format_that_is_not_there_is_refused(string styles, string style, bool there)
+    {
+        var lines = Blocks.Of(Make.Workbook($"<sheetData><row><c s='{style}'><v>1</v></c></row></sheetData>", styles: styles));
+        if (there) Assert.Equal("end 1 None", lines[^1]);
+        else Assert.Contains("refused Damaged", lines);
+    }
+
+    [Fact]
+    public void A_target_above_the_root_stays_in_the_package()
+    {
+        var lines = Linked(OfficeType + "header", "../../../h.xml", ("h.xml", Make.WordPart("hdr", "<w:p><w:r><w:t>head</w:t></w:r></w:p>")));
+        Assert.Contains("p0.0.0 head", lines);
+    }
+
+    [Theory]
+    [InlineData("oleObject")]
+    [InlineData("vbaProject")]
+    public void Something_outside_is_named_as_outside_alone(string kind)
+    {
+        var lines = Linked(OfficeType + kind, "x", ("word/x", ""));
+        var outside = Blocks.Of(Make.Word("", ("word/_rels/document.xml.rels", Make.Links($"r1 {kind} file:///x.bin"))));
+        Assert.Contains($"Outside {kind}: file:///x.bin", outside);
+        Assert.DoesNotContain(outside, l => l.StartsWith("Macros ") || l.StartsWith("Embedded "));
+        // The same kind inside of the package is named for what it is.
+        Assert.Contains(lines, l => l is "Macros word/x" or "Embedded word/x");
+    }
 
     [Fact]
     public void Slides()
@@ -1290,12 +1538,12 @@ public sealed class OfficeTests
     [Fact]
     public void Long_texts_in_cells_are_cut()
     {
-        var text = new string('a', Limits.TextLength + 1);
+        var text = "b" + new string('a', Limits.TextLength - 1) + "z";
         var shared = Blocks.Of(Make.Workbook("<sheetData><row><c t='s'><v>0</v></c></row></sheetData>", $"<si><t>{text}</t></si>"), mode: 2);
         var own = Blocks.Of(Make.Workbook($"<sheetData><row><c t='inlineStr'><is><t>{text}</t></is></c></row></sheetData>"), mode: 2);
         foreach (var lines in new[] { shared, own })
         {
-            Assert.Contains($"row 1 0 1:Text0 f0 '{text[1..]}' = ~", lines);
+            Assert.Contains($"row 1 0 1:Text0 f0 '{text[..^1]}' = ~", lines);
             Assert.Equal("end 0 Text", lines[^1]);
         }
     }
@@ -1313,12 +1561,16 @@ public sealed class OfficeTests
     [Fact]
     public void Small_files_are_quick()
     {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
         var ranges = string.Concat(Enumerable.Range(1, 16_384).Select(i => $"<col min='{i}' max='{i}' hidden='1'/>"));
         var row = "<row>" + string.Concat(Enumerable.Repeat("<c><v>1</v></c>", 16_000)) + "</row>";
-        var cells = Blocks.Of(Make.Workbook($"<cols>{ranges}</cols><sheetData>{string.Concat(Enumerable.Repeat(row, 50))}</sheetData>"), mode: 2);
-        var names = Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName name='n'>{string.Concat(Enumerable.Repeat("a<![CDATA[b]]>", 200_000))}</definedName>"));
-        var bytes = Blocks.Of([.. Enumerable.Repeat((byte)0xFF, 4_000_000)]);
+        var sheet = Make.Workbook($"<cols>{ranges}</cols><sheetData>{string.Concat(Enumerable.Repeat(row, 50))}</sheetData>");
+        var named = Make.Workbook("<sheetData/>", names: $"<definedName name='n'>{string.Concat(Enumerable.Repeat("a<![CDATA[b]]>", 200_000))}</definedName>");
+        byte[] text = [.. Enumerable.Repeat((byte)0xFF, 4_000_000)];
+        // Only the reading is timed, not the making of the files.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var cells = Blocks.Of(sheet, mode: 2);
+        var names = Blocks.Of(named);
+        var bytes = Blocks.Of(text);
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(15), $"{clock.Elapsed}");
         // Quick because all was read, not because it was refused.
         Assert.Equal(["end 1 None", "end 1 None", "end 0 Text"], [cells[^1], names[^1], bytes[^1]]);

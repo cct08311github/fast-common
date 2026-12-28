@@ -20,8 +20,9 @@ internal static class NumberFormats
     public static string Show(string value, string format, bool from1904)
     {
         if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number)) return "";
-        var (date, time, percent) = Kind(format);
-        if (percent) return Percent(number, format);
+        if (Section(format, number) is not { } section) return "";
+        var (date, time, percent) = Kind(section);
+        if (percent) return Percent(number, section);
         if (!date && !time) return "";
         // Rounded first: what is checked must be what is shown, also just below a limit.
         const double day = 86_400;
@@ -39,14 +40,46 @@ internal static class NumberFormats
     }
 
     /// <summary>
-    /// Only <c>0%</c> and <c>0.00%</c> with any number of zeros, colors aside: everything else would have to be built as
-    /// Excel does it. A second part is that of negative numbers.
+    /// The part of a format that is for this number: the first, and for zero the third when there is one. Null when this
+    /// cannot be shown: a condition decides which part it is, or a negative number has a part of its own.
     /// </summary>
-    private static string Percent(double number, string format)
+    private static string? Section(string format, double number)
     {
-        var end = format.IndexOf(';');
-        if (end >= 0 && number < 0) return "";
-        var first = end < 0 ? format : format[..end];
+        var sections = new List<string>(4);
+        var from = 0;
+        for (var i = 0; i < format.Length; i++)
+        {
+            switch (format[i])
+            {
+                case '\\' or '_' or '*': i++; break;
+                case '"': i = Next(format, '"', i); break;
+                case '[':
+                    if (i + 1 < format.Length && format[i + 1] is '<' or '>' or '=') return null;
+                    i = Next(format, ']', i);
+                    break;
+                case ';':
+                    sections.Add(format[from..i]);
+                    from = i + 1;
+                    break;
+            }
+        }
+        sections.Add(format[Math.Min(from, format.Length)..]);
+        if (number < 0 && sections.Count > 1) return null;
+        return sections[number == 0 && sections.Count > 2 ? 2 : 0];
+    }
+
+    private static int Next(string format, char end, int from)
+    {
+        var at = format.IndexOf(end, from + 1);
+        return at < 0 ? format.Length : at;
+    }
+
+    /// <summary>
+    /// Only <c>0%</c> and <c>0.00%</c> with any number of zeros, colors aside: everything else would have to be built as
+    /// Excel does it.
+    /// </summary>
+    private static string Percent(double number, string first)
+    {
         for (var open = first.IndexOf('['); open >= 0; open = first.IndexOf('['))
         {
             var close = first.IndexOf(']', open);
@@ -68,19 +101,19 @@ internal static class NumberFormats
         return name.StartsWith("Color", StringComparison.OrdinalIgnoreCase) && int.TryParse(name[5..], NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number is >= 1 and <= 56;
     }
 
-    /// <summary>Looks at the first part of a format, without what stands in quotes, in brackets or after a backslash.</summary>
+    /// <summary>Looks at one part of a format, without what stands in quotes, in brackets or after a backslash.</summary>
     private static (bool Date, bool Time, bool Percent) Kind(string format)
     {
         var (date, time, percent, afterPoint) = (false, false, false, false);
-        for (var i = 0; i < format.Length && format[i] != ';'; i++)
+        for (var i = 0; i < format.Length; i++)
         {
             switch (format[i])
             {
                 case '\\' or '_' or '*': i++; break;
-                case '"': i = Next('"', i); break;
+                case '"': i = Next(format, '"', i); break;
                 case '[':
                     // Hours that go on past 24 are not a time of day.
-                    var close = Next(']', i);
+                    var close = Next(format, ']', i);
                     if (IsElapsed(format.AsSpan(i + 1, close - i - 1))) return default;
                     i = close;
                     break;
@@ -105,12 +138,6 @@ internal static class NumberFormats
             foreach (var c in inside)
                 if (char.ToLowerInvariant(c) != char.ToLowerInvariant(inside[0])) return false;
             return true;
-        }
-
-        int Next(char end, int from)
-        {
-            var at = format.IndexOf(end, from + 1);
-            return at < 0 ? format.Length : at;
         }
     }
 }

@@ -66,8 +66,9 @@ internal sealed class Package
         // Counted each time: many links can lead to one part.
         _unpacked += entry.Size;
         if (_unpacked > _limits.AllParts) throw new RefusedException(Refusal.TooLarge);
-        var bytes = new MemoryStream(_file, (int)entry.Place, (int)entry.PackedSize, writable: false);
-        return new Checked(entry.Packed ? new DeflateStream(bytes, CompressionMode.Decompress) : bytes, entry);
+        if (!entry.Packed) return new Checked(new MemoryStream(_file, (int)entry.Place, (int)entry.PackedSize, writable: false), null, entry);
+        var bytes = new LastAlone(_file, (int)entry.Place, (int)entry.PackedSize);
+        return new Checked(new DeflateStream(bytes, CompressionMode.Decompress), bytes, entry);
     }
 
     private void ReadDirectory()
@@ -91,6 +92,7 @@ internal sealed class Package
         // Without one, a disk number that says it stands there is wrong; the other fields then fail the checks below.
         else if (Short(record, 4) != Short(record, 6) || Short(record, 8) != Short(record, 10) || Short(record, 4) == ushort.MaxValue)
             throw RefusedException.Damaged;
+        if (count < 0) throw RefusedException.Damaged;
         if (count > Limits.Entries) throw new RefusedException(Refusal.TooLarge);
         if (start < 0 || size < 0 || start > directoryEnd || size != directoryEnd - start) throw RefusedException.Damaged;
 
@@ -239,8 +241,26 @@ internal sealed class Package
     private static uint Int(ReadOnlySpan<byte> from, int at) => BinaryPrimitives.ReadUInt32LittleEndian(from[at..]);
     private static ulong Long(ReadOnlySpan<byte> from, int at) => BinaryPrimitives.ReadUInt64LittleEndian(from[at..]);
 
+    /// <summary>
+    /// Hands out the last byte only when asked again. Deflate asks for no more once its data has ended, so a last byte
+    /// that was never asked for stands behind that end, and one more request after it says that the data has no end.
+    /// </summary>
+    private sealed class LastAlone(byte[] file, int place, int length) : MemoryStream(file, place, length, writable: false)
+    {
+        private bool _starved;
+
+        /// <summary>Whether the data ends exactly with these bytes. Without any there is nothing that could hide.</summary>
+        public bool EndsHere => Length == 0 || Position == Length && !_starved;
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            _starved |= Position == Length;
+            return base.Read(buffer, offset, (int)Math.Min(count, Math.Max(Length - Position - 1, 1)));
+        }
+    }
+
     /// <summary>Counts and checks what comes out, up to the natural end.</summary>
-    private sealed class Checked(Stream inner, Entry entry) : Stream
+    private sealed class Checked(Stream inner, LastAlone? packed, Entry entry) : Stream
     {
         private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         private uint _crc = uint.MaxValue;
@@ -261,7 +281,7 @@ internal sealed class Package
             }
             else if (entry.Hash is null)
             {
-                if (_count != entry.Size || ~_crc != entry.Crc) throw RefusedException.Damaged;
+                if (_count != entry.Size || ~_crc != entry.Crc || packed is { EndsHere: false }) throw RefusedException.Damaged;
                 entry.Hash = _hash.GetHashAndReset();
             }
             return count;

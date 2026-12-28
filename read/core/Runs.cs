@@ -19,6 +19,14 @@ internal sealed class Runs
         _open.Append(text);
     }
 
+    /// <summary>The least that runs take when written.</summary>
+    public static long Size(List<Run> runs)
+    {
+        var size = 0L;
+        foreach (var run in runs) size += 6 + Math.Min(run.Text.Length, Limits.TextLength);
+        return size;
+    }
+
     public bool IsEmpty => _open.Length == 0 && _list.Count == 0;
 
     public List<Run> Take()

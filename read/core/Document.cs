@@ -87,6 +87,8 @@ internal static class Document
             foreach (var (kind, target, outside) in Links.AllOf(package, file, limits))
             {
                 if (outside) answer.Note(NoteKind.Outside, $"{kind}: {target}");
+                // Only a part can be told of below, so that no more is kept than there are parts.
+                else if (!package.Has(target)) continue;
                 else if (kind is "vbaProject" or "xlMacrosheet" or "xlIntlMacrosheet") linked[target] = NoteKind.Macros;
                 else if (kind is "oleObject" or "package" or "control" or "activeXControlBinary") linked.TryAdd(target, NoteKind.Embedded);
             }
