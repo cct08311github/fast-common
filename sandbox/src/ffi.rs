@@ -19,18 +19,31 @@ pub struct Started {
     code: u32,
 }
 
+// The numbers of `ContainerKind` in C#.
+const _: () = assert!(Kind::Strict as u32 == 0 && Kind::Ordinary as u32 == 1);
+
+/// Only the number of `Ordinary` asks for less protection.
+fn kind_of(number: u32) -> Kind {
+    if number == Kind::Ordinary as u32 {
+        Kind::Ordinary
+    } else {
+        Kind::Strict
+    }
+}
+
 /// 0 when the program runs, otherwise the number of the step that failed.
 ///
 /// # Safety
 /// `program`, `container` and `folder` must each point to that many UTF-16 units, and `started` to a `Started`. Only
 /// `folder` may be null, for none.
+// "_2": the numbers of the kinds changed their meaning, so a caller or a library from before has to fail to start.
 #[no_mangle]
-pub unsafe extern "C" fn fast_sandbox_start(
+pub unsafe extern "C" fn fast_sandbox_start_2(
     program: *const u16,
     program_length: usize,
     container: *const u16,
     container_length: usize,
-    strict: u32,
+    kind: u32,
     memory: usize,
     folder: *const u16,
     folder_length: usize,
@@ -44,7 +57,7 @@ pub unsafe extern "C" fn fast_sandbox_start(
     let folder =
         (!folder.is_null()).then(|| OsString::from_wide(unsafe { std::slice::from_raw_parts(folder, folder_length) }));
     let folder = folder.as_deref().map(Path::new);
-    let kind = if strict == 0 { Kind::Ordinary } else { Kind::Strict };
+    let kind = kind_of(kind);
     let result = match String::from_utf16(container) {
         Ok(container) => {
             let program = OsString::from_wide(program);
@@ -77,4 +90,16 @@ pub unsafe extern "C" fn fast_sandbox_forget(container: *const u16, container_le
     let container = unsafe { std::slice::from_raw_parts(container, container_length) };
     let result = String::from_utf16(container).map(|name| forget(&name));
     result.map_or(ERROR_INVALID_PARAMETER, |result| result.map_or_else(|e| e.code, |()| 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_not_asked_for_clearly_is_strict() {
+        for (number, kind) in [(0, Kind::Strict), (1, Kind::Ordinary), (2, Kind::Strict), (u32::MAX, Kind::Strict)] {
+            assert_eq!(kind_of(number), kind, "{number}");
+        }
+    }
 }

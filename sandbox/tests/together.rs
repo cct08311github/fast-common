@@ -2,14 +2,15 @@
 //! others, so another test that starts something would change it as well.
 #![cfg(windows)]
 use fast_sandbox::{forget, start, Kind, Launch};
-use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode};
+use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_NOOPENFILEERRORBOX};
 
 #[test]
 fn starts_at_the_same_time_leave_the_setting_as_it_was() {
     let tests = std::env::current_exe().unwrap();
     let program = tests.parent().unwrap().parent().unwrap().join(r"examples\child.exe");
+    // Not nothing, so that a start which leaves nothing behind is noticed, and not all that a start sets.
     // SAFETY: a number only.
-    unsafe { SetErrorMode(0) };
+    unsafe { SetErrorMode(SEM_NOOPENFILEERRORBOX) };
     std::thread::scope(|scope| {
         for i in 0..8 {
             let program = &program;
@@ -25,5 +26,5 @@ fn starts_at_the_same_time_leave_the_setting_as_it_was() {
         }
     });
     // SAFETY: as above.
-    assert_eq!(unsafe { GetErrorMode() }, 0);
+    assert_eq!(unsafe { GetErrorMode() }, SEM_NOOPENFILEERRORBOX);
 }

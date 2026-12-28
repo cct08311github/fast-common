@@ -7,7 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_EXECUTE,
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_ALL, GENERIC_EXECUTE,
     GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -19,8 +19,9 @@ use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteA
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetAce, GetTokenInformation, SecurityIdentification,
     TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE,
-    ACL, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
+    ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, INHERIT_ONLY_ACE, NO_PROPAGATE_INHERIT_ACE,
+    OBJECT_INHERIT_ACE, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_APPCONTAINER_INFORMATION,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
 use windows_sys::Win32::System::JobObjects::{
@@ -28,7 +29,9 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
+use windows_sys::Win32::System::SystemServices::{
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
+};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy,
     ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy,
@@ -100,26 +103,16 @@ impl Container {
 
     /// Lets programs in this container read a folder and what is in it, unless they already may.
     pub fn may_read(&self, folder: &[u16], strict: bool) -> Result<(), Code> {
-        let _turn = Turn::take()?;
-        let (mut descriptor, mut rules) = (null_mut(), null_mut());
-        // SAFETY: the name ends with a zero, and Windows fills in the pointers.
-        done(unsafe {
-            GetNamedSecurityInfoW(
-                folder.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                &mut rules,
-                null_mut(),
-                &mut descriptor,
-            )
-        })?;
-        // `rules` points into it.
-        let _descriptor = Local(descriptor);
         // Windows opens the folders of programs to all containers, and there this program may not change anything.
         let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
-        if rules.is_null() || lets_read(rules, self.0)? || lets_read(rules, all.0)? {
+        // Without a turn first: what needs no change needs no waiting for one.
+        if Rules::of(folder)?.suffice(self.0, all.0)? {
+            return Ok(());
+        }
+        let _turn = Turn::take()?;
+        // Read again: another program may have changed them in the meantime.
+        let rules = Rules::of(folder)?;
+        if rules.suffice(self.0, all.0)? {
             return Ok(());
         }
         let entry = EXPLICIT_ACCESS_W {
@@ -136,7 +129,7 @@ impl Container {
         };
         let mut wider = null_mut();
         // SAFETY: one entry, and Windows allocates the new list.
-        done(unsafe { SetEntriesInAclW(1, &entry, rules, &mut wider) })?;
+        done(unsafe { SetEntriesInAclW(1, &entry, rules.list, &mut wider) })?;
         let wider = Local(wider.cast());
         // SAFETY: the name ends with a zero, and the list is alive.
         done(unsafe {
@@ -160,6 +153,37 @@ impl Drop for Container {
     }
 }
 
+/// Who may do what with a folder, as it was when it was read.
+struct Rules {
+    /// Points into the descriptor. Null when the folder has no list, which leaves it open.
+    list: *mut ACL,
+    _descriptor: Local,
+}
+
+impl Rules {
+    fn of(folder: &[u16]) -> Result<Self, Code> {
+        let (mut descriptor, mut list) = (null_mut(), null_mut());
+        // SAFETY: the name ends with a zero, and Windows fills in the pointers.
+        done(unsafe {
+            GetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut list,
+                null_mut(),
+                &mut descriptor,
+            )
+        })?;
+        Ok(Self { list, _descriptor: Local(descriptor) })
+    }
+
+    fn suffice(&self, container: PSID, all: PSID) -> Result<bool, Code> {
+        Ok(self.list.is_null() || reads_already(self.list, container, all)?)
+    }
+}
+
 /// The rules of a folder are read, widened and written back. Without taking turns, one of two programs that do this at
 /// the same time would undo what the other has added.
 struct Turn(OwnedHandle);
@@ -169,12 +193,16 @@ impl Turn {
         const PATIENCE: u32 = 5000;
         let name = global(&format!("Folder.{}", user()?));
         // SAFETY: the name ends with a zero.
-        let mutex = unsafe { owned(CreateMutexW(null(), 0, name.as_ptr())) }?;
+        let mutex = match unsafe { owned(CreateMutexW(null(), 0, name.as_ptr())) } {
+            // Made by a program of the user with more rights, or by somebody else who took the name first.
+            Err(ERROR_ACCESS_DENIED) => return Err(ERROR_BUSY),
+            mutex => mutex?,
+        };
         // SAFETY: the handle is open.
         match unsafe { WaitForSingleObject(raw(&mutex), PATIENCE) } {
             // Abandoned: its owner has ended, and the turn is ours. The rules are read only now.
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(mutex)),
-            WAIT_TIMEOUT => Err(WAIT_TIMEOUT),
+            WAIT_TIMEOUT => Err(ERROR_BUSY),
             _ => Err(last()),
         }
     }
@@ -215,9 +243,11 @@ const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 /// The same as Windows writes it into rules that are only for what is inside.
 const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
 
-/// Whether an entry of the list lets this group read the folder and everything in it.
-fn lets_read(rules: *const ACL, group: PSID) -> Result<bool, Code> {
-    const INHERITED: u8 = SUB_CONTAINERS_AND_OBJECTS_INHERIT as u8;
+/// Whether the container may already read the folder itself and everything in it, through its own identity or the group
+/// `all`. One rule may give one part and another the rest. A rule that refuses either of them means no. One that refuses
+/// the container itself is ERROR_ACCESS_DENIED: granting it the right would take that refusal away.
+fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, Code> {
+    let (mut folder, mut files, mut folders, mut refused) = (false, false, false, false);
     // SAFETY: a list that Windows has given us.
     let count = u32::from(unsafe { (*rules).AceCount });
     for index in 0..count {
@@ -225,18 +255,38 @@ fn lets_read(rules: *const ACL, group: PSID) -> Result<bool, Code> {
         // SAFETY: as above, and the index is inside the list.
         ok(unsafe { GetAce(rules, index, &mut entry) })?;
         let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
-        // SAFETY: every entry begins with this header, and one that allows has a mask and then the identity.
-        let allows = unsafe {
-            u32::from((*entry).Header.AceType) == ACCESS_ALLOWED_ACE_TYPE
-                && (*entry).Header.AceFlags & INHERITED == INHERITED
-                && ((*entry).Mask & READ == READ || (*entry).Mask & ANY_READ == ANY_READ)
-                && EqualSid((&raw const (*entry).SidStart).cast_mut().cast(), group) != 0
-        };
-        if allows {
-            return Ok(true);
+        // SAFETY: every entry begins with this header.
+        let header = unsafe { (*entry).Header };
+        let kind = u32::from(header.AceType);
+        let denies = kind == ACCESS_DENIED_ACE_TYPE || kind == ACCESS_DENIED_CALLBACK_ACE_TYPE;
+        if !denies && kind != ACCESS_ALLOWED_ACE_TYPE {
+            continue;
+        }
+        // SAFETY: an entry of these kinds has a mask and then the identity.
+        let (mask, whom) = unsafe { ((*entry).Mask, (&raw const (*entry).SidStart).cast_mut().cast()) };
+        // SAFETY: all three are identities.
+        let (own, group) = unsafe { (EqualSid(whom, container) != 0, EqualSid(whom, all) != 0) };
+        if !own && !group {
+            continue;
+        }
+        if denies {
+            if mask & (READ | ANY_READ | GENERIC_ALL) != 0 {
+                if own {
+                    return Err(ERROR_ACCESS_DENIED);
+                }
+                refused = true;
+            }
+        } else if mask & READ == READ || mask & ANY_READ == ANY_READ {
+            let flags = u32::from(header.AceFlags);
+            folder |= flags & INHERIT_ONLY_ACE == 0;
+            // Otherwise it stops at what is directly inside.
+            if flags & NO_PROPAGATE_INHERIT_ACE == 0 {
+                files |= flags & OBJECT_INHERIT_ACE != 0;
+                folders |= flags & CONTAINER_INHERIT_ACE != 0;
+            }
         }
     }
-    Ok(false)
+    Ok(folder && files && folders && !refused)
 }
 
 /// Something that Windows has allocated for us with LocalAlloc.
@@ -410,5 +460,64 @@ fn confirm(holds: bool) -> Result<(), Code> {
         Ok(())
     } else {
         Err(ERROR_INVALID_DATA)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+
+    const OWN: &str = "S-1-15-2-100-200-300-400-500-600-700";
+    const ALL: &str = "S-1-15-2-2";
+
+    /// What these rules, in the text form of Windows, say to the container.
+    fn ask(rules: &str) -> Result<bool, Code> {
+        let text: Vec<u16> = format!("D:{rules}").encode_utf16().chain([0]).collect();
+        let mut descriptor = null_mut();
+        // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+        ok(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor,
+                null_mut(),
+            )
+        })?;
+        let descriptor = Local(descriptor);
+        let (mut present, mut list, mut defaulted) = (0, null_mut(), 0);
+        // SAFETY: the descriptor is alive, and Windows fills in the rest.
+        ok(unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut list, &mut defaulted) })?;
+        reads_already(list, sid(OWN)?.0, sid(ALL)?.0)
+    }
+
+    #[test]
+    fn the_folder_and_what_is_in_it_both_count() {
+        for who in [OWN, ALL] {
+            // In one rule, or as Windows writes it for the folders of programs.
+            assert_eq!(ask(&format!("(A;OICI;FRFX;;;{who})")), Ok(true));
+            assert_eq!(ask(&format!("(A;;FRFX;;;{who})(A;OICIIO;GRGX;;;{who})")), Ok(true));
+            assert_eq!(ask(&format!("(A;;FRFX;;;{who})(A;OIIO;GRGX;;;{who})(A;CIIO;GRGX;;;{who})")), Ok(true));
+            for part in [
+                format!("(A;;FRFX;;;{who})"),
+                format!("(A;OICIIO;GRGX;;;{who})"),
+                format!("(A;;FRFX;;;{who})(A;OIIO;GRGX;;;{who})"),
+                format!("(A;;FRFX;;;{who})(A;CIIO;GRGX;;;{who})"),
+                format!("(A;OICINP;FRFX;;;{who})"),
+                format!("(A;OICI;FR;;;{who})"),
+            ] {
+                assert_eq!(ask(&part), Ok(false), "{part}");
+            }
+        }
+        assert_eq!(ask("(A;OICI;FRFX;;;WD)"), Ok(false));
+    }
+
+    #[test]
+    fn a_refusal_is_not_passed_over() {
+        let both = format!("(A;OICI;FRFX;;;{OWN})(A;OICI;FRFX;;;{ALL})");
+        assert_eq!(ask(&format!("(D;;FR;;;{ALL}){both}")), Ok(false));
+        assert_eq!(ask(&format!("(D;OICIIO;GR;;;{ALL}){both}")), Ok(false));
+        assert_eq!(ask(&format!("(D;;FR;;;{OWN}){both}")), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(ask(&format!("(D;;FR;;;WD){both}")), Ok(true));
     }
 }

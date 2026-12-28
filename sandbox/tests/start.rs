@@ -10,11 +10,25 @@ use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
 const MEMORY: usize = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Removes what Windows has made for a container, also when the test fails. Declared before the programs that run in it,
+/// so that it comes after them.
+struct Forgotten(&'static str);
+
+impl Drop for Forgotten {
+    fn drop(&mut self) {
+        _ = forget(self.0);
+    }
+}
 
 /// The example next to this test program.
 fn child() -> PathBuf {
@@ -65,6 +79,7 @@ fn finish(mut child: Child, input: &[u8]) -> (u32, Vec<u8>) {
 
 #[test]
 fn more_than_the_pipes_hold_goes_both_ways() {
+    let _forgotten = Forgotten("Fast.Test.Echo");
     let data = vec![7; 5 << 20];
     for kind in [Kind::Strict, Kind::Ordinary] {
         let (code, output) = run("Fast.Test.Echo", kind, &[b"echo\n", data.as_slice()].concat());
@@ -74,6 +89,7 @@ fn more_than_the_pipes_hold_goes_both_ways() {
 
 #[test]
 fn memory_is_limited() {
+    let _forgotten = Forgotten("Fast.Test.Memory");
     // The same request both times: what differs is the limit alone.
     const ORDER: &[u8] = b"memory\n96\n";
     for kind in [Kind::Strict, Kind::Ordinary] {
@@ -86,6 +102,7 @@ fn memory_is_limited() {
 
 #[test]
 fn dropping_ends_it() {
+    let _forgotten = Forgotten("Fast.Test.Drop");
     let mut child = launch("Fast.Test.Drop", Kind::Ordinary);
     child.input.as_mut().unwrap().write_all(b"sleep\n").unwrap();
     assert_eq!(child.wait(Duration::from_millis(300)).unwrap(), None);
@@ -97,6 +114,7 @@ fn dropping_ends_it() {
 
 #[test]
 fn it_does_not_get_the_variables_of_the_user() {
+    let _forgotten = Forgotten("Fast.Test.Environment");
     for kind in [Kind::Strict, Kind::Ordinary] {
         let (code, output) = run("Fast.Test.Environment", kind, b"environment\n");
         let output = String::from_utf8(output).unwrap();
@@ -113,6 +131,7 @@ fn it_does_not_get_the_variables_of_the_user() {
 /// Only the two pipes are handed over, not whatever else the caller has marked to be inherited.
 #[test]
 fn it_does_not_inherit_other_handles() {
+    let _forgotten = Forgotten("Fast.Test.Inherit");
     // Long and new each time, so that nothing else the program may find under the same number passes for it.
     let secret: String = (0..4).map(|i| format!("{:016x}", RandomState::new().hash_one(i))).collect();
     let path = child().with_file_name(format!("inherit-{}.txt", std::process::id()));
@@ -172,6 +191,7 @@ fn one_at_a_time_and_nothing_is_left_for_the_next() {
 /// The job holds for all sessions of the user, whatever the case of the name.
 #[test]
 fn a_name_is_taken_however_it_is_written_and_from_wherever() {
+    let _forgotten = Forgotten("Fast.Test.Case");
     let program = child();
     let second = |container| {
         let launch = Launch { program: &program, container, kind: Kind::Ordinary, memory: MEMORY, folder: None };
@@ -205,9 +225,10 @@ fn named_job(name: &str) -> OwnedHandle {
 
 #[test]
 fn wrong_requests_say_where() {
-    let ask = |program: &Path, container: &str, memory, folder| {
+    let _forgotten = Forgotten("Fast.Test.Wrong");
+    fn ask(program: &Path, container: &str, memory: usize, folder: Option<&Path>) -> Option<Step> {
         start(&Launch { program, container, kind: Kind::Ordinary, memory, folder }).err().map(|e| e.step)
-    };
+    }
     let step = |program: &Path, memory| ask(program, "Fast.Test.Wrong", memory, None);
     assert_eq!(step(Path::new("child.exe"), MEMORY), Some(Step::Arguments));
     assert_eq!(step(&child(), 0), Some(Step::Arguments));
@@ -229,12 +250,38 @@ fn wrong_requests_say_where() {
         let answer = ask(&child(), "Fast.Test.Wrong", MEMORY, Some(folder));
         assert_eq!(answer, Some(Step::Arguments), "{}", folder.display());
     }
+
+    // Nothing from the network, however it is written. This needs the share of the drive that Windows has for
+    // administrators, which the automatic checks have.
+    let share = r"\\localhost\c$";
+    if Path::new(share).is_dir() {
+        let far = place.join("far");
+        let status = |arguments: &[&str]| std::process::Command::new("cmd").arg("/c").args(arguments).status().unwrap();
+        assert!(status(&["mklink", "/D", far.to_str().unwrap(), share]).success());
+        assert!(status(&["net", "use", "Y:", share]).success());
+        let answers: Vec<_> = [
+            format!(r"{share}\Windows"),
+            r"\\?\UNC\localhost\c$\Windows".into(),
+            r"\\.\UNC\localhost\c$\Windows".into(),
+            r"Y:\Windows".into(),
+            far.join("Windows").display().to_string(),
+        ]
+        .map(|folder| (ask(&child(), "Fast.Test.Wrong", MEMORY, Some(Path::new(&folder))), folder))
+        .into();
+        assert!(status(&["net", "use", "Y:", "/delete", "/y"]).success());
+        for (answer, folder) in answers {
+            assert_eq!(answer, Some(Step::Arguments), "{folder}");
+        }
+    } else {
+        assert!(std::env::var_os("CI").is_none(), "{share} is not there");
+    }
     std::fs::remove_dir_all(&place).unwrap();
 }
 
 /// What a reader may need, and what it cannot have: the libraries for windows need the system calls that are taken away.
 #[test]
 fn libraries_for_windows_do_not_load() {
+    let _forgotten = Forgotten("Fast.Test.Load");
     const ORDER: &[u8] =
         b"load\nbcrypt.dll advapi32.dll dbghelp.dll setupapi.dll dxgi.dll gdi32.dll user32.dll ole32.dll shell32.dll\n";
     for kind in [Kind::Strict, Kind::Ordinary] {
@@ -264,6 +311,7 @@ fn libraries_for_windows_do_not_load() {
 
 #[test]
 fn a_folder_can_be_opened_for_reading_only() {
+    let _forgotten = Forgotten("Fast.Test.Folder");
     let folder = std::env::temp_dir().join(format!("fast-sandbox-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inner")).unwrap();
     let file = folder.join("inner").join("file.txt");
@@ -283,17 +331,36 @@ fn a_folder_can_be_opened_for_reading_only() {
     for kind in [Kind::Strict, Kind::Ordinary, Kind::Strict] {
         assert_eq!(ask(kind, Some(&folder), look.clone()), (Some(0), "content".into()));
     }
-    let leave = |name| format!("leave\n{}\n", folder.join(name).display());
-    assert_ne!(ask(Kind::Ordinary, Some(&folder), leave("new.txt")).0, Some(0));
-    assert_ne!(ask(Kind::Ordinary, Some(&folder), leave(r"inner\file.txt")).0, Some(0));
+    for kind in [Kind::Strict, Kind::Ordinary] {
+        for name in ["new.txt", r"inner\file.txt"] {
+            let order = format!("leave\n{}\n", folder.join(name).display());
+            // ERROR_ACCESS_DENIED
+            assert_eq!(ask(kind, Some(&folder), order), (Some(0), "5".into()), "{kind:?} {name}");
+        }
+    }
+    assert!(!folder.join("new.txt").exists());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
 
-    // While another one is changing the rules of a folder, a start waits, and then gives up. The holder is a thread of
-    // its own, because the one that holds a mutex gets it again. It is in this test, as the only one that opens folders.
+    // While another one is changing the rules of a folder, a start that has nothing to change goes ahead. One that has
+    // waits, and then gives up. The holder is a thread of its own, because the one that holds a mutex gets it again. It
+    // is in this test, as the only one that opens folders.
+    let fresh = folder.with_extension("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let turn: Vec<u16> = format!(r"Global\Fast.Sandbox.Folder.{}", user()).encode_utf16().chain([0]).collect();
+    let refused = |folder| {
+        let launch = Launch {
+            program: &program,
+            container: "Fast.Test.Folder",
+            kind: Kind::Strict,
+            memory: MEMORY,
+            folder: Some(folder),
+        };
+        start(&launch).err().map(|e| (e.step, e.code))
+    };
     let (taken, when_taken) = mpsc::channel();
     let (release, when_released) = mpsc::channel::<()>();
+    let name = turn.clone();
     let holder = std::thread::spawn(move || {
-        let name: Vec<u16> = format!(r"Global\Fast.Sandbox.Folder.{}", user()).encode_utf16().chain([0]).collect();
         // SAFETY: the name ends with a zero, and the new mutex belongs to this thread.
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
         assert!(!mutex.is_null());
@@ -305,16 +372,41 @@ fn a_folder_can_be_opened_for_reading_only() {
         unsafe { ReleaseMutex(mutex) };
     });
     when_taken.recv_timeout(PATIENCE).unwrap();
-    let launch = Launch {
-        program: &program,
-        container: "Fast.Test.Folder",
-        kind: Kind::Strict,
-        memory: MEMORY,
-        folder: Some(&folder),
-    };
-    let failure = start(&launch).err().map(|e| (e.step, e.code));
+    let granted = ask(Kind::Strict, Some(&folder), look.clone());
+    let waited = refused(&fresh);
     release.send(()).unwrap();
     holder.join().unwrap();
-    assert_eq!(failure, Some((Step::Folder, 258))); // WAIT_TIMEOUT
+    assert_eq!(granted, (Some(0), "content".into()));
+    assert_eq!(waited, Some((Step::Folder, 170))); // ERROR_BUSY
+
+    // As a program with more rights would leave it: nobody else may open it.
+    let closed = closed_mutex(&turn);
+    assert_eq!(refused(&fresh), Some((Step::Folder, 170))); // ERROR_BUSY
+    drop(closed);
+    std::fs::remove_dir_all(&fresh).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+fn closed_mutex(name: &[u16]) -> OwnedHandle {
+    let rules: Vec<u16> = "D:P".encode_utf16().chain([0]).collect();
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 0,
+    };
+    // SAFETY: the text ends with a zero, and Windows fills in the pointer. It is not freed: the test ends soon.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rules.as_ptr(),
+            SDDL_REVISION_1,
+            &mut attributes.lpSecurityDescriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(made, 0);
+    // SAFETY: the name ends with a zero, and the attributes are alive.
+    let mutex = unsafe { CreateMutexW(&raw const attributes, 0, name.as_ptr()) };
+    assert!(!mutex.is_null());
+    // SAFETY: just made for us.
+    unsafe { OwnedHandle::from_raw_handle(mutex) }
 }

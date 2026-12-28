@@ -23,13 +23,19 @@ internal static class Program
             // Started by the second part after consent. Does nothing else.
             case ["--raised"]:
                 return Environment.IsPrivilegedProcess ? 0 : 3;
+            // For the automatic checks: the window, which also keeps what it says in a file.
+            case ["--report", var report]:
+                return Window(report);
             default:
-                return AppBuilder.Configure<App>().UsePlatformDetect().With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] })
-                    .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
+                return Window(null);
         }
     }
 
-    private sealed class App : Application
+    private static int Window(string? report) =>
+        AppBuilder.Configure(() => new App(report)).UsePlatformDetect().With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] })
+            .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
+
+    private sealed class App(string? report) : Application
     {
         public override void Initialize()
         {
@@ -39,7 +45,7 @@ internal static class Program
 
         public override void OnFrameworkInitializationCompleted()
         {
-            if (OperatingSystem.IsWindows() && ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.MainWindow = new ProbeWindow();
+            if (OperatingSystem.IsWindows() && ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.MainWindow = new ProbeWindow(report);
             base.OnFrameworkInitializationCompleted();
         }
     }

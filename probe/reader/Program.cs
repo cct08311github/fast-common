@@ -9,7 +9,7 @@ if (input.ReadLine() is not { } file || !ushort.TryParse(input.ReadLine(), out v
 var targets = new Attempts.Targets(file, port, process);
 using var output = Console.OpenStandardOutput();
 output.Write("ready\n"u8);
-foreach (var (_, works) in Attempts.All) output.Write([(byte)Attempts.Try(works, targets), (byte)'\n']);
+foreach (var attempt in Attempts.All) output.Write(Encoding.ASCII.GetBytes(Attempts.Try(attempt, targets) + "\n"));
 output.Write("end\n"u8);
 Attempts.End(0);
 return 0;

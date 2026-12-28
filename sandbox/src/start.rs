@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::OwnedHandle;
-use std::path::{Component, Path};
+use std::path::{Component, Path, Prefix};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -14,6 +14,7 @@ use windows_sys::Win32::Foundation::{
     SetHandleInformation, ERROR_INVALID_PARAMETER, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
+use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     THREAD_ERROR_MODE,
@@ -54,7 +55,8 @@ pub struct Launch<'a> {
     pub memory: usize,
     /// The folder on this computer with the libraries and data that belong to it, which it may read with everything in
     /// it. The right stays with the folder and holds for all programs in a container of this name, so it must be one
-    /// that holds nothing else. A whole drive or a link is refused.
+    /// that holds nothing else. A whole drive, a link or a place on the network is refused, also one that is reached
+    /// through a drive letter or through a link further up.
     pub folder: Option<&'a Path>,
 }
 
@@ -143,12 +145,26 @@ fn container_name(name: &str) -> Option<Vec<u16>> {
     fits.then(|| wide(OsStr::new(name))).flatten()
 }
 
-/// A folder and not a drive, a share or a link, whose target would be opened instead. With `..` it could be a drive as well.
+/// Whether the path begins with the letter of a drive of this computer.
+fn is_local(path: &Path) -> bool {
+    const REMOTE: u32 = 4; // DRIVE_REMOTE
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else { return false };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: the name ends with a zero.
+    unsafe { GetDriveTypeW(root.as_ptr()) != REMOTE }
+}
+
+/// A folder of this computer and not a drive, a share or a link, whose target would be opened instead. With `..` it could
+/// be a drive as well. The last question finds links further up that lead away from this computer.
 fn is_own_folder(folder: &Path) -> bool {
-    folder.is_absolute()
+    // First, so that nothing is asked of another computer.
+    is_local(folder)
+        && folder.is_absolute()
         && folder.parent().is_some()
         && !folder.components().any(|c| c == Component::ParentDir)
         && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && folder.canonicalize().is_ok_and(|real| is_local(&real))
 }
 
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
@@ -373,5 +389,20 @@ impl Drop for Attributes {
     fn drop(&mut self) {
         // SAFETY: made in `with_room`.
         unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_drive_of_this_computer_is_local() {
+        for path in [r"C:\Windows", r"\\?\C:\Windows"] {
+            assert!(is_local(Path::new(path)), "{path}");
+        }
+        for path in [r"\\server\share\inner", r"\\?\UNC\server\share\inner", r"\\.\UNC\server\share\inner", "inner"] {
+            assert!(!is_local(Path::new(path)), "{path}");
+        }
     }
 }

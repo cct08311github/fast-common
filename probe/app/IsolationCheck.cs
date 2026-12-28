@@ -8,7 +8,7 @@ using Fast.Sandbox;
 namespace Fast.Probe;
 
 /// <summary>What one kind of container did on this computer.</summary>
-/// <param name="Unclear">Attempts that showed nothing: without an answer inside, or not possible outside either.</param>
+/// <param name="Unclear">Attempts that showed nothing: without an answer or with an unexpected error inside, or not possible outside either.</param>
 /// <param name="Milliseconds">Until the program in the container was ready.</param>
 internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IReadOnlyList<string> NotRefused, IReadOnlyList<string> Unclear, double Milliseconds)
 {
@@ -32,28 +32,34 @@ internal static class IsolationCheck
     private const long Memory = 128L << 20;
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
-    /// <summary>Attempts that do not even work for this program, so that refusing them inside the container shows nothing.</summary>
+    /// <summary>
+    /// What both kinds of container did, and the attempts that do not even work for this program, before or after, so that
+    /// refusing them inside the container shows nothing.
+    /// </summary>
     public static async Task<(IReadOnlyList<IsolationResult> Results, IReadOnlyList<string> NotShown)> Run()
     {
         var file = Path.Combine(Path.GetTempPath(), $"FastProbe-{Guid.NewGuid():N}.txt");
-        await File.WriteAllTextAsync(file, "FastProbe");
         using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start(16);
         try
         {
+            await File.WriteAllTextAsync(file, "FastProbe");
+            listener.Start(16);
             var targets = new Attempts.Targets(file, (ushort)((IPEndPoint)listener.LocalEndpoint).Port, (uint)Environment.ProcessId);
-            var notShown = await Task.Run(() => Attempts.All.Where(a => Attempts.Try(a.Works, targets) != '1').Select(a => a.Name).ToList());
+            var before = await Outside(targets);
             await CloseArrived(listener);
-            var results = new List<IsolationResult>();
+            var runs = new List<(IsolationResult Result, string[] Answers)>();
             foreach (var kind in (ContainerKind[])[ContainerKind.Strict, ContainerKind.Ordinary])
             {
                 // One that arrived after the count of the kind before is still that kind's.
-                if (await CloseArrived(listener) > 0 && results.Count > 0) results[^1] = results[^1] with { Failure = Escaped };
-                var result = await Try(kind, targets, notShown);
+                if (await CloseArrived(listener) > 0 && runs.Count > 0) runs[^1] = (runs[^1].Result with { Failure = Escaped }, runs[^1].Answers);
+                var (result, answers) = await Try(kind, targets);
                 // A connection that arrived counts, whatever the reader says about it.
-                results.Add(await CloseArrived(listener) > 0 ? result with { Failure = Escaped } : result);
+                runs.Add((await CloseArrived(listener) > 0 ? result with { Failure = Escaped } : result, answers));
             }
-            return (results, notShown);
+            if (await CloseArrived(listener) > 0) runs[^1] = (runs[^1].Result with { Failure = Escaped }, runs[^1].Answers);
+            var notShown = before.Union(await Outside(targets)).ToList();
+            await CloseArrived(listener);
+            return (runs.Select(run => Judge(run.Result, run.Answers, notShown)).ToList(), notShown);
         }
         finally
         {
@@ -67,6 +73,10 @@ internal static class IsolationCheck
 
     private const string Escaped = "有網路連線從隔離區出來";
 
+    /// <summary>The attempts that do not work outside the container.</summary>
+    private static Task<List<string>> Outside(Attempts.Targets targets) =>
+        Task.Run(() => Attempts.All.Where(a => Attempts.Try(a, targets) != "1").Select(a => a.Name).ToList());
+
     /// <summary>Closes the connections that wait, and says how many there were.</summary>
     private static async Task<int> CloseArrived(TcpListener listener)
     {
@@ -75,17 +85,18 @@ internal static class IsolationCheck
         return count;
     }
 
-    private static async Task<IsolationResult> Try(ContainerKind kind, Attempts.Targets targets, IReadOnlyList<string> notShown)
+    /// <summary>The result without its attempts, and the reader's line for each of them. No lines after a failure.</summary>
+    private static async Task<(IsolationResult, string[])> Try(ContainerKind kind, Attempts.Targets targets)
     {
         var clock = Stopwatch.StartNew();
-        IsolationResult Failed(string why) => new(kind, why, [], [], 0);
+        (IsolationResult, string[]) Failed(string why) => (new(kind, why, [], [], 0), []);
         try
         {
             // With its own folder, because readers that bring libraries along need theirs.
             using var reader = await Task.Run(() => Isolated.Start(Reader, Container, kind, Memory, Path.GetDirectoryName(Reader)));
+            var (output, ready, code, took) = (new MemoryStream(), 0.0, (uint?)null, TimeSpan.Zero);
             // The time allowed is for the program; how long Windows took to start it is not part of it.
-            var started = clock.Elapsed;
-            var (output, ready, code) = (new MemoryStream(), 0.0, (uint?)null);
+            var sent = clock.Elapsed;
             await reader.Exchange(Encoding.UTF8.GetBytes($"{targets.File}\n{targets.Port}\n{targets.Process}\n"), (from, exit) =>
             {
                 var part = new byte[256];
@@ -95,9 +106,11 @@ internal static class IsolationCheck
                     output.Write(part, 0, count);
                 }
                 code = exit();
+                // Taken here: the window may be busy for a while before anything after this runs.
+                took = clock.Elapsed - sent;
                 return output;
             }, Patience);
-            if (clock.Elapsed - started > Patience) code = null;
+            if (took > Patience) code = null;
             var lines = Encoding.UTF8.GetString(output.ToArray()).Split('\n');
             if (code != 0)
             {
@@ -106,12 +119,24 @@ internal static class IsolationCheck
                 return Failed(code is { } number ? $"讀取程式在{at}結束，代碼 0x{number:X8}" : $"讀取程式在{at}沒有回應");
             }
             if (lines.Length != Attempts.All.Length + 3 || lines[0] != "ready" || lines[^2] != "end") return Failed("讀取程式的回覆不完整");
-            var worked = Attempts.All.Where((_, i) => lines[i + 1] == "1").Select(a => a.Name).ToList();
-            // A connection that is silently dropped gets no answer. There the port that listens is the witness.
-            var unclear = Attempts.All.Where((a, i) => lines[i + 1] != "1" && (notShown.Contains(a.Name) || lines[i + 1] != "0" && a.Name != Attempts.Network)).Select(a => a.Name).ToList();
-            return new(kind, null, worked, unclear, ready);
+            return (new(kind, null, [], [], ready), lines[1..^2]);
         }
         catch (IsolationException e) { return Failed($"無法啟動：步驟 {(int)e.Step}（{e.Step}），代碼 {e.NativeErrorCode}"); }
+    }
+
+    /// <summary>Sorts the lines of the reader into what was refused, what worked and what showed nothing.</summary>
+    private static IsolationResult Judge(IsolationResult result, string[] answers, IReadOnlyList<string> notShown)
+    {
+        var (worked, unclear) = (new List<string>(), new List<string>());
+        foreach (var (attempt, answer) in Attempts.All.Zip(answers))
+        {
+            if (answer == "1") worked.Add(attempt.Name);
+            // With the error, so that whoever reads this can tell what it was.
+            else if (answer.StartsWith('!')) unclear.Add($"{attempt.Name}（代碼 {answer[1..]}）");
+            // A connection that is silently dropped gets no answer. There the port that listens is the witness.
+            else if (notShown.Contains(attempt.Name) || answer != "0" && !(answer == "?" && attempt.Name == Attempts.Network)) unclear.Add(attempt.Name);
+        }
+        return result with { NotRefused = worked, Unclear = unclear };
     }
 
     public static string Describe(IsolationResult result)
@@ -120,7 +145,8 @@ internal static class IsolationCheck
         if (result.Failure is not null) return $"{name}：不可用。{result.Failure}";
         var time = $"{result.Milliseconds:0} 毫秒後就緒";
         var refused = Attempts.All.Length - result.NotRefused.Count - result.Unclear.Count;
-        if (!result.RefusedAll) return $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}（{time}）";
+        var unclear = result.Unclear.Count == 0 ? "" : $"；這幾種無法判斷：{string.Join("、", result.Unclear)}";
+        if (!result.RefusedAll) return $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}{unclear}（{time}）";
         var settings = result.Open ? "；讀得到登錄設定，這是 Windows 對這一種的設計" : "";
         if (!result.Holds) return $"{name}：擋下 {refused} 種越界動作，但這幾種無法判斷：{string.Join("、", result.Unclear)}{settings}（{time}）";
         return $"{name}：可用，{refused} 種越界動作{(result.Open ? "" : "全部")}被擋下{settings}（{time}）";

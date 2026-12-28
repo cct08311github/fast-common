@@ -109,4 +109,16 @@ mod tests {
         assert!(object.is_null());
         assert_eq!(index, 0);
     }
+
+    #[test]
+    fn every_thread_is_in_the_common_group() {
+        let (mut kind, mut more) = (-1, -1);
+        let none = std::ptr::null_mut();
+        // SAFETY: both point to a number, or are null.
+        unsafe {
+            assert_eq!(CoGetApartmentType(&mut kind, &mut more), DONE);
+            assert_eq!(CoGetApartmentType(none, none), DONE);
+        }
+        assert_eq!((kind, more), (1, 0));
+    }
 }

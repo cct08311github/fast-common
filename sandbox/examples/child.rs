@@ -29,7 +29,11 @@ fn main() {
                 println!("{}={}", name.to_string_lossy(), value.to_string_lossy());
             }
         }
-        "leave" => std::fs::write(line(&mut input), "something").unwrap(),
+        // Says "written", or the error number of Windows.
+        "leave" => match std::fs::write(line(&mut input), "something") {
+            Ok(()) => print!("written"),
+            Err(e) => print!("{}", e.raw_os_error().unwrap_or(0)),
+        },
         "look" => print!("{}", std::fs::read_to_string(line(&mut input)).unwrap_or("nothing".into())),
         // Reads through a handle of the program that started this one, by its number. The first line shows that it got
         // this far: a number that stands for nothing here ends the program.

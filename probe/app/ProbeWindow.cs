@@ -25,7 +25,8 @@ internal sealed class ProbeWindow : Window
     private string _screen = "";
     private int _pressed, _pressedInRemote, _pressedInOther;
 
-    public ProbeWindow()
+    /// <param name="report">A file that gets the results as they change, for the automatic checks.</param>
+    public ProbeWindow(string? report = null)
     {
         _isolation = new Row(1, "隔離執行", "自動進行，約一分鐘內完成。確認這台電腦能不能把讀檔案的程式關進沒有權限的隔離區。");
         _consent = new Row(2, "系統管理員同意", "按「測試」，Windows 會詢問是否允許變更，請按「是」。只確認能不能取得同意，不會改任何設定。", Row.Tool("測試", AskConsent));
@@ -53,6 +54,20 @@ internal sealed class ProbeWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = new ScrollViewer { Content = rows };
         Opened += async (_, _) => await Begin();
+        if (report is not null) DispatcherTimer.Run(() => Keep(report), TimeSpan.FromMilliseconds(500));
+    }
+
+    private bool Keep(string report)
+    {
+        try
+        {
+            // Under another name first, so that the file is never read half written.
+            File.WriteAllText(report + ".part", Report, new System.Text.UTF8Encoding(true));
+            File.Move(report + ".part", report, true);
+        }
+        // Somebody is reading it; the next time will do.
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return true;
     }
 
     // An exception that leaves one of these would end the program, so each question shows its own.
