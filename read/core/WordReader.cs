@@ -250,8 +250,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool PropertiesOfMark;
         /// <summary>What <see cref="Done"/> and the box itself count in what is held back.</summary>
         public long Held;
-        /// <summary>Whether the box stands in a hidden row of a table.</summary>
-        public bool InHiddenRow;
+        /// <summary>Whether the box stands in hidden text or a hidden row of a table, which hides all that is in it.</summary>
+        public bool InHidden;
     }
 
     private sealed class Table
@@ -268,7 +268,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool InRow, InCell;
         /// <summary>What the row takes when written.</summary>
         public long Held;
-        /// <summary>Whether the row is hidden, and whether a row around the table is, which hides all of its rows.</summary>
+        /// <summary>Whether the row is hidden, and whether something around the table is, which hides all of its rows.</summary>
         public bool Hidden, HiddenAround;
     }
 
@@ -336,10 +336,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
 
     private RunMarks Changed => _changes.Count > 0 ? _changes.Peek() : RunMarks.None;
 
-    private bool InHiddenRow => _box.Tables.TryPeek(out var table) ? table.Hidden : _box.InHiddenRow;
+    private bool InHidden => _box.Tables.TryPeek(out var table) ? table.Hidden : _box.InHidden;
 
     private void Add(string text, RunMarks marks = RunMarks.None) =>
-        _box.Paragraph.Add(text, marks | Changed | (_box.Hidden || InHiddenRow ? RunMarks.Hidden : 0));
+        _box.Paragraph.Add(text, marks | Changed | (_box.Hidden || InHidden ? RunMarks.Hidden : 0));
 
     private void Start(XmlReader reader, string name)
     {
@@ -374,7 +374,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             case "altChunk" or "subDoc": if (_unread.Add(name)) answer.Note(NoteKind.UnknownForm, name); break;
             case "tbl":
                 if (_box.Tables.TryPeek(out var around) && !around.InCell) throw RefusedException.Damaged;
-                _box.Tables.Push(new() { HiddenAround = InHiddenRow });
+                _box.Tables.Push(new() { HiddenAround = InHidden });
                 break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var row)) break;
@@ -390,9 +390,9 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 (cell.Cell, cell.Lines, cell.InCell) = ([], false, true);
                 break;
             case "txbxContent":
-                var hiding = InHiddenRow;
+                var hiding = _box.Hidden || InHidden;
                 _outer.Push(_box);
-                _box = new() { InHiddenRow = hiding };
+                _box = new() { InHidden = hiding };
                 Hold(_box, 256);
                 break;
         }

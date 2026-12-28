@@ -615,6 +615,24 @@ public sealed class OfficeTests
     }
 
     [Fact]
+    public void What_stands_in_a_text_box_of_hidden_text_is_hidden()
+    {
+        static string P(string text) => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>";
+        static string Box(string run, string content) => $"<w:r>{run}<w:txbxContent>{content}</w:txbxContent></w:r>";
+        const string vanish = "<w:rPr><w:vanish/></w:rPr>";
+        var inner = $"<w:p>{Box("", P("inner"))}</w:p><w:tbl><w:tr><w:tc>{P("cell")}</w:tc></w:tr></w:tbl>";
+        var body = $"<w:p>{Box(vanish, P("direct") + inner)}</w:p>"
+            + $"<w:p>{Box("<w:rPr><w:rStyle w:val='C'/></w:rPr>", P("character"))}</w:p>"
+            + $"<w:p><w:pPr><w:pStyle w:val='P'/></w:pPr>{Box("", P("paragraph"))}</w:p>"
+            + $"<w:p><w:r>{vanish}<w:t>gone</w:t></w:r>{Box("", P("after"))}</w:p>";
+        var styles = Make.WordPart("styles", $"<w:style w:type='character' w:styleId='C'>{vanish}</w:style><w:style w:type='paragraph' w:styleId='P'>{vanish}</w:style>");
+        var lines = Blocks.Of(Make.Word(body, ("word/styles.xml", styles), ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))));
+        string[] texts = ["direct", "inner", "cell", "character", "paragraph", "after"];
+        Assert.Equal(["<Hidden:direct>", "<Hidden:inner>", "<Hidden:cell>", "<Hidden:character>", "<Hidden:paragraph>", "after"],
+            texts.Select(t => lines.Single(l => l.Contains(t)).Split(' ')[^1]));
+    }
+
+    [Fact]
     public void A_target_above_the_root_stays_in_the_package()
     {
         var lines = Linked(OfficeType + "header", "../../../h.xml", ("h.xml", Make.WordPart("hdr", "<w:p><w:r><w:t>head</w:t></w:r></w:p>")));
