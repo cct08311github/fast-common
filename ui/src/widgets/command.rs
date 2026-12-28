@@ -33,12 +33,15 @@ pub struct CommandList {
     pub input: Option<Field>,
     rect: Rect,
     list: List,
+    /// Whether a press has come here and picked nothing since: a double click after it
+    /// is not swallowed. [`CommandList::reset`] leaves it: it is about the clicks.
+    unpicked: bool,
 }
 
 impl CommandList {
     /// A floating list; `empty` is what it says without results.
     pub fn new(empty: &str) -> CommandList {
-        CommandList { input: None, rect: Rect::default(), list: List::new(empty) }
+        CommandList { input: None, rect: Rect::default(), list: List::new(empty), unpicked: false }
     }
 
     /// A command bar with an input box.
@@ -63,6 +66,9 @@ impl CommandList {
 
     /// Places the panel.
     pub fn set_rect(&mut self, rect: Rect) {
+        if !rect.is_finite() {
+            return;
+        }
         self.rect = rect;
         let head = self.head();
         if let Some(input) = &mut self.input {
@@ -117,8 +123,9 @@ impl CommandList {
 
     /// Follows the mouse, the wheel and the keys.
     ///
-    /// A double click is swallowed: the first click has picked. Only where the press
-    /// before it was refused, its item not drawn yet, is it a press like any other.
+    /// A double click is swallowed where the first click has picked. Where the press
+    /// before it picked nothing, as on an item not drawn yet or on a list that was still
+    /// empty, it is a press like any other, which picks on release.
     /// The caller that closed the panel on a click has to swallow the rest of the same
     /// clicks itself.
     pub fn event(&mut self, event: &Event, items: &dyn Items) -> Option<CommandAction> {
@@ -135,20 +142,30 @@ impl CommandList {
         let action = match *event {
             Event::Key(Key::Escape) => return Some(CommandAction::Dismissed),
             Event::Key(Key::Tab) => self.list.event(&Event::Key(Key::Enter), items),
-            // Nothing stays held, so the release after it picks nothing again. On the
-            // scrollbar it is one more press.
-            Event::DoubleClick(x, y) if !self.list.on_bar(x, y) && !self.list.refused() => {
-                self.list.cancel_press();
-                return None;
+            // On the scrollbar it is one more press.
+            Event::DoubleClick(x, y) if !self.list.on_bar(x, y) => {
+                // Nothing stays held, so the release after it picks nothing again.
+                if !self.unpicked {
+                    self.list.cancel_press();
+                    return None;
+                }
+                // As a press, so that it opens nothing before the release.
+                self.list.event(&Event::Down(x, y), items)
+            }
+            Event::Down(..) => {
+                self.unpicked = true;
+                self.list.event(event, items)
             }
             _ => self.list.event(event, items),
         };
-        match action? {
+        let picked = match action? {
             ListAction::Activated(i, id) => Some(CommandAction::Picked(i, id)),
             // A key only moves the selection; a click picks.
             ListAction::Selected(i, id) => (!matches!(event, Event::Key(_))).then_some(CommandAction::Picked(i, id)),
             ListAction::EmptyAction => None,
-        }
+        };
+        self.unpicked &= picked.is_none();
+        picked
     }
 
     /// Draws the panel, the input box and the rows on screen.
@@ -189,6 +206,53 @@ mod tests {
         assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
         assert_eq!(l.event(&Event::Up(x, y), &items), None);
         assert_eq!(l.selected(), Some(2));
+    }
+
+    #[test]
+    fn a_double_click_after_a_press_that_picked_nothing_is_a_press() {
+        let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+        let items = ids(10);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        // No press has come here: the click before was on something else.
+        l.update(&items);
+        l.paint(&mut p, &items);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        // The first click finds the list still empty.
+        l.reset();
+        l.update(&ids(0));
+        l.paint(&mut p, &ids(0));
+        assert_eq!(l.event(&Event::Down(x, y), &ids(0)), None);
+        assert_eq!(l.event(&Event::Up(x, y), &ids(0)), None);
+        l.update(&items);
+        l.paint(&mut p, &items);
+        // It opens nothing before the release.
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+        // Also where the press before was on the same item and was taken back.
+        let off = -10.0;
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(off, y), &items), None);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+        // What has picked swallows the next one.
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+    }
+
+    #[test]
+    fn a_place_that_is_no_number_is_not_taken() {
+        let mut l = CommandList::with_input("", "");
+        let rect = Rect::new(0.0, 0.0, 300.0, 200.0);
+        l.set_rect(rect);
+        let edit = l.edit_rect();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            l.set_rect(Rect { x: bad, ..rect });
+            l.set_rect(Rect { h: bad, ..rect });
+            assert_eq!((l.rect(), l.edit_rect()), (rect, edit));
+        }
     }
 
     #[test]

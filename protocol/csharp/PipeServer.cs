@@ -94,7 +94,9 @@ public sealed partial class PipeServer : IDisposable
         {
             try
             {
-                await pipe.WaitForConnectionAsync(stop);
+                // Stopped while nobody is connected: there is nothing to cut off and no reason to wait.
+                try { await pipe.WaitForConnectionAsync(stop); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
                 using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 clock.CancelAfter(PipeClient.Exchange);
                 await Converse(pipe, integrity, receiver, clock.Token);
@@ -119,9 +121,12 @@ public sealed partial class PipeServer : IDisposable
     private static async Task Converse(NamedPipeServerStream pipe, uint integrity, IReceiver receiver, CancellationToken stop)
     {
         var most = receiver.Offers("capture") ? Format.MostWithCapture : Format.Most;
-        var text = await pipe.Receive(most, stop);
-        // Windows knows the caller only after something has been read. Nothing has been done with it yet.
-        if (Identity.OfCaller(pipe.SafePipeHandle) != integrity) return;
+        // Windows knows the caller only after something has been read: the length is enough, so that the text of a caller
+        // that gets no answer is not taken in. Throwing ends the connection without reading further.
+        var text = await pipe.Receive(most, stop, () =>
+        {
+            if (Identity.OfCaller(pipe.SafePipeHandle) != integrity) throw new UnauthorizedAccessException();
+        });
         if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var caller) == 0 || caller == 0) return;
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Request.Read(text, receiver.Offers);
         var answer = request is null ? new Answer(code) : await receiver.Take(request, (int)caller);

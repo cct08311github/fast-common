@@ -65,6 +65,8 @@ public sealed record Request(string Id, RequestAction Action)
     /// <summary>The text to send, or null and the code the receiver would answer with. So nothing is sent that would be refused.</summary>
     public (byte[]? Text, Code Code) ToText()
     {
+        // The id first, as it is read first.
+        if (!Id.IsId(64)) return (null, Code.Malformed);
         if (Check(Action) is not Code.Taken and var wrong) return (null, wrong);
         var (name, type) = Actions.First(a => a.Value.Type == Action.GetType());
         JsonObject fields;

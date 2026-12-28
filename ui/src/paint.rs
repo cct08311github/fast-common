@@ -381,7 +381,13 @@ impl<'a> Painter<'a> {
     /// A line width of `dips` as whole device pixels, never none.
     pub fn line_width(&self, dips: f32) -> f32 {
         // The small addition keeps 1.999999 from becoming one pixel.
-        (dips * self.scale + 0.001).floor().max(1.0) / self.scale
+        let width = (dips * self.scale + 0.001).floor().max(1.0) / self.scale;
+        // A width too large to count is one pixel, so that the line is still drawn.
+        if width.is_finite() {
+            width
+        } else {
+            1.0 / self.scale
+        }
     }
 
     /// A background.
@@ -463,6 +469,15 @@ mod tests {
     use crate::theme::LIGHT;
 
     use crate::fake::Fake;
+
+    #[test]
+    fn a_line_width_is_always_a_number() {
+        let p = Painter::new(LIGHT, 1.5, &Fake);
+        for dips in [f32::MAX, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(p.line_width(dips), 1.0 / 1.5, "{dips}");
+        }
+        assert_eq!(p.line_width(2.0), 2.0);
+    }
 
     #[test]
     fn sensitive_text_is_not_measured_by_default_with_what_may_remember_it() {

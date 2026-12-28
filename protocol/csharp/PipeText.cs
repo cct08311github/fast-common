@@ -14,11 +14,13 @@ internal static class PipeText
     }
 
     /// <summary>Null when the other end says more than <paramref name="most"/>. Nothing has been reserved for it then.</summary>
-    public static async Task<byte[]?> Receive(this Stream pipe, int most, CancellationToken stop)
+    /// <param name="check">Made after the length has been read and before any of the text is; it throws to refuse.</param>
+    public static async Task<byte[]?> Receive(this Stream pipe, int most, CancellationToken stop, Action? check = null)
     {
         var length = new byte[4];
         await pipe.ReadExactlyAsync(length, stop);
         var left = BinaryPrimitives.ReadUInt32LittleEndian(length);
+        check?.Invoke();
         return left > most ? null : await pipe.Collect((int)left, stop);
     }
 

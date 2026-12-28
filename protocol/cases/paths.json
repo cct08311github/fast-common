@@ -10,6 +10,7 @@
     {"path": "C:\\...a", "accepted": true},
     {"path": "C:\\ a", "accepted": true},
     {"path": "\\\\server\\share", "accepted": true},
+    {"path": "\\\\server\\DavWWWRoot\\a.txt", "accepted": true},
     {"path": "\\\\server\\share\\a.txt", "accepted": true},
     {"path": "\\\\10.0.0.1\\d$\\a", "accepted": true},
     {"path": "\\\\server.example\\share\\月结", "accepted": true},

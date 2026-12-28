@@ -87,10 +87,21 @@ impl Channel {
 
     /// None when the other end says more than `most`. Nothing has been reserved for it then.
     pub fn receive(&self, most: usize, until: Until) -> io::Result<Option<Vec<u8>>> {
+        self.receive_after(most, until, || Ok(()))
+    }
+
+    /// As [`Channel::receive`], with a check after the length has been read and before any of the text is.
+    pub fn receive_after(
+        &self,
+        most: usize,
+        until: Until,
+        check: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Option<Vec<u8>>> {
         const PART: usize = 64 * 1024;
         let mut length = [0; 4];
         self.read(&mut length, until)?;
         let length = u32::from_le_bytes(length) as usize;
+        check()?;
         if length > most {
             return Ok(None);
         }

@@ -1,6 +1,6 @@
 //! The asking end: through the pipe, or by starting the program.
 use std::io::{self, Read, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -50,6 +50,9 @@ pub fn ask(program: Program, file: &Path, request: &Request) -> Result<Answer, F
 }
 
 /// Starts a program that is not open and gives it the request.
+///
+/// The started program inherits every handle of this one that is marked inheritable, as the standard library has no
+/// stable way to name only some. So the caller must leave none open: the other program would hold on to it.
 pub fn start_with(file: &Path, request: &Request) -> Result<Answer, Failed> {
     let text = request.to_text().map_err(Failed::Invalid)?;
     if me()?.raised {
@@ -62,6 +65,8 @@ pub fn start_with(file: &Path, request: &Request) -> Result<Answer, Failed> {
 
 /// Which actions a program offers, for a version that is known to support the question. None when it does not say,
 /// and without starting it when this program is raised or cannot tell who it runs as.
+///
+/// The started program inherits handles as with [`start_with`].
 pub fn capabilities_of(program: Program, file: &Path) -> Option<Vec<String>> {
     capabilities_as(&me().ok()?, program, file)
 }
@@ -167,7 +172,8 @@ fn check(channel: &Channel, me: &Identity, file: &Path) -> Result<(), Failed> {
     if owner != me.sid || integrity < me.integrity {
         return Err(Failed::NotAllowed("the pipe belongs to somebody else".into()));
     }
-    let (id, running) = server_of(channel).map_err(Failed::NotSent)?;
+    // The process is held until the end, so that its number cannot be given to another one before it is used below.
+    let (id, running, _process) = server_of(channel).map_err(Failed::NotSent)?;
     if !is_same_file(&look_at(&running), &look_at(file)) {
         return Err(Failed::NotAllowed("the pipe belongs to another program file".into()));
     }
@@ -195,8 +201,8 @@ fn look_at(file: &Path) -> Seen {
     Seen { identity, final_path }
 }
 
-/// The process at the other end and its program file.
-fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf)> {
+/// The process at the other end, its program file, and a handle of it that keeps the number its own.
+fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf, OwnedHandle)> {
     use std::os::windows::ffi::OsStringExt;
     let mut id = 0;
     // SAFETY: the handle is open.
@@ -207,7 +213,7 @@ fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf)> {
     let mut length = path.len() as u32;
     // SAFETY: the length is that of the buffer.
     ok(unsafe { QueryFullProcessImageNameW(raw(&process), 0, path.as_mut_ptr(), &mut length) })?;
-    Ok((id, std::ffi::OsString::from_wide(&path[..length as usize]).into()))
+    Ok((id, std::ffi::OsString::from_wide(&path[..length as usize]).into(), process))
 }
 
 /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with

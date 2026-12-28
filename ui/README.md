@@ -38,8 +38,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   counts for the selected row also where that row is scrolled out of view, so Enter then opens an item that replaced it
   there. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed, also after `reset`; only
-  where the first press was refused, its item not drawn yet, is it a press of its own. If you close the panel on a
-  click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
+  where the first press picked nothing, as on an item not drawn yet or on a list still empty, is it a press of its
+  own. If you close the panel on a click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field
   never needs the content: set `filled`, and optionally `shown` or `masked`.
 - On top: what happens over a toast or an open command list is for nothing below it; give what is below

@@ -243,7 +243,9 @@ public sealed class PipeTests
         // Does not say who it is.
         await using (var pipe = Connect(FastProgram.FastFiles, TokenImpersonationLevel.Anonymous))
         {
-            await pipe.Send(Word.ToText().Text!, stop);
+            // In one write: it is turned away as soon as the length is there.
+            var text = Word.ToText().Text!;
+            await pipe.WriteAsync((byte[])[.. BitConverter.GetBytes(text.Length), .. text], stop);
             await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
         }
         Assert.Equal(0, receiver.Taken);
@@ -260,6 +262,48 @@ public sealed class PipeTests
         await Task.Delay(5500, stop);
         await Works(FastProgram.FastFiles);
         silent.ForEach(p => p.Dispose());
+    }
+
+    [Fact]
+    public async Task ACallerOfAnotherLevelIsRefusedOnItsLength()
+    {
+        OnlyOnWindows();
+        var me = Identity.OfThisProgram();
+        var test = TestContext.Current.CancellationToken;
+        using var stop = new CancellationTokenSource();
+        var receiver = new Echo();
+        var serving = PipeServer.Serve(PipeServer.MakePlace(me, FastProgram.FastHub, first: true), me.Integrity + 1, receiver, stop.Token);
+        try
+        {
+            await using var pipe = Connect(FastProgram.FastHub);
+            await pipe.WriteAsync(BitConverter.GetBytes(1000), test);
+            // The text that the length announces never comes, and the end is there before the exchange would run out of time.
+            await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, test).WaitAsync(TimeSpan.FromSeconds(2), test));
+            Assert.Equal(0, receiver.Taken);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await serving.WaitAsync(TimeSpan.FromSeconds(10), test);
+        }
+    }
+
+    [Fact]
+    public async Task AnIdleReceiverStopsAtOnce()
+    {
+        OnlyOnWindows();
+        var quickest = TimeSpan.MaxValue;
+        // The quickest of several, so that a busy computer does not decide.
+        for (var i = 0; i < 10; i++)
+        {
+            var server = new PipeServer(FastProgram.FastHub, new Echo());
+            // All places are waiting by now.
+            await Task.Delay(100, TestContext.Current.CancellationToken);
+            var clock = Stopwatch.StartNew();
+            server.Dispose();
+            if (clock.Elapsed < quickest) quickest = clock.Elapsed;
+        }
+        Assert.True(quickest < TimeSpan.FromMilliseconds(40), $"{quickest}");
     }
 
     [Fact]

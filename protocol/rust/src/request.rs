@@ -437,8 +437,11 @@ impl Place {
 impl Image {
     /// The pixels, three bytes each. None when their number does not fit the size.
     pub fn bytes(&self) -> Option<Vec<u8>> {
-        let bytes = base64(&self.pixels)?;
-        (self.length()? == bytes.len() as u64).then_some(bytes)
+        // Four letters for each pixel. Looked at first, so that nothing is reserved for what cannot fit.
+        if self.pixels.len() as u64 != (self.length()? / 3).checked_mul(4)? {
+            return None;
+        }
+        base64(&self.pixels)
     }
 
     fn length(&self) -> Option<u64> {

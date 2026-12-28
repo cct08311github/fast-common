@@ -447,7 +447,8 @@ impl Renderer {
 /// The text a measurement lays out: in a box of one line, which one line is centred
 /// down, or of the width it wraps to.
 fn measured(text: &str, font: Font, wrap: Option<f32>) -> Text {
-    let width = wrap.unwrap_or(1.0e6).max(1.0);
+    // A wrapping width that is no number, or without end, is no limit: a layout takes neither.
+    let width = wrap.filter(|w| w.is_finite()).unwrap_or(1.0e6).max(1.0);
     match wrap {
         Some(_) => Text::wrapped(Rect::new(0.0, 0.0, width, 1.0e6), text, font, 0),
         None => Text::new(Rect::new(0.0, 0.0, width, font.line()), text, font, 0),
@@ -561,6 +562,15 @@ pub fn notification_time() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapping_width_that_is_no_number_is_no_limit() {
+        let boxed = |width| format!("{:?}", Text::wrapped(Rect::new(0.0, 0.0, width, 1.0e6), "a b", Font::Body, 0));
+        for wrap in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(format!("{:?}", measured("a b", Font::Body, Some(wrap))), boxed(1.0e6), "{wrap}");
+        }
+        assert_eq!(format!("{:?}", measured("a b", Font::Body, Some(100.0))), boxed(100.0));
+    }
 
     #[test]
     fn a_radius_never_panics() {

@@ -56,6 +56,10 @@ public static partial class PipeClient
     internal static TimeSpan LimitOf(Request request) => request.Action is StatusAction or SearchAction ? Quick : Exchange;
 
     /// <summary>Starts a program that is not open and gives it the request.</summary>
+    /// <remarks>
+    /// The started program inherits every handle of this one that is marked inheritable, as <see cref="Process"/> has no
+    /// way to name only some. So the caller must leave none open: the other program would hold on to it.
+    /// </remarks>
     public static Task<Reply> StartWith(string file, Request request) => StartWith(file, request, Identity.OfThisProgram);
 
     internal static async Task<Reply> StartWith(string file, Request request, Func<Identity> identity)
@@ -73,6 +77,7 @@ public static partial class PipeClient
     /// Which actions a program offers, for a version that is known to support the question. Null when it does not say,
     /// and without starting it when this program is raised or cannot tell who it runs as.
     /// </summary>
+    /// <remarks>The started program inherits handles as with <see cref="StartWith(string, Request)"/>.</remarks>
     public static Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file) => CapabilitiesOf(program, file, Identity.OfThisProgram);
 
     internal static async Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file, Func<Identity> identity)

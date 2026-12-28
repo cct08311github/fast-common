@@ -94,7 +94,7 @@ public sealed record Filter(long Column, Comparison Is, string Value);
 public sealed record TableAction(string Path, string? Sheet = null, IReadOnlyList<Filter>? Filters = null) : RequestAction
 {
     internal override bool IsWellFormed =>
-        (Sheet is null || Sheet.IsTerm()) && (Filters is null || (Filters.IsList() && Filters.All(f => f.Column > 0 && f.Value.IsShort())));
+        (Sheet is null || Sheet.IsTerm()) && (Filters is null || (Filters.IsList() && Filters.All(f => f is { Column: > 0 } && Enum.IsDefined(f.Is) && f.Value.IsShort())));
     internal override IEnumerable<string> Paths => [Path];
 }
 
@@ -102,7 +102,7 @@ public sealed record WorkspaceAction(
     string Name, IReadOnlyList<string>? Folders = null, IReadOnlyList<FileRef>? Files = null, string? HostGroup = null) : RequestAction
 {
     internal override bool IsWellFormed =>
-        Name.IsTerm() && (Folders is null || Folders.IsList()) && (Files is null || Files.AreFiles()) && (HostGroup is null || HostGroup.IsId(128));
+        Name.IsTerm() && (Folders is null || (Folders.IsList() && Folders.All(f => f is not null))) && (Files is null || Files.AreFiles()) && (HostGroup is null || HostGroup.IsId(128));
     internal override IEnumerable<string> Paths => (Folders ?? []).Concat((Files ?? []).Select(f => f.Path));
 }
 
@@ -200,7 +200,7 @@ internal static class Rules
 
     public static bool IsList<T>(this IReadOnlyList<T> list) => list.Count is >= 1 and <= 10_000;
 
-    public static bool AreFiles(this IReadOnlyList<FileRef> files) => files.IsList() && files.All(f => f.IsWellFormed);
+    public static bool AreFiles(this IReadOnlyList<FileRef> files) => files.IsList() && files.All(f => f is { IsWellFormed: true });
 }
 
 /// <summary>Only the exact names; the converter that comes with .NET also takes other spellings and numbers.</summary>
