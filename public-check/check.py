@@ -7,6 +7,7 @@ only the rule and the place, because its own output may be public too.
 """
 
 import argparse
+import array
 import bisect
 import codecs
 import fnmatch
@@ -56,19 +57,22 @@ KEY_FORMS = "|".join(
     )
 )
 
-# A compiler's option of one letter, or -isystem, also inside brackets. What follows it is not part of its name.
-OPTION = (
-    r"(?:(?<=-[A-Za-z])(?<![^\s\"'`=,(\[{]-[A-Za-z])|(?<=-isystem)(?<![^\s\"'`=,(\[{]-isystem))"
-)
+# A compiler's option of one letter, -isystem, -iquote or -idirafter, also inside brackets or a list with `;`.
+# What follows it is not part of its name. A written line end or tab may stand right before it.
+OPTION = "(?:" + "|".join(
+    rf"(?<={name})(?:(?<![^\s\"'`=,;(\[{{]{name})|(?<=\\[ntr]{name}))"
+    for name in ("-[A-Za-z]", "-isystem", "-iquote", "-idirafter")
+) + ")"
 # What may stand before a path from the root: no letter of a longer path or of a web address. Such an option and the
 # name of this machine are not part of one.
-BEFORE_A_ROOT = rf"(?:(?<![A-Za-z0-9_.])|{OPTION}|(?<=file://localhost))"
+# What follows begins with a slash or a backslash. Asked for first, so that the rest is tried at few places.
+BEFORE_A_ROOT = rf"(?=[/\\])(?:(?<![A-Za-z0-9_.])|{OPTION}|(?<=file://localhost))"
 # Slashes may be written with backslashes before them, as JSON does. The boundary then stands before those, so that
 # a web address written that way is left alone.
 ESCAPED_ROOT = BEFORE_A_ROOT + r"(?<!\\)"
-ESCAPED = r"\\{1,3}/"
+ESCAPED = r"\\{1,8}/"
 # Between the folders of a path with a drive letter.
-BETWEEN = r"(?:\\{1,4}|\\{0,3}/)"
+BETWEEN = r"(?:\\{1,8}|\\{0,8}/)"
 
 RULES = {
     "secret": re.compile(KEY_FORMS),
@@ -92,7 +96,8 @@ RULES = {
         r"|(?-i:/Volumes/)[^\W_][\w.-]*"
         # In other letters, the boundary leaves the path of a web address alone.
         r"|(?<![A-Za-z0-9_.-])/Volumes/[^\W_][\w.-]*"
-        r"|(?:(?<![A-Za-z0-9])|" + OPTION + r")[A-Za-z]:" + BETWEEN + r"Users" + BETWEEN
+        # The letter of a written line end or tab may stand right before the drive.
+        r"|(?=[A-Za-z]:)(?:(?<![A-Za-z0-9])|(?<=\\[ntr])|" + OPTION + r")[A-Za-z]:" + BETWEEN + r"Users" + BETWEEN
         + r"(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\\/\s\"'`<>|*?{}$%]+",
         re.I,
     ),
@@ -177,8 +182,17 @@ ESCAPE = re.compile(
 # A line end, a tab or a return written as an escape, also one escaped again. Read from its first backslash only,
 # so that a long row of them takes no longer.
 SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
-# The colour codes of a terminal, as they are or with the escape written out.
-COLOUR = r"(?:\x1b|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e))\[[0-9;:]{0,40}[mK]"
+# The control codes of a terminal, with the escape as it is or written out: the sequences that begin `ESC [`, with
+# colours among them, the choice of a character set and `ESC ]` up to what ends it. No part may be the `\`, `%` or
+# `&` that begins another way of writing a character.
+ESC = r"(?:\x1b|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e))"
+CODE = (
+    ESC + r"(?:\[[0-?]{0,40}[ -$'-/]{0,4}[@-\[\]-~]|[()][AB0]"
+    r"|\][^\x07\x1b\\\n]{0,2000}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007)"
+    # No backslash may follow what ends it, as that one could no longer begin a code.
+    r"|(?:\x1b\\|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e)\\\\)(?!\\)))"
+)
+CONTROL_CODE = re.compile(CODE)
 # One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
 TRAIL = "%[89ABab][0-9A-Fa-f]"
 PERCENT = (
@@ -186,8 +200,11 @@ PERCENT = (
 )
 # Everything that may hide a thing or join what stands before it. The second one takes out written line ends and tabs
 # as well, which also cuts a path written with backslashes, so both are searched.
-HIDDEN = re.compile(rf"(?P<colour>{COLOUR})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
+HIDDEN = re.compile(rf"(?P<code>{CODE})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
 HIDDEN_AND_SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})|{HIDDEN.pattern}")
+SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})")
+# Without the control codes, as what looks like one may be the beginning of a thing.
+NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
 
 
 class Git:
@@ -292,8 +309,9 @@ def read_terms(git):
         else:
             beside = (place / "private-terms.txt" for place in places_of_terms(git))
             file = next((file for file in beside if file.is_file()), None)
-        text = file.read_text("utf-8-sig") if file else ""
-    terms = [line.strip() for line in text.splitlines()]
+        text = file.read_text("utf-8") if file else ""
+    # Some editors and shells put a mark before the text, and it would be a part of the first term.
+    terms = [line.strip() for line in text.lstrip("\ufeff").splitlines()]
     return [term for term in terms if term and not term.startswith("#")]
 
 
@@ -360,11 +378,10 @@ class Check:
             return fine
 
         self.search(text, binary, lines_of(text), allowed)
-        # A colour code, a percent sign or an escape hides a word, or its letter joins what follows.
+        # A control code, a percent sign or an escape hides a word, or its letter joins what follows.
         if not binary and any(sign in text for sign in ("\\", "&#", "%", "\x1b")):
             done, webs = {text}, None
-            for hidden in (HIDDEN, HIDDEN_AND_SPACES):
-                form, where = unhidden(text, hidden)
+            for form, where in restored_forms(text):
                 if form in done:
                     continue
                 done.add(form)
@@ -384,7 +401,11 @@ class Check:
                         return False
                     webs = web_paths(text) if webs is None else webs
                     before = bisect.bisect_right(webs, (start, len(text))) - 1
-                    return before >= 0 and start < webs[before][1]
+                    if before < 0 or start >= webs[before][1]:
+                        return False
+                    # Only percent signs belong to an address. A character written any other way is read as it is.
+                    written = text[webs[before][0] : end]
+                    return "%" in written and not ESCAPE.search(written)
 
                 self.search(form, binary, lines_of(form), allowed_restored)
         return hit
@@ -446,7 +467,8 @@ class Check:
             return self.office(content, path, shown)
         texts, binary = decoded(content)
         # Readers accept some bytes before the mark of a PDF.
-        pdf = PDF_HEADER.search(content, 0, 1024)
+        # What only begins with %PDF is read as a PDF too, and as the text it may be.
+        pdf = PDF_HEADER.search(content, 0, 1024) or content.startswith(b"%PDF")
         marked = content.startswith(tuple(mark for mark, _ in MARKS))
         if pdf:
             for match in PDF_PERSON.finditer(content):
@@ -467,7 +489,7 @@ class Check:
         if pdf or to_look_at(content, texts, binary):
             self.unseen.append(shown)
         # A text may only name the format, so only a file that begins as a PDF does is not searched for addresses.
-        binary = binary or content.startswith(b"%PDF")
+        binary = binary or bool(PDF_HEADER.match(content))
         for number, text in enumerate(texts):
             # What a mark says is text, even when not all of it fits.
             self.text(text, path, shown, binary and not (marked and number == 0))
@@ -736,13 +758,17 @@ def restored(escape):
     return " " if code == 10 else chr(code)
 
 
-def unhidden(text, hidden):
-    """The text with what `hidden` finds written as the one character it stands for, and a function that says where
-    a character of that was in the text. No line ends come or go."""
-    pieces, places, spans, at, length = [], [], [], 0, 0
+def unhidden(text, hidden, code=" "):
+    """The text with what `hidden` finds written as the one character it stands for, a control code as `code`, and
+    a function that says where a character of that was in the text. No line ends come or go."""
+    pieces, at, length = [], 0, 0
+    # Where each replacement begins and ends, in the new text and in the old one. Arrays, as there may be very many.
+    begins, ends, froms, tos = (array.array("q") for _ in range(4))
     for match in hidden.finditer(text):
         kind = match.lastgroup
-        if kind in ("colour", "space"):
+        if kind == "code":
+            plain = code
+        elif kind == "space":
             plain = " "
         elif kind == "percent":
             try:
@@ -756,21 +782,52 @@ def unhidden(text, hidden):
             continue
         pieces += [text[at : match.start()], plain]
         length += match.start() - at
-        places.append(length)
-        spans.append(match.span())
-        length += 1
+        begins.append(length)
+        length += len(plain)
+        ends.append(length)
+        froms.append(match.start())
         at = match.end()
+        tos.append(at)
 
     def where(index):
-        before = bisect.bisect_right(places, index) - 1
+        before = bisect.bisect_right(begins, index) - 1
         if before < 0:
             return index, index + 1
-        if places[before] == index:
-            return spans[before]
-        start = spans[before][1] + index - places[before] - 1
+        if index < ends[before]:
+            return froms[before], tos[before]
+        start = tos[before] + index - ends[before]
         return start, start + 1
 
-    return "".join([*pieces, text[at:]]), where
+    pieces.append(text[at:])
+    return "".join(pieces), where
+
+
+def restored_forms(text):
+    """Every way in which the text is read besides as it stands, each with its `where`, one at a time."""
+    ways = [(HIDDEN, " "), (HIDDEN_AND_SPACES, " ")]
+    coded = CONTROL_CODE.search(text)
+    if coded:
+        # A colour code may also stand in the middle of a word, as where a search marks what it found.
+        ways += [(HIDDEN, ""), (HIDDEN_AND_SPACES, "")]
+    if coded or "%" in text:
+        ways += [(hidden, " ") for hidden in NO_CODES]
+    for hidden, code in ways:
+        form, where = unhidden(text, hidden, code)
+        yield form, where
+        # A backslash may itself have been written another way, so the line ends are taken out once more.
+        if hidden is not HIDDEN_AND_SPACES and "\\" in form:
+            yield spaced(form, where)
+
+
+def spaced(form, where):
+    """A restored text with its written line ends and tabs taken out, and where its characters were at first."""
+    again, within = unhidden(form, SPACES)
+
+    def first(index):
+        start, end = within(index)
+        return where(start)[0], where(end - 1)[1]
+
+    return again, first
 
 
 def web_paths(text):
