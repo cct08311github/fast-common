@@ -130,13 +130,14 @@ fn it_does_not_get_the_variables_of_the_user() {
     for kind in [Kind::Strict, Kind::Ordinary] {
         let (code, output) = run("Fast.Test.Environment", kind, b"environment\n");
         let output = String::from_utf8(output).unwrap();
-        println!("{output}");
         assert_eq!(code, 0, "{kind:?}");
-        let mut names: Vec<&str> = output.lines().map(|l| l.split_once('=').map_or(l, |(name, _)| name)).collect();
+        // Names only, here and below: the logs of the tests are public, and a value that got through may name the user.
+        let mut names: Vec<&str> = output.lines().map(|l| l.split_once('=').map_or("?", |(name, _)| name)).collect();
         names.sort_unstable_by_key(|name| name.to_ascii_uppercase());
-        assert_eq!(names, ["LOCALAPPDATA", "PATH", "SystemRoot", "TEMP", "TMP", "windir"], "{output}");
+        println!("{kind:?}: {names:?}");
+        assert_eq!(names, ["LOCALAPPDATA", "PATH", "SystemRoot", "TEMP", "TMP", "windir"]);
         // Windows puts the folder of the container in place of what was given.
-        assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{output}");
+        assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{kind:?}");
     }
 }
 
@@ -463,6 +464,29 @@ fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
         ]
     );
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The right cannot be written there, and the reason is not taken for a wrong request. FAST_SANDBOX_READONLY names a
+/// folder on a drive with rules that is protected against writing and has not given the right before.
+#[test]
+fn a_folder_on_a_drive_that_cannot_be_written_says_so() {
+    let Some(folder) = std::env::var_os("FAST_SANDBOX_READONLY").map(PathBuf::from) else {
+        // Written past the capture of the tests, so that it is seen when they pass.
+        writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_READONLY names no folder").unwrap();
+        return;
+    };
+    let _forgotten = Forgotten("Fast.Test.ReadOnly");
+    let program = child();
+    let launch = Launch {
+        program: &program,
+        container: "Fast.Test.ReadOnly",
+        kind: Kind::Strict,
+        memory: MEMORY,
+        folder: Some(&folder),
+    };
+    let failure = start(&launch).err().expect("started");
+    println!("{failure}");
+    assert_eq!(failure.step, Step::Folder, "{}", failure.code);
 }
 
 fn closed_mutex(name: &[u16]) -> OwnedHandle {

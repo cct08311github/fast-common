@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::panic::Location;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -142,14 +142,19 @@ pub fn start(folder: &Path, version: &'static str) -> bool {
 ///
 /// The program has to be built with `panic = "abort"`, as every panic is taken for its end: one that is caught would
 /// still clear the mark of the run, and is not among the errors whose number is limited.
+///
+/// Calls after the first do nothing.
 pub fn catch_crashes() {
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |about| {
-        panicked(about.location());
-        before(about);
-    }));
-    #[cfg(windows)]
-    windows::catch_faults();
+    static CATCHING: Once = Once::new();
+    CATCHING.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |about| {
+            panicked(about.location());
+            before(about);
+        }));
+        #[cfg(windows)]
+        windows::catch_faults();
+    });
 }
 
 /// Notes a panic. Its message is left out, as it may quote what was being worked on. As with [`catch_crashes`], the

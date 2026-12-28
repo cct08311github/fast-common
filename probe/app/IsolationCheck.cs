@@ -7,21 +7,6 @@ using Fast.Sandbox;
 
 namespace Fast.Probe;
 
-/// <summary>What one kind of container did on this computer.</summary>
-/// <param name="Unclear">Attempts that showed nothing: without an answer or with an unexpected error inside, or not possible outside either.</param>
-/// <param name="Milliseconds">Until the program in the container was ready.</param>
-internal sealed record IsolationResult(ContainerKind Kind, string? Failure, IReadOnlyList<string> NotRefused, IReadOnlyList<string> Unclear, double Milliseconds)
-{
-    /// <summary>It ran, and nothing worked that this kind has to refuse. Whether every attempt showed that is in Unclear.</summary>
-    public bool RefusedAll => Failure is null && NotRefused.All(name => Open && name == Attempts.ReadSettings);
-
-    /// <summary>It ran, and every attempt was refused that this kind has to refuse.</summary>
-    public bool Holds => RefusedAll && Unclear.Count == 0;
-
-    /// <summary>Windows lets ordinary containers read the user's settings, but not change them.</summary>
-    public bool Open => Kind == ContainerKind.Ordinary && NotRefused.Contains(Attempts.ReadSettings);
-}
-
 /// <summary>Starts the reader in both kinds of container and lets it try what it must not be able to do.</summary>
 [SupportedOSPlatform("windows")]
 internal static class IsolationCheck
@@ -52,12 +37,12 @@ internal static class IsolationCheck
             foreach (var kind in (ContainerKind[])[ContainerKind.Strict, ContainerKind.Ordinary])
             {
                 // One that arrived after the count of the kind before is still that kind's.
-                if (await CloseArrived(listener) > 0 && runs.Count > 0) runs[^1] = (runs[^1].Result with { Failure = Escaped }, runs[^1].Answers);
+                if (await CloseArrived(listener) > 0 && runs.Count > 0) runs[^1] = (runs[^1].Result with { Failure = Findings.Escaped }, runs[^1].Answers);
                 var (result, answers) = await Try(kind, targets);
                 // A connection that arrived counts, whatever the reader says about it.
-                runs.Add((await CloseArrived(listener) > 0 ? result with { Failure = Escaped } : result, answers));
+                runs.Add((await CloseArrived(listener) > 0 ? result with { Failure = Findings.Escaped } : result, answers));
             }
-            if (await CloseArrived(listener) > 0) runs[^1] = (runs[^1].Result with { Failure = Escaped }, runs[^1].Answers);
+            if (await CloseArrived(listener) > 0) runs[^1] = (runs[^1].Result with { Failure = Findings.Escaped }, runs[^1].Answers);
             var notShown = before.Union(await Outside(targets)).ToList();
             await CloseArrived(listener);
             return (runs.Select(run => Judge(run.Result, run.Answers, notShown)).ToList(), notShown);
@@ -71,8 +56,6 @@ internal static class IsolationCheck
             catch (Exception) { }
         }
     }
-
-    private const string Escaped = "有網路連線從隔離區出來";
 
     /// <summary>The attempts that do not work outside the container.</summary>
     private static Task<List<string>> Outside(Attempts.Targets targets) =>
@@ -122,7 +105,7 @@ internal static class IsolationCheck
             if (lines.Length != Attempts.All.Length + 3 || lines[0] != "ready" || lines[^2] != "end") return Failed("讀取程式的回覆不完整");
             return (new(kind, null, [], [], ready), lines[1..^2]);
         }
-        catch (IsolationException e) { return Failed($"無法啟動：步驟 {(int)e.Step}（{e.Step}），代碼 {e.NativeErrorCode}"); }
+        catch (IsolationException e) { return Failed(Findings.NotStarted(e.Step, e.NativeErrorCode)); }
     }
 
     /// <summary>Sorts the lines of the reader into what was refused, what worked and what showed nothing.</summary>

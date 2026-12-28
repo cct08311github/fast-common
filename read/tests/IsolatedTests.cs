@@ -166,6 +166,46 @@ public sealed class IsolatedTests
         return Task.CompletedTask;
     });
 
+    /// <summary>A program that closes its output and goes on. Pipes of this side stand in, so that the reader does just that.</summary>
+    [Fact]
+    public Task A_program_that_runs_on_after_its_output_is_ended() => With(async reader =>
+    {
+        FieldInfo Pipe(string name) => typeof(Isolated).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        // Kept open, so the reader goes on waiting for its input.
+        using var input = (FileStream)Pipe("_input").GetValue(reader)!;
+        using var output = (FileStream)Pipe("_output").GetValue(reader)!;
+        using var unread = new AnonymousPipeServerStream(PipeDirection.In);
+        var writing = new SafeFileHandle(unread.ClientSafePipeHandle.DangerousGetHandle(), true);
+        unread.ClientSafePipeHandle.SetHandleAsInvalid();
+        Pipe("_input").SetValue(reader, new FileStream(writing, FileAccess.Write, 0));
+        var ended = new AnonymousPipeServerStream(PipeDirection.In);
+        ended.DisposeLocalCopyOfClientHandle();
+        var reading = new SafeFileHandle(ended.SafePipeHandle.DangerousGetHandle(), true);
+        ended.SafePipeHandle.SetHandleAsInvalid();
+        Pipe("_output").SetValue(reader, new FileStream(reading, FileAccess.Read, 0));
+        var outcome = await reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample);
+        Assert.Null(outcome.Code);
+        // The output of the reader itself ends only when it is gone.
+        await output.CopyToAsync(Stream.Null).WaitAsync(Ample);
+    });
+
+    [Fact]
+    public Task A_negative_amount_is_refused() => With(async reader =>
+    {
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => reader.Exchange(ReadOnlyMemory<byte>.Empty, -1, Ample));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => reader.Ask([], -1, Ample));
+    });
+
+    /// <summary>Sending runs beside the generic Exchange, and can come to run only after it has given up and all is disposed of.</summary>
+    [Fact]
+    public Task Sending_after_disposing_throws_nothing() => With(reader =>
+    {
+        reader.Dispose();
+        var send = typeof(Isolated).GetMethod("Send", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        send.Invoke(reader, [(ReadOnlyMemory<byte>)new byte[1]]);
+        return Task.CompletedTask;
+    });
+
     [Fact]
     public Task More_than_allowed_has_no_exit_code() => With(async reader =>
     {

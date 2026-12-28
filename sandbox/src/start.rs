@@ -8,10 +8,11 @@ use std::os::windows::io::OwnedHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, HANDLE,
+    SetHandleInformation, ERROR_BAD_PATHNAME, ERROR_DIRECTORY, ERROR_FILE_NOT_FOUND, ERROR_INVALID_DRIVE,
+    ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, HANDLE,
     HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
@@ -69,6 +70,10 @@ pub struct Launch<'a> {
     /// not, such as FAT32 or exFAT, a `Strict` start with a folder fails at `Step::Folder` with ERROR_NOT_SUPPORTED (50):
     /// ask the user to put the tool on an NTFS drive. An `Ordinary` one goes ahead, as its program reads there without
     /// the right: also files on that drive that nobody has given it, which is one more reason to use `Strict`.
+    ///
+    /// The right is inherited from the folder. A file that is moved in later keeps the rules it had, and what has
+    /// inheritance switched off has its own, so the program may not be able to read these although the start succeeds.
+    /// A folder without a list of rules (a NULL DACL) fails at `Step::Folder` with ERROR_INVALID_ACL (1336).
     pub folder: Option<&'a Path>,
 }
 
@@ -188,25 +193,33 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
     // Put together again from its parts, without a separator at the end: with one, Windows follows a link.
     let full: PathBuf = std::path::absolute(folder).map_err(|_| Refused::NotOwn)?.components().collect();
     let path = wide(full.as_os_str()).filter(|_| full.parent().is_some()).ok_or(Refused::NotOwn)?;
-    // SAFETY: the name ends with a zero.
-    let handle = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            // With the right to list it, the folder cannot be renamed or deleted while it is open, as that is not shared.
-            access | FILE_LIST_DIRECTORY,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-            null_mut(),
-        )
+    let begin = Instant::now();
+    let handle = loop {
+        // SAFETY: the name ends with a zero.
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                // With the right to list it, the folder cannot be renamed or deleted while it is open, as that is not
+                // shared.
+                access | FILE_LIST_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            break handle;
+        }
+        match last() {
+            // Someone is renaming or deleting it, or looks whether that could be done; mostly only for a moment.
+            ERROR_SHARING_VIOLATION if begin.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            code => return Err(refusal(code)),
+        }
     };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(match last() {
-            code @ (ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => Refused::Failed(code),
-            _ => Refused::NotOwn,
-        });
-    }
     // SAFETY: just opened for us.
     let handle = unsafe { owned(handle) }?;
     // SAFETY: a structure of numbers, for which zero is a value.
@@ -219,6 +232,16 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
         return Err(Refused::NotOwn);
     }
     Ok(handle)
+}
+
+/// Why a folder could not be opened. Only a path that leads to nothing that could be one is a wrong request; anything
+/// else, such as a drive that is protected against writing, is told with its number.
+fn refusal(code: Code) -> Refused {
+    match code {
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_DRIVE | ERROR_INVALID_NAME | ERROR_BAD_PATHNAME
+        | ERROR_DIRECTORY => Refused::NotOwn,
+        code => Refused::Failed(code),
+    }
 }
 
 /// A folder that does not stand for another place. Of the reparse points, those do whose tag says that they stand in for
@@ -260,7 +283,8 @@ fn real_path(folder: &OwnedHandle) -> Option<PathBuf> {
 }
 
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
-/// it by itself. No program may run in the container.
+/// it by itself. No program may run in the container. The right to read a folder that a start has named stays with that
+/// folder.
 pub fn forget(container: &str) -> Result<(), Failure> {
     let name = container_name(container).ok_or(WRONG)?;
     Container::forget(&name).at(Step::Container)
@@ -490,6 +514,7 @@ impl Drop for Attributes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
     #[test]
@@ -512,6 +537,47 @@ mod tests {
         assert!(is_folder_itself(LINKED, || Some(0x9000_001A))); // Kept in step with a cloud.
         assert!(!is_folder_itself(LINKED, || None));
         assert!(!is_folder_itself(0x80, || None)); // A file.
+    }
+
+    /// A code that is not about the path reaches the caller, such as ERROR_WRITE_PROTECT (19).
+    #[test]
+    fn only_a_wrong_path_is_a_wrong_request() {
+        for code in [2, 3, 15, 123, 161, 267] {
+            assert!(matches!(refusal(code), Refused::NotOwn), "{code}");
+        }
+        for code in [5, 19, 21, 32, 1117] {
+            assert!(matches!(refusal(code), Refused::Failed(told) if told == code), "{code}");
+        }
+    }
+
+    /// As while it is renamed or deleted: someone holds it with the right to do so.
+    #[test]
+    fn a_folder_that_is_held_for_a_moment_is_waited_for() {
+        const DELETE: u32 = 0x0001_0000;
+        let place = place("held");
+        std::fs::create_dir_all(&place).unwrap();
+        let hold = || {
+            std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&place)
+                .unwrap()
+        };
+        let held = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        let opened = own_folder(&place, READ_CONTROL);
+        release.join().unwrap();
+        assert!(opened.is_ok(), "{opened:?}");
+        drop(opened);
+        // One that is not let go is told with its number.
+        let held = hold();
+        let opened = own_folder(&place, READ_CONTROL);
+        assert!(matches!(opened, Err(Refused::Failed(ERROR_SHARING_VIOLATION))), "{opened:?}");
+        drop(held);
+        std::fs::remove_dir_all(place).unwrap();
     }
 
     /// Removes a link, never what it leads to, also when the test fails.

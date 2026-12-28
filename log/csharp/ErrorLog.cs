@@ -27,6 +27,7 @@ public sealed partial class ErrorLog
     private const int SharingViolation = unchecked((int)0x80070020);
 
     private static ErrorLog? _current;
+    private static int _catching;
     /// <summary>One start at a time: a log that is opened and then not used would leave its mark, or hold a folder.</summary>
     private static readonly Lock _starting = new();
 
@@ -61,9 +62,10 @@ public sealed partial class ErrorLog
         }
     }
 
-    /// <summary>Notes what ends the program, and tasks whose failure nobody looked at.</summary>
+    /// <summary>Notes what ends the program, and tasks whose failure nobody looked at. Calls after the first do nothing.</summary>
     public static void CatchCrashes()
     {
+        if (Interlocked.Exchange(ref _catching, 1) != 0) return;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Crashed(e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => _current?.Error("Unobserved", e.Exception, null, "", 0);
     }
@@ -117,7 +119,11 @@ public sealed partial class ErrorLog
             try { if (file.Length > TooLarge) log._noted = MostErrors; }
             catch (Exception) { log._noted = MostErrors; }
             // The last run may have stopped in the middle of a line.
-            if (EndsWithinALine(file, path)) file.Write("\n"u8);
+            if (EndsWithinALine(file, path))
+            {
+                try { file.Write("\n"u8); }
+                catch (Exception) { /* The lines that follow are still worth noting. */ }
+            }
             log.Begin();
             return log;
         }

@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, ERROR_NOT_SUPPORTED,
-    GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_ACL, ERROR_INVALID_DATA,
+    ERROR_NOT_SUPPORTED, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -134,6 +134,9 @@ impl Container {
     /// Where the drive keeps no rules, as FAT32 and exFAT, none are read or written. A program in an ordinary container
     /// reads there as it is; one in a strict container reads nothing, so it is refused with ERROR_NOT_SUPPORTED. That is
     /// asked of every handle, as the path may lead to another drive by the next one.
+    ///
+    /// A folder without a list of rules (a NULL DACL) is ERROR_INVALID_ACL: a container reads nothing there, and a list
+    /// with only its entry would shut everybody else out.
     pub fn may_read(&self, open: impl Fn(u32) -> Result<OwnedHandle, Refused>, strict: bool) -> Result<(), Refused> {
         // Windows opens the folders of programs to all containers, and there this program may not change anything.
         let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
@@ -162,36 +165,68 @@ impl Container {
         if rules.suffice(self.0, all.0)? {
             return Ok(());
         }
-        let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: READ,
-            grfAccessMode: GRANT_ACCESS,
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            Trustee: TRUSTEE_W {
-                pMultipleTrustee: null_mut(),
-                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_UNKNOWN,
-                ptstrName: self.0.cast(),
+        widen_until_kept(
+            rules,
+            |rules| widen(&folder, rules.list, self.0),
+            // Through the same handle. A refusal from further up stays beside the entry, so it is not asked about here.
+            || {
+                let now = Rules::of(&folder)?;
+                let (granted, _) = now.read(self.0, all.0)?;
+                Ok((now, granted))
             },
-        };
-        let mut wider = null_mut();
-        // SAFETY: one entry, and Windows allocates the new list.
-        done(unsafe { SetEntriesInAclW(1, &entry, rules.list, &mut wider) })?;
-        let wider = Local(wider.cast());
-        // SAFETY: the handle is open, and the list is alive.
-        done(unsafe {
-            SetSecurityInfo(
-                raw(&folder),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                wider.0.cast(),
-                null(),
-            )
-        })?;
+        )?;
         Ok(())
     }
+}
+
+/// Adds to these rules of an open folder that the container may read it and what is in it.
+fn widen(folder: &OwnedHandle, list: *const ACL, container: PSID) -> Result<(), Code> {
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: READ,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: null_mut(),
+            MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_UNKNOWN,
+            ptstrName: container.cast(),
+        },
+    };
+    let mut wider = null_mut();
+    // SAFETY: one entry, and Windows allocates the new list.
+    done(unsafe { SetEntriesInAclW(1, &entry, list, &mut wider) })?;
+    let wider = Local(wider.cast());
+    // SAFETY: the handle is open, and the list is alive.
+    done(unsafe {
+        SetSecurityInfo(
+            raw(folder),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            wider.0.cast(),
+            null(),
+        )
+    })
+}
+
+/// Writes the wider rules and looks whether they are there. Another user takes turns of their own, so their program can
+/// write what it had read before over what was just written. Then once more, from what is there by now.
+fn widen_until_kept<R>(
+    mut rules: R,
+    mut write: impl FnMut(&R) -> Result<(), Code>,
+    mut look: impl FnMut() -> Result<(R, bool), Code>,
+) -> Result<(), Code> {
+    for _ in 0..2 {
+        write(&rules)?;
+        let (now, kept) = look()?;
+        if kept {
+            return Ok(());
+        }
+        rules = now;
+    }
+    Err(ERROR_BUSY)
 }
 
 impl Drop for Container {
@@ -227,8 +262,17 @@ impl Rules {
         Ok(Self { list, _descriptor: Local(descriptor) })
     }
 
+    /// What `reads_already` says of the list. Without one there is nothing that could be widened.
+    fn read(&self, container: PSID, all: PSID) -> Result<(bool, bool), Code> {
+        if self.list.is_null() {
+            return Err(ERROR_INVALID_ACL);
+        }
+        reads_already(self.list, container, all)
+    }
+
     fn suffice(&self, container: PSID, all: PSID) -> Result<bool, Code> {
-        Ok(self.list.is_null() || reads_already(self.list, container, all)?)
+        let (granted, refused) = self.read(container, all)?;
+        Ok(granted && !refused)
     }
 }
 
@@ -292,10 +336,12 @@ const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
 
 /// Whether the container may already read the folder itself and everything in it, through its own identity or the group
-/// `all`. One rule may give one part and another the rest. A rule that refuses either of them means no. One that refuses
-/// the container itself is ERROR_ACCESS_DENIED: granting it the right would take that refusal away. So is one that was
-/// set on this folder and refuses `all` the folder itself: it would still hold after granting the right.
-fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, Code> {
+/// `all`. One rule may give one part and another the rest. The first answer is whether the rules that allow cover all of
+/// it, the second whether a rule from further up refuses `all` a part; only without one may the container read. A rule
+/// that refuses the container itself is ERROR_ACCESS_DENIED: granting it the right would take that refusal away. So is
+/// one that was set on this folder and refuses `all` the folder or what is in it: it would still hold after granting the
+/// right.
+fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<(bool, bool), Code> {
     let (mut folder, mut files, mut folders, mut refused) = (false, false, false, false);
     // SAFETY: a list that Windows has given us.
     let count = u32::from(unsafe { (*rules).AceCount });
@@ -322,7 +368,7 @@ fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, 
             if mask & (READ | ANY_READ | GENERIC_ALL) != 0 {
                 let flags = u32::from(header.AceFlags);
                 // One from further up gives way to what is set here.
-                if own || flags & (INHERITED_ACE | INHERIT_ONLY_ACE) == 0 {
+                if own || flags & INHERITED_ACE == 0 {
                     return Err(ERROR_ACCESS_DENIED);
                 }
                 refused = true;
@@ -337,7 +383,7 @@ fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, 
             }
         }
     }
-    Ok(folder && files && folders && !refused)
+    Ok((folder && files && folders, refused))
 }
 
 /// Something that Windows has allocated for us with LocalAlloc.
@@ -519,7 +565,7 @@ mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
-    use windows_sys::Win32::Security::GetSecurityDescriptorDacl;
+    use windows_sys::Win32::Security::{GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION};
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
 
     const OWN: &str = "S-1-15-2-100-200-300-400-500-600-700";
@@ -527,6 +573,10 @@ mod tests {
 
     /// What these rules, in the text form of Windows, say to the container.
     fn ask(rules: &str) -> Result<bool, Code> {
+        parts(rules).map(|(granted, refused)| granted && !refused)
+    }
+
+    fn parts(rules: &str) -> Result<(bool, bool), Code> {
         let text: Vec<u16> = format!("D:{rules}").encode_utf16().chain([0]).collect();
         let mut descriptor = null_mut();
         // SAFETY: the text ends with a zero, and Windows fills in the pointer.
@@ -590,6 +640,69 @@ mod tests {
         std::fs::remove_dir_all(place).unwrap();
     }
 
+    /// Another program writes over the rules right after they were written.
+    #[test]
+    fn rules_that_are_written_over_are_written_once_more() {
+        let run = |kept_from: u32| {
+            let (mut written, mut looks) = (Vec::new(), 0);
+            let result = widen_until_kept(
+                0,
+                |rules: &u32| {
+                    written.push(*rules);
+                    Ok(())
+                },
+                || {
+                    looks += 1;
+                    Ok((looks, looks >= kept_from))
+                },
+            );
+            (result, written)
+        };
+        assert_eq!(run(1), (Ok(()), vec![0]));
+        // The second time from what is there by then.
+        assert_eq!(run(2), (Ok(()), vec![0, 1]));
+        assert_eq!(run(3), (Err(ERROR_BUSY), vec![0, 1]));
+    }
+
+    #[test]
+    fn a_folder_without_a_list_of_rules_is_refused_and_left_as_it_is() {
+        let path = std::env::current_exe().unwrap().with_file_name(format!("fast-sandbox-open-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        let open = |access| {
+            let file = std::fs::OpenOptions::new()
+                .access_mode(access)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&path)
+                .unwrap();
+            OwnedHandle::from(file)
+        };
+        let folder = open(READ_CONTROL | WRITE_DAC);
+        // SAFETY: the handle is open; no list, and none from further up.
+        done(unsafe {
+            SetSecurityInfo(
+                raw(&folder),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null(),
+                null(),
+            )
+        })
+        .unwrap();
+        assert!(Rules::of(&folder).unwrap().list.is_null());
+        drop(folder);
+        let own = sid(OWN).unwrap();
+        // Never dropped, as above.
+        let container = std::mem::ManuallyDrop::new(Container(own.0));
+        for strict in [true, false] {
+            let result = container.may_read(|access| Ok(open(access)), strict);
+            assert!(matches!(result, Err(Refused::Failed(ERROR_INVALID_ACL))), "{strict}: {result:?}");
+        }
+        assert!(Rules::of(&open(READ_CONTROL)).unwrap().list.is_null());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
     #[test]
     fn the_folder_and_what_is_in_it_both_count() {
         for who in [OWN, ALL] {
@@ -622,7 +735,11 @@ mod tests {
         assert_eq!(ask(&format!("(D;;FR;;;{ALL}){both}")), Err(ERROR_ACCESS_DENIED));
         assert_eq!(ask(&format!("(D;OICI;GA;;;{ALL}){both}")), Err(ERROR_ACCESS_DENIED));
         assert_eq!(ask(&format!("{both}(D;ID;FR;;;{ALL})")), Ok(false));
-        assert_eq!(ask(&format!("(D;OICIIO;GR;;;{ALL}){both}")), Ok(false));
+        // Also one that is only for what is inside: granting the right would not take it away.
+        assert_eq!(ask(&format!("(D;OICIIO;GR;;;{ALL}){both}")), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(ask(&format!("{both}(D;OICIIOID;GR;;;{ALL})")), Ok(false));
+        // Beside one from further up the entry itself is there, which is what is looked for after writing it.
+        assert_eq!(parts(&format!("{both}(D;ID;FR;;;{ALL})")), Ok((true, true)));
         assert_eq!(ask(&format!("(D;;FR;;;{OWN}){both}")), Err(ERROR_ACCESS_DENIED));
         assert_eq!(ask(&format!("(D;;FR;;;WD){both}")), Ok(true));
     }

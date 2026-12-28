@@ -20,6 +20,7 @@ internal sealed class ProbeWindow : Window
     {
         PlaceholderText = "在這裡打字", Width = 420, MinHeight = Shared.Control, FontSize = Shared.Title, AcceptsReturn = false,
     };
+    private readonly Button _ask;
     private readonly TextBlock _saved = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly string _system = $"Windows {Environment.OSVersion.Version}，{Native.Screens} 個螢幕，FastProbe {typeof(ProbeWindow).Assembly.GetName().Version!.ToString(3)}";
     private string _screen = "";
@@ -30,7 +31,7 @@ internal sealed class ProbeWindow : Window
     public ProbeWindow(string? report = null)
     {
         _isolation = new Row(1, "隔離執行", "自動進行，約一分鐘內完成。確認這台電腦能不能把讀檔案的程式關進沒有權限的隔離區。");
-        _consent = new Row(2, "系統管理員同意", "按「測試」，Windows 會詢問是否允許變更，請按「是」。只確認能不能取得同意，不會改任何設定。", Row.Tool("測試", AskConsent));
+        _consent = new Row(2, "系統管理員同意", "按「測試」，Windows 會詢問是否允許變更，請按「是」。只確認能不能取得同意，不會改任何設定。", _ask = Row.Tool("測試", AskConsent));
         _clipboard = new Row(3, "剪貼簿與擷取螢幕", "切換到任何其他程式（例如記事本），選一段字按 Ctrl+C，再回到這裡。內容不會顯示，也不會儲存。");
         _hotkey = new Row(4, "遠端桌面全螢幕時的快速鍵", "開啟遠端桌面並切到全螢幕，按 Ctrl+Alt+空白鍵，再回到這裡看結果。如果 FastFiles 開著，請先完全結束它。",
             Row.Tool("全螢幕時按了沒有反應", NotHeard));
@@ -128,8 +129,7 @@ internal sealed class ProbeWindow : Window
         var (results, notShown) = await IsolationCheck.Run();
         var lines = results.Select(IsolationCheck.Describe).ToList();
         if (notShown.Count > 0) lines.Add($"這台電腦平常就做不到：{string.Join("、", notShown)}");
-        var mark = results.All(r => r.Holds) ? Mark.Good : results.Any(r => r.RefusedAll) ? Mark.Unclear : Mark.Bad;
-        _isolation.Say(mark, string.Join(Environment.NewLine, lines));
+        _isolation.Say(Findings.Overall(results), string.Join(Environment.NewLine, lines));
     }
 
     private nint OnMessage(nint window, uint message, nint first, nint second, ref bool handled)
@@ -164,6 +164,8 @@ internal sealed class ProbeWindow : Window
     private async void AskConsent()
     {
         _consent.Say(Mark.Waiting, "等待你在 Windows 的詢問視窗回答");
+        // Another press would ask a second time.
+        _ask.IsEnabled = false;
         try
         {
             using var raised = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--raised") { UseShellExecute = true, Verb = "runas" })!;
@@ -178,6 +180,7 @@ internal sealed class ProbeWindow : Window
             else _consent.Say(Mark.Bad, $"不能要求系統管理員權限，代碼 {e.NativeErrorCode}");
         }
         catch (Exception e) { Failed(_consent, e); }
+        finally { _ask.IsEnabled = true; }
     }
 
     private void NotHeard()
