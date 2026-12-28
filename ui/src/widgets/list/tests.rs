@@ -925,3 +925,15 @@ fn a_press_does_not_outlive_its_item_being_disabled() {
     l.update(&Pair(true));
     assert_eq!(l.event(&up(row(1)), &Pair(true)), None);
 }
+
+#[test]
+fn saying_the_same_again_keeps_a_press_on_the_button() {
+    let items = ids(0);
+    let mut l = List::new("無").with_action("新增");
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+    l.update(&items);
+    let at = (150.0, 2.0 * GAP + ROW + 1.0);
+    l.event(&down(at), &items);
+    l.set_empty("無", Some("新增"));
+    assert_eq!(l.event(&up(at), &items), Some(ListAction::EmptyAction));
+}

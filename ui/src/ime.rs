@@ -148,7 +148,8 @@ pub enum Finish {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Ime {
     composing: Cell<bool>,
-    /// Counts [`Event::Updated`], to see whether a call was answered with one.
+    /// Counts [`Event::Started`] and [`Event::Updated`], to see whether a call was
+    /// answered with a composition.
     updates: Cell<u32>,
     /// The caret rectangle the input method was last told of.
     placed: Cell<Option<[i32; 4]>>,
@@ -178,7 +179,18 @@ impl Ime {
     fn started(&self) -> Event {
         // The input method is told of the caret again.
         self.placed.set(None);
+        self.updates.set(self.updates.get().wrapping_add(1));
         Event::Started
+    }
+
+    /// `send` tells the input method of a caret rectangle, unless it is the one told
+    /// last. A rectangle it could not be told is sent again next time.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn tell(&self, caret: [i32; 4], send: impl FnOnce() -> bool) {
+        // Noted first: messages during the call may clear it.
+        if self.placed.replace(Some(caret)) != Some(caret) && !send() {
+            self.placed.set(None);
+        }
     }
 
     /// `ask` has the input method finish, which it does with messages during the call.
@@ -194,7 +206,7 @@ impl Ime {
         if !self.composing.get() {
             Finish::Ended
         } else if self.updates.get() != updates {
-            // An update means there is a composition, a new one perhaps.
+            // A start or an update means there is a composition, a new one perhaps.
             Finish::StillComposing
         } else {
             self.composing.set(false);

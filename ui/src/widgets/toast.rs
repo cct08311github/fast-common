@@ -103,12 +103,13 @@ impl Toast {
         };
         let words = measured.0.ceil();
         let w = (words + button + gap + 2.0 * pad).min(widest);
-        let h = CONTROL + 4.0 * GAP;
+        let h = (CONTROL + 4.0 * GAP).min(bounds.h).max(0.0);
         let x = bounds.x + ((bounds.w - w) / 2.0).floor();
         self.rect = Rect::new(x, (bounds.bottom() - h - 4.0 * GAP).max(bounds.y), w, h);
         let button = button.min((w - 2.0 * pad).max(0.0));
         if let Some(b) = &mut self.action {
-            b.rect = Rect::new(self.rect.right() - pad - button, self.rect.y + 2.0 * GAP, button, CONTROL);
+            let top = (2.0 * GAP).min(h);
+            b.rect = Rect::new(self.rect.right() - pad - button, self.rect.y + top, button, CONTROL.min(h - top));
         }
         self.words = Rect::new(x + pad, self.rect.y, w - 2.0 * pad - button - gap, h);
         // It may have come up under a pointer at rest, or moved away from under it.
@@ -266,6 +267,18 @@ mod tests {
         for w in [0.0, 10.0, 100.0] {
             t.place(Rect::new(0.0, 0.0, w, 10.0), &Fake);
             assert!(t.rect().w <= w);
+        }
+    }
+
+    #[test]
+    fn inside_a_window_lower_than_itself() {
+        let mut t = Toast::default();
+        t.show("已刪除", Some("復原"), Instant::now());
+        for h in [0.0, 5.0, 30.0] {
+            t.place(Rect::new(0.0, 0.0, 800.0, h), &Fake);
+            let b = t.action.as_ref().unwrap().rect;
+            assert!(t.rect().y >= 0.0 && t.rect().bottom() <= h, "{:?} in {h}", t.rect());
+            assert!(b.bottom() <= h, "{b:?} in {h}");
         }
     }
 

@@ -10,6 +10,9 @@ impl Measure for Fake {
         let lines = wrap.map_or(1.0, |room| (w / room.max(1.0)).ceil().max(1.0));
         (wrap.map_or(w, |room| w.min(room)), lines * font.line())
     }
+    fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
+        self.measure(text, font, wrap)
+    }
 }
 
 /// Fails a test that hands a secret to the measurement that may remember it.

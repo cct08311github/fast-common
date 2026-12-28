@@ -202,6 +202,9 @@ impl fast_ui::paint::Measure for Measurer<'_, '_> {
     fn measure(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
         self.0.measure(text, font, wrap)
     }
+    fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
+        self.0.measure_sensitive(text, font, wrap)
+    }
 }
 
 fn clear_button() -> Button {

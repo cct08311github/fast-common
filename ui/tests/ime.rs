@@ -91,7 +91,9 @@ fn messages_are_dispatched_with_and_without_a_context() {
         assert_ne!(IME.with(|i| i.commit(hwnd)), Finish::StillComposing);
         assert!(!IME.with(Ime::composing));
         send(hwnd, WM_IME_ENDCOMPOSITION, 0);
-        assert_eq!(taken().first(), Some(&Event::Started));
+        // At most the end of the composition follows the start.
+        let got = taken();
+        assert!(got == [Event::Started] || got == [Event::Started, Event::Cancelled], "{got:?}");
 
         // Flags for a result and a composition that are not there.
         send(hwnd, WM_IME_COMPOSITION, 0x0898);

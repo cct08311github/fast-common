@@ -100,7 +100,7 @@ impl Button {
     }
 
     /// Returns true when the button is activated: clicked, or Enter or Space while it
-    /// has the focus.
+    /// has the focus. A held key repeats; the caller leaves the repeats out.
     pub fn event(&mut self, event: &Event) -> bool {
         if !event.is_finite() {
             return false;

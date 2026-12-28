@@ -65,7 +65,8 @@ impl Tooltip {
         self.target.as_ref().is_some_and(|t| now >= t.at)
     }
 
-    /// When to draw again for it to appear.
+    /// When to draw again for it to appear. `None` once that time has come, painted or
+    /// not, so draw on waking.
     pub fn wake(&self, now: Instant) -> Option<Instant> {
         self.target.as_ref().map(|t| t.at).filter(|&at| at > now)
     }
@@ -84,7 +85,9 @@ impl Tooltip {
         let (w, h) = (tw.ceil().min(room) + 4.0 * GAP, (th.ceil() + 2.0 * GAP).min(bounds.h));
         let x = anchor.x.min(bounds.right() - w).max(bounds.x);
         let below = anchor.bottom() + GAP;
-        let y = if below + h <= bounds.bottom() { below } else { (anchor.y - GAP - h).max(bounds.y) };
+        let y = if below + h <= bounds.bottom() { below } else { anchor.y - GAP - h };
+        // Also for a target that is itself outside.
+        let y = y.min(bounds.bottom() - h).max(bounds.y);
         let r = Rect::new(x, y, w, h);
         if r.h <= 0.0 {
             return;
@@ -135,6 +138,20 @@ mod tests {
         // The stand-in for the measurement panics if it may remember them.
         t.paint(&mut p, Rect::new(0.0, 0.0, 200.0, 200.0), now + DELAY);
         assert!(p.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.is_sensitive())));
+    }
+
+    #[test]
+    fn inside_also_for_a_target_outside() {
+        let now = Instant::now();
+        let bounds = Rect::new(0.0, 0.0, 200.0, 200.0);
+        for (x, y) in [(10.0, -100.0), (10.0, 500.0), (-100.0, 10.0), (500.0, 10.0)] {
+            let mut t = Tooltip::default();
+            t.over(Some((Rect::new(x, y, 10.0, 10.0), "說明")), now);
+            let mut p = Painter::new(LIGHT, 1.0, &Fake);
+            t.paint(&mut p, bounds, now + DELAY);
+            let Some(&Shape::Fill { rect: r, .. }) = p.finish().first() else { panic!("nothing drawn") };
+            assert!(r.x >= 0.0 && r.right() <= 200.0 && r.y >= 0.0 && r.bottom() <= 200.0, "{r:?} for {x},{y}");
+        }
     }
 
     #[test]

@@ -286,9 +286,13 @@ pub enum Shape {
 pub trait Measure {
     /// Width and height of `text` on one line, or wrapped to `wrap` if given.
     fn measure(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32);
-    /// The same for text that must not be remembered.
+    /// The same for text that must not be remembered. Without an override it is a rough
+    /// estimate from the font's size, as `measure` may remember: override it, with
+    /// `measure` itself where that remembers nothing.
     fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
-        self.measure(text, font, wrap)
+        let width = text.chars().count() as f32 * font.size();
+        let room = wrap.map_or(f32::INFINITY, |room| room.max(1.0));
+        (width.min(room), (width / room).ceil().max(1.0) * font.line())
     }
 }
 
@@ -435,6 +439,22 @@ mod tests {
     use crate::theme::LIGHT;
 
     use crate::fake::Fake;
+
+    #[test]
+    fn sensitive_text_is_not_measured_by_default_with_what_may_remember_it() {
+        struct Remembers;
+        impl Measure for Remembers {
+            fn measure(&self, _: &str, _: Font, _: Option<f32>) -> (f32, f32) {
+                panic!("measured to be remembered")
+            }
+        }
+        let (w, h) = Remembers.measure_sensitive("秘密", Font::Body, None);
+        assert_eq!((w, h), (2.0 * Font::Body.size(), Font::Body.line()));
+        let (w, h) = Remembers.measure_sensitive(&"秘".repeat(10), Font::Body, Some(3.0 * Font::Body.size()));
+        assert_eq!((w, h), (3.0 * Font::Body.size(), 4.0 * Font::Body.line()));
+        assert_eq!(Remembers.measure_sensitive("", Font::Body, Some(0.0)).1, Font::Body.line());
+    }
+
     #[test]
     fn edges_and_lines_fall_on_whole_pixels() {
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {

@@ -25,14 +25,16 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
 - Wheel: `Event::Wheel` is `GET_WHEEL_DELTA_WPARAM / 120`, positive towards the start as in Windows. Set each list's
   `wheel` to `d2d::wheel_step()`.
 - Focus: keep one focus order (`next_focus`) and set each widget's `focus`. Buttons take Enter and Space only while
-  focused. Offer a shortcut for a toast's action and call `take_action`.
+  focused. A held key repeats: pass on no repeat of Enter or Space that would press a button. Offer a shortcut for a
+  toast's action and call `take_action`.
 - Timers: none inside. Wake at `wake(now)`, call `Toast::tick`, repaint. `d2d::notification_time()` feeds `set_stay`.
   After a new window size, call `Toast::place` and then `wake` again.
 - Lists: call `update` when the data changes; `reset` first when the query changed. A list also notices stale data by
   itself, so `paint` takes `&mut self`. Once painted, a list acts on Enter (and Space on the button of an empty list)
   only for what has been drawn or what the person has moved to or clicked: after new data put another item under the
   selection, after `select`, or when the empty list or a new button comes in, a press before the next painting does
-  nothing and is not kept. While a list has no room for a row, its scroll position is kept.
+  nothing and is not kept. A painting counts for the selected row also where that row is scrolled out of view, so Enter
+  then opens an item that replaced it there. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed. If you close the panel on a
   click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field
@@ -61,7 +63,7 @@ For a password or the like:
 - Give the EDIT control `ES_PASSWORD`. `EditStyle::apply` is for EDIT controls only.
 - On locking: empty the EDIT and its undo buffer (`EM_EMPTYUNDOBUFFER`), set `shown` back to `None`, call
   `renderer.clear_cache()`, `toast.hide()` and `tooltip.hide()`.
-- A held Enter sends `Key` again and again; filter repeats yourself.
+- A held Enter or Space sends `Key` again and again; filter repeats yourself.
 
 Clearing drops references only; **it does not wipe memory**.
 
@@ -119,7 +121,8 @@ The gallery has a small text area to try it.
 
 Known: a row with `middle` is measured many times per paint; a tooltip wider than a very narrow window can reach
 past it; a disabled field that is `filled` without `shown` or `masked` looks empty; in a very narrow row the
-extension of a middle-elided name is cut too.
+extension of a middle-elided name is cut too; in a very narrow window a toast has no room for its words; with about
+a million rows, a thumb held still in a drag can shift the view by about a DIP.
 
 No multiple selection, varying row heights, column headers, horizontal scrolling, trees or UI Automation, and no
 detection of zero-width or look-alike characters. Also none of:

@@ -2,8 +2,11 @@
 //! text field where typing `@` opens a mention list, a list whose selected note the
 //! delete button removes, both scrollbars, tooltips and messages, and a text area that
 //! takes input methods. Tab goes round everything, also out of the edit control; Ctrl+Z
-//! takes back a deletion, Escape closes the message.
-use crate::rules::{past_list, repeated, try_again, under, Press};
+//! takes back the last deletion, Escape closes the open list or else the message.
+//!
+//! Nothing in this file is tested automatically; what needs no window is in `rules.rs`
+//! and `typing.rs`.
+use crate::rules::{dropped, past_list, route, try_again, under, Press, Route};
 use crate::scene::{commands, notes, people, Sample};
 use crate::typing::Typing;
 use fast_ui::d2d::{notification_time, system_theme, wheel_step, EditStyle, Renderer};
@@ -672,9 +675,11 @@ fn take_key(message: &MSG) -> bool {
         return false;
     }
     let code = message.wParam.0 as u16;
-    // A held Enter acts once.
-    if code == VK_RETURN.0 && repeated(message.lParam.0) {
-        return true;
+    if let Some(key) = key_of(code) {
+        let on_widget = with(|app| message.hwnd == app.hwnd && app.focus.is_some()) == Some(true);
+        if dropped(key, message.lParam.0, on_widget) {
+            return true;
+        }
     }
     // SAFETY: no pointers.
     let (shift, ctrl) = unsafe { (GetKeyState(VK_SHIFT.0.into()) < 0, GetKeyState(VK_CONTROL.0.into()) < 0) };
@@ -690,15 +695,10 @@ fn take_key(message: &MSG) -> bool {
             app.restore();
         } else if let Some(key) = key_of(code) {
             let listing = app.palette_open || app.mention_open;
-            let for_list = !matches!(key, Key::Home | Key::End | Key::Space);
-            if listing && for_list {
-                app.forward_to_list(&Event::Key(key));
-            } else if key == Key::Tab || here && (app.focus.is_some() || key == Key::Escape) {
-                // Tab leaves the edit control too. Without a focused widget the other keys
-                // are the text area's.
-                app.key(key, shift);
-            } else {
-                return false;
+            match route(key, listing, here, app.focus.is_some()) {
+                Route::List => drop(app.forward_to_list(&Event::Key(key))),
+                Route::Widgets => app.key(key, shift),
+                Route::Typing => return false,
             }
         } else {
             return false;

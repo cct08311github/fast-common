@@ -118,7 +118,7 @@ impl Field {
         let f = self.frame;
         let left = 2.0 * GAP + self.icon.map_or(0.0, |_| icons::SIZE + GAP);
         let right = self.button.as_ref().map_or(2.0 * GAP, |b| f.right() - b.rect.x + GAP);
-        let h = Font::Body.line();
+        let h = Font::Body.line().min(f.h);
         Rect::new(f.x + left, f.y + (f.h - h) / 2.0, f.w - left - right, h)
     }
 
@@ -249,6 +249,16 @@ mod tests {
         for w in [0.0, 1.0, 30.0] {
             f.place(0.0, 0.0, w, &Fake);
             assert!(f.edit_rect().w >= 0.0);
+        }
+    }
+
+    #[test]
+    fn the_edit_stays_inside_a_low_box() {
+        let mut f = Field::new("");
+        for h in [0.0, 5.0, 19.0] {
+            f.place_box(Rect::new(0.0, 10.0, 200.0, h));
+            let edit = f.edit_rect();
+            assert!(edit.y >= 10.0 && edit.bottom() <= 10.0 + h, "{edit:?} in {h}");
         }
     }
 

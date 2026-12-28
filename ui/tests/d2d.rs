@@ -96,17 +96,19 @@ fn shapes_that_cannot_be_drawn_are_left_out() {
     let renderer = Renderer::new().unwrap();
     let bad = Rect { x: 0.0, y: 0.0, w: -1.0, h: f32::NAN };
     let shapes = [
+        filled(0.0, 0.0, 8.0, 8.0, 0xFFFFFF),
         Shape::Fill { rect: bad, radius: 3.0, color: 0 },
         Shape::Frame { rect: bad, radius: 3.0, color: 0, width: 1.0 },
         Shape::Text(Text::new(bad, "字", Font::Body, 0)),
         Shape::Clip(bad),
         filled(0.0, 0.0, 8.0, 8.0, 0x00FF00),
         Shape::Unclip,
-        filled(0.0, 0.0, 8.0, 8.0, 0xFF0000),
+        filled(0.0, 0.0, 4.0, 8.0, 0xFF0000),
     ];
     // The fill inside the unusable clip stays out; the one after it is drawn.
     let out = draw(&renderer, &shapes, (8, 8), 96.0);
-    assert_eq!(pixel(&out, 8, 4, 4), [0, 0, 255]);
+    assert_eq!(pixel(&out, 8, 2, 4), [0, 0, 255]);
+    assert_eq!(pixel(&out, 8, 6, 4), [255, 255, 255]);
 }
 
 #[test]

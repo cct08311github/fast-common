@@ -7,10 +7,10 @@ mod rules;
 mod typing;
 
 use fast_ui::ime::{Composition, Event as Composed};
-use fast_ui::input::Event;
+use fast_ui::input::{Event, Key};
 use fast_ui::paint::{Font, Measure, Painter, Rect, Shape};
 use fast_ui::theme::LIGHT;
-use rules::{options, past_list, repeated, try_again, under, Options, Press, Scheme};
+use rules::{dropped, options, past_list, repeated, route, try_again, under, Options, Press, Route, Scheme};
 use typing::Typing;
 
 fn parsed(args: &[&str]) -> Option<Options> {
@@ -30,6 +30,10 @@ fn an_argument_that_cannot_be_followed_is_an_error() {
         &["--theme", "blue"],
         &["--scale", "big"],
         &["--scale", "9"],
+        &["--scale", "0"],
+        &["--scale", "-1"],
+        &["--scale", "NaN"],
+        &["--scale", "inf"],
         &["--shade", "dark"],
         &["a.png"],
     ] {
@@ -41,6 +45,35 @@ fn an_argument_that_cannot_be_followed_is_an_error() {
 fn a_held_key_is_told_from_a_press() {
     assert!(!repeated(0x001C_0001));
     assert!(repeated(0x401C_0001));
+}
+
+#[test]
+fn a_held_key_acts_once_but_still_types() {
+    let (first, held) = (0x0039_0001, 0x4039_0001);
+    for on_widget in [false, true] {
+        assert!(dropped(Key::Enter, held, on_widget));
+        assert!(!dropped(Key::Enter, first, on_widget) && !dropped(Key::Space, first, on_widget));
+        assert!(!dropped(Key::Down, held, on_widget));
+    }
+    assert!(dropped(Key::Space, held, true));
+    assert!(!dropped(Key::Space, held, false));
+}
+
+#[test]
+fn keys_go_to_the_list_the_widgets_or_the_typing() {
+    // Escape also from an edit control, where it has no list to close.
+    for key in [Key::Tab, Key::Escape] {
+        assert_eq!(route(key, false, false, true), Route::Widgets);
+    }
+    for key in [Key::Tab, Key::Escape, Key::Enter, Key::Down] {
+        assert_eq!(route(key, true, false, true), Route::List);
+    }
+    for key in [Key::Home, Key::End, Key::Space] {
+        assert_eq!(route(key, true, false, true), Route::Typing);
+    }
+    assert_eq!(route(Key::Enter, false, false, true), Route::Typing);
+    assert_eq!(route(Key::Space, false, true, false), Route::Typing);
+    assert_eq!(route(Key::Space, false, true, true), Route::Widgets);
 }
 
 #[test]

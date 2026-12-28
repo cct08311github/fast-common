@@ -205,7 +205,7 @@ fn ink_middle(face: &Face) -> Result<f32> {
     }
 }
 
-/// The user's locale name, null-terminated; Traditional Chinese if there is none.
+/// The user's locale name; Traditional Chinese if there is none.
 fn system_locale() -> String {
     let mut name = [0u16; 85];
     // SAFETY: the buffer is as long as it says.

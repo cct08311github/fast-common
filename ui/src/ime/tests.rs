@@ -296,6 +296,33 @@ fn a_new_composition_places_the_caret_again() {
     assert_eq!(ime.placed.get(), None);
 }
 
+#[test]
+fn a_composition_started_during_the_call_is_not_given_up() {
+    let ime = Ime::new();
+    send(&ime, COMP, "", "a");
+    let mut events = vec![];
+    let said = ime.settle(|| {
+        events.extend(send(&ime, RESULT, "啊", ""));
+        events.extend(ime.end_message());
+        events.extend(ime.start_message());
+    });
+    assert_eq!((said, ime.composing()), (Finish::StillComposing, true));
+    assert!(events == [committed("啊"), Started], "{events:?}");
+}
+
+#[test]
+fn a_caret_that_could_not_be_told_is_told_again() {
+    let ime = Ime::new();
+    let mut calls = 0;
+    for (answer, expected) in [(false, 1), (true, 2), (true, 2)] {
+        ime.tell([1, 2, 3, 4], || {
+            calls += 1;
+            answer
+        });
+        assert_eq!(calls, expected);
+    }
+}
+
 struct Random(u64);
 
 impl Random {

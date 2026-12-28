@@ -205,10 +205,13 @@ impl List {
     /// Changes the words of the empty list and its button, as for an empty folder, no
     /// results, or still loading.
     pub fn set_empty(&mut self, words: &str, action: Option<&str>) {
-        let same = self.empty == words && self.action.as_ref().map(|b| b.label.as_str()) == action;
-        self.unseen |= self.painted && self.count == 0 && !same;
+        let same_button = self.action.as_ref().map(|b| b.label.as_str()) == action;
+        self.unseen |= self.painted && self.count == 0 && !(same_button && self.empty == words);
         self.empty = words.into();
-        self.action = action.map(|a| Button::new(a, ButtonKind::Normal));
+        // A new button would forget a press held on this one.
+        if !same_button {
+            self.action = action.map(|a| Button::new(a, ButtonKind::Normal));
+        }
         self.layout();
     }
 
@@ -573,8 +576,8 @@ impl List {
                 if self.focus == Focus::Pointer {
                     self.focus = Focus::Keyboard;
                 }
-                // Never open an item that has not been shown as the selected one. The
-                // press is dropped, not kept for later.
+                // Never open an item that no painting has had as the selected one, in view
+                // or scrolled out of it. The press is dropped, not kept for later.
                 if self.unseen && key == Key::Enter {
                     return None;
                 }

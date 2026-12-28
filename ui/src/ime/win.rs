@@ -154,25 +154,24 @@ impl Ime {
         if unsafe { GetFocus() } != hwnd {
             return;
         }
-        let now = [caret.left, caret.top, caret.right, caret.bottom];
-        if self.placed.replace(Some(now)) == Some(now) {
-            return;
-        }
-        // SAFETY: fails harmlessly without a caret.
-        let _ = unsafe { SetCaretPos(caret.left, caret.top) };
-        let Some(c) = Context::of(hwnd) else { return };
-        let at = POINT { x: caret.left, y: caret.top };
-        let form = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: RECT::default() };
-        let candidate = CANDIDATEFORM {
-            dwIndex: 0,
-            dwStyle: CFS_EXCLUDE,
-            ptCurrentPos: POINT { x: caret.left, y: caret.bottom },
-            rcArea: caret,
-        };
-        // SAFETY: a live context, and structures that outlive the calls.
-        unsafe {
-            let _ = ImmSetCompositionWindow(c.1, &form);
-            let _ = ImmSetCandidateWindow(c.1, &candidate);
-        }
+        self.tell([caret.left, caret.top, caret.right, caret.bottom], || {
+            // SAFETY: fails harmlessly without a caret.
+            let _ = unsafe { SetCaretPos(caret.left, caret.top) };
+            // Without a context there is nothing to tell; `enable` asks again.
+            let Some(c) = Context::of(hwnd) else { return true };
+            let at = POINT { x: caret.left, y: caret.top };
+            let form = COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: at, rcArea: RECT::default() };
+            let candidate = CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_EXCLUDE,
+                ptCurrentPos: POINT { x: caret.left, y: caret.bottom },
+                rcArea: caret,
+            };
+            // SAFETY: a live context, and structures that outlive the calls.
+            unsafe {
+                let composed = ImmSetCompositionWindow(c.1, &form).as_bool();
+                ImmSetCandidateWindow(c.1, &candidate).as_bool() && composed
+            }
+        });
     }
 }
