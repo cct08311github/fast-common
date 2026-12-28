@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 推送之前 | `.githooks/pre-push` 執行 `check.py` | 擋得住，內容不會離開電腦 |
 | 推送當下 | GitHub 的 push protection | 只認得常見服務的金鑰 |
-| 推送之後 | GitHub Actions 的 `public-check` | 只能通知，內容已經公開，但不會合併進 `main` |
+| 推送之後 | GitHub Actions 的 `public-check` | 只能通知，內容已經公開。沒過的 PR 會顯示未通過；會不會擋合併由該儲存庫的規則決定 |
 
 每份複製下來的儲存庫都要開啟一次。Git 不會自動執行儲存庫裡的程式：
 
@@ -16,9 +16,15 @@
 git config core.hooksPath .githooks
 ```
 
+切到沒有 `.githooks` 的舊分支時，Git 找不到 hook，推送不會被檢查，也不會有任何提示。推送前先把 `main` 合併進來，或在本儲存庫手動執行 `main` 上的檢查（檢查本機全部分支與標籤的歷史，例外清單用目前提交裡的那一份，不採用 `reviewed`）：
+
+```
+git show origin/main:public-check/check.py | python3 - history
+```
+
 ## 檢查什麼
 
-這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字、連結、內嵌檔案與作者。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
+這次推送的每一個提交，包括之後又刪掉的內容：提交者信箱、提交訊息、標籤、分支名稱、檔名、檔案內容，以及 Word、Excel、PowerPoint、OpenDocument 裡的文字（含註解與處理指示）、連結、內嵌檔案與作者。「已經公開」以推送時遠端位址實際有的為準（用 `git ls-remote` 詢問），不看先前抓下來的分支，其他遠端不算。問不到時，只認 Git 告訴 hook 的舊編號。
 
 | 規則 | 內容 |
 | --- | --- |
@@ -36,19 +42,27 @@ git config core.hooksPath .githooks
 
 ## 私人字詞清單
 
-公司名稱、同事姓名、內部系統名稱這類字，程式不可能事先知道，寫進儲存庫又等於公開。清單只放在自己的電腦：`private-terms.txt`，與儲存庫資料夾並排，一行一個，`#` 開頭是註解。八個儲存庫共用同一份。也可以用環境變數 `FAST_PRIVATE_TERMS_FILE` 指定位置，或用 `FAST_PRIVATE_TERMS` 直接給內容。GitHub 上用同名的 Actions secret。
+公司名稱、同事姓名、內部系統名稱這類字，程式不可能事先知道，寫進儲存庫又等於公開。清單只放在自己的電腦：`private-terms.txt`，與儲存庫資料夾並排，一行一個，`#` 開頭是註解。八個儲存庫共用同一份。依序找下面三處，用第一個存在的檔：目前工作目錄旁、主工作樹旁（從 linked worktree 推送時）、上層專案旁（在子模組裡推送時）。也可以用環境變數 `FAST_PRIVATE_TERMS_FILE` 指定位置，或用 `FAST_PRIVATE_TERMS` 直接給內容。GitHub 上用同名的 Actions secret。
 
-沒有清單時仍會檢查其他規則，並寫出 `WITHOUT the list of private terms`。
+沒有清單時仍會檢查其他規則，並寫出 `WITHOUT the list of private terms`，推送不會因此被擋下（別人複製的儲存庫本來就沒有這份清單）。有清單的電腦，每次推送都要看到最後一行寫著 `N private terms`，N 是清單裡的字詞數；不是的話，代表沒找到清單或讀到另一份。
+
+超過三個字元的字詞，在程式名稱裡也找得到：大小寫換段處（`someAcmeClient`、`ACMEClient`）與字母和數字相接處（`2acme`、`ACME2`、`Acme1Client`）都算分開。前後直接接同樣大小寫字母的不算。
+
+文字裡的 `\uXXXX`、`\u{...}`、`\UXXXXXXXX` 與 `&#...;` 會先還原，再找一次私人字詞與信箱。
 
 ## 誤報
 
 確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。`private-term` 沒有例外。
+
+工作階段連結（`claude.ai/code/session_…`）刻意不擋：開啟需要該帳號，而且是提交訊息的固定標示。
 
 不要用 `git push --no-verify` 跳過。
 
 ## 擋不住的
 
 - 圖片與 PDF 裡的字、加密 PDF 的作者、壓縮檔裡的檔案。會列出檔名，要自己看過。
+- PDF 的作者只看直接寫出的；用間接參照或寫在壓縮串流裡的看不到。每個新的 PDF 都會列出檔名，請人查看。
+- 二進位檔裡很短的私人字詞（UTF-8 不超過 4 個位元組，例如一個中文字或四個英文字母）刻意不報，因為壓縮資料常碰巧拼出來。
 - 三個英文字母以內的字詞連在其他英文字裡（只找獨立的字，否則每段金鑰雜湊都會誤報），以及中間換行的中文字詞。
 - 換句話說的公司資訊，例如流程、數字、尚未修正的弱點。仍要人看。
 - 沒有開啟 hook 的電腦、在 GitHub 網頁上直接編輯、PR 與議題的留言。

@@ -96,6 +96,16 @@ PDF_PERSON = re.compile(
     rb"|<dc:creator(?:\s[^<>]{0,500})?>\s*(?:<rdf:\w{1,20}(?:\s[^<>]{0,500})?>\s*){0,5}([^<\s][^<]{0,999})", re.S
 )
 TOOL_AUTHOR = re.compile(r"^\(?(?:anonymous|python-docx|openpyxl|unknown)\)?$", re.I)
+TAG = re.compile(r"<[^<>]*>")
+# Where a comment or a processing instruction begins, and what ends each.
+ASIDE = re.compile(r"<!--|<\?")
+ASIDE_ENDS = {"<!--": "-->", "<?": "?>"}
+# A character written as an escape in program code, data or markup.
+ESCAPE = re.compile(
+    r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
+    r"|(?:\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})|&#[xX]([0-9a-fA-F]{1,8});)"
+    r"|&#([0-9]{1,8});"
+)
 
 
 class Git:
@@ -117,6 +127,12 @@ class Git:
 
     def has(self, name):
         return self.run("cat-file", "-e", f"{name}^{{commit}}", check=False) is not None
+
+    def commits_among(self, names):
+        """Those that `has` would say yes to, asked in one go, as a remote may have very many."""
+        asked = "".join(f"{name}^{{commit}}\n" for name in names).encode()
+        answers = self.run("cat-file", "--batch-check", given=asked).splitlines()
+        return [name for name, answer in zip(names, answers) if answer.split()[1:2] == [b"commit"]]
 
     def objects(self, names):
         """The type and content of each object, only one in memory at a time."""
@@ -163,27 +179,49 @@ class Allowed:
         )
 
 
-def read_terms(folder):
+def places_of_terms(git):
+    """Where the list may lie: beside the work tree, beside the main one of a linked tree, beside the superproject."""
+    yield Path(git.folder).resolve().parent
+    common = git.text("rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+    # A bare repository has no work tree beside which something could lie.
+    if common and Path(common).name == ".git":
+        yield Path(common).resolve().parent.parent
+    above = git.text("rev-parse", "--show-superproject-working-tree", check=False)
+    if above:
+        yield Path(above).resolve().parent
+
+
+def read_terms(git):
     """Words only the owner knows: names, the company, its programs. They must not be in any repository."""
     text = os.environ.get("FAST_PRIVATE_TERMS")
     if not text:
         named = os.environ.get("FAST_PRIVATE_TERMS_FILE")
-        file = Path(named) if named else Path(folder).resolve().parent / "private-terms.txt"
-        if named and not file.is_file():
-            raise SystemExit("public-check: FAST_PRIVATE_TERMS_FILE names no file")
-        text = file.read_text("utf-8-sig") if file.is_file() else ""
+        if named:
+            file = Path(named)
+            if not file.is_file():
+                raise SystemExit("public-check: FAST_PRIVATE_TERMS_FILE names no file")
+        else:
+            beside = (place / "private-terms.txt" for place in places_of_terms(git))
+            file = next((file for file in beside if file.is_file()), None)
+        text = file.read_text("utf-8-sig") if file else ""
     terms = [line.strip() for line in text.splitlines()]
     return [term for term in terms if term and not term.startswith("#")]
 
 
+def spelled(term):
+    """The pattern of a term's letters alone, whatever stands beside them."""
+    return r"\s*".join(re.escape(part) for part in term.split())
+
+
 def term_pattern(term):
-    pattern = r"\s*".join(re.escape(part) for part in term.split())
+    pattern = spelled(term)
     # A short Latin name must not match inside another word; Chinese has no word boundaries.
     before, after = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
     if len(term) > 3:
         # Names in programs join words: someAcmeClient, ACMEClient. Three letters would be found in any long key.
-        before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])))"
-        after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])))"
+        # A number beside a name is not part of it either: 2acme, ACME2, Acme1Client.
+        before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[0-9])(?=[a-z])|(?<=[A-Za-z])(?=[0-9])))"
+        after = rf"(?:{after}|(?-i:(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Z])))"
     before = before if term[0].isascii() and term[0].isalnum() else ""
     after = after if term[-1].isascii() and term[-1].isalnum() else ""
     return re.compile(before + pattern + after, re.I)
@@ -193,7 +231,7 @@ class Check:
     def __init__(self, git):
         self.git = git
         self.allowed = Allowed()
-        self.terms = [term_pattern(term) for term in read_terms(git.folder)]
+        self.terms = [(re.compile(spelled(term), re.I), term_pattern(term)) for term in read_terms(git)]
         # The findings are the keys, in the order they were found.
         self.found, self.unseen = {}, []
         # Paths that hold something themselves, and so are never printed.
@@ -208,33 +246,51 @@ class Check:
 
     def text(self, text, path, place, binary=False):
         """Whether anything was found."""
-        starts, hit = None, False
+        hit = False
 
-        def found(rule, at):
-            nonlocal hit
-            hit = True
-            self.report(rule, f"{place}:{line_of(at)}")
+        def lines_of(text):
+            starts = None
 
-        def line_of(at):
-            nonlocal starts
-            if starts is None:
-                starts = [match.end() for match in re.finditer("\n", text)]
-            return bisect.bisect_right(starts, at) + 1
+            def found(rule, at):
+                nonlocal starts, hit
+                if starts is None:
+                    starts = [match.end() for match in re.finditer("\n", text)]
+                hit = True
+                self.report(rule, f"{place}:{bisect.bisect_right(starts, at) + 1}")
 
+            return found
+
+        found = lines_of(text)
         for rule, pattern in RULES.items():
             for match in pattern.finditer(text):
                 if not self.allowed(rule, path, match[0]):
                     found(rule, match.start())
         # Compressed bytes look like short words and addresses now and then.
-        for match in () if binary else EMAIL.finditer(text):
+        if not binary:
+            self.addresses(text, path, found)
+        self.words(text, binary, found)
+        # A word or an address may be written with escapes. Restoring them keeps every line in its place.
+        if not binary and ("\\u" in text or "\\U" in text or "&#" in text):
+            plain = ESCAPE.sub(restored, text)
+            if plain != text:
+                found = lines_of(plain)
+                self.addresses(plain, path, found)
+                self.words(plain, binary, found)
+        return hit
+
+    def addresses(self, text, path, found):
+        for match in EMAIL.finditer(text):
             fine = RESERVED_HOST.search(match[1]) or NOT_A_PERSON.search(match[0]) or COMMIT_EMAIL.fullmatch(match[0])
             if not fine and not self.allowed("email", path, match[0]):
                 found("email", match.start())
-        for number, pattern in enumerate(self.terms, 1):
-            for match in pattern.finditer(text):
+
+    def words(self, text, binary, found):
+        for number, (letters, pattern) in enumerate(self.terms, 1):
+            # What stands beside a term is slow to try at every place, so the letters are looked for first.
+            first = letters.search(text)
+            for match in pattern.finditer(text, first.start()) if first else ():
                 if not binary or len(match[0].encode()) > 4:
                     found(f"private-term {number}", match.start())
-        return hit
 
     def shown(self, path, blob):
         """What to print for a file."""
@@ -301,8 +357,10 @@ class Check:
             self.author(html.unescape(next(filter(None, match.groups()))), path, shown)
         # Word splits a sentence over many elements, and cells of a table must not run into one word.
         # A space, not a line end, so that both give a finding the same line.
-        for between in ("", " "):
-            self.text(html.unescape(re.sub(r"<[^<>]*>", between, text)), path, place)
+        # Taking the tags away takes comments and processing instructions with them, so those are read on their own too.
+        for body in dict.fromkeys((text, *asides(text))):
+            for between in ("", " "):
+                self.text(html.unescape(TAG.sub(between, body)), path, place)
         # Links, names of pictures and the like.
         values = "\n".join(double or single for double, single in ATTRIBUTE.findall(text))
         self.text(html.unescape(values), path, f"{place} attribute")
@@ -335,7 +393,7 @@ class Check:
 
     def pushed(self, new, known):
         """All objects reachable from `new` that `known` does not have."""
-        known = [name for name in [*known, *self.allowed.reviewed] if self.git.has(name)]
+        known = self.git.commits_among(list(dict.fromkeys([*known, *self.allowed.reviewed])))
         # On standard input, as a remote may have more branches than a command line holds.
         excluded = "".join(f"^{name}\n" for name in known).encode()
         listed = self.git.text("rev-list", "--objects", "--stdin", new, given=excluded)
@@ -409,6 +467,36 @@ def without_cdata(text):
         pieces += [text[at:start], html.escape(text[start + 9 : end])]
         at = end + 3
     return "".join([*pieces, text[at:]])
+
+
+def asides(text):
+    """The text without its comments and processing instructions, and what those say, each on its line."""
+    outside, inside, at = [], [], 0
+    while opened := ASIDE.search(text, at):
+        closing = ASIDE_ENDS[opened[0]]
+        end = text.find(closing, opened.end())
+        # Looked for once, so that openings without an end take no longer.
+        if end < 0:
+            break
+        before = text[at : opened.start()]
+        outside.append(before)
+        # A space keeps two of them apart, and the line ends between them keep their count.
+        inside += [" ", "\n" * before.count("\n"), text[opened.end() : end]]
+        at = end + len(closing)
+    return "".join([*outside, text[at:]]), "".join(inside)
+
+
+def restored(escape):
+    """The character that a match of ESCAPE stands for, or the escape as it was when it is none."""
+    high, low, braced, short, long, hexadecimal, number = escape.groups()
+    if high:
+        code = 0x10000 + ((int(high, 16) - 0xD800) << 10) + int(low, 16) - 0xDC00
+    else:
+        code = int(number) if number else int(braced or short or long or hexadecimal, 16)
+    if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+        return escape[0]
+    # A line end written as an escape ends no line.
+    return " " if code == 10 else chr(code)
 
 
 def decoded(content):

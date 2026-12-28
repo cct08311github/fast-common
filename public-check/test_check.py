@@ -443,6 +443,186 @@ class Push(Repository):
         self.commit({"a.txt": text})
         self.passes(FAST_PRIVATE_TERMS="涓")
 
+    def terms_beside(self, folder, term="Zorblax"):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "private-terms.txt").write_text(f"{term}\n", "utf-8")
+
+    def tree_of(self, folder, *arguments, term="Zorblax"):
+        """The check of one commit, run in another folder. It never says the word it looked for."""
+        line = [sys.executable, str(HERE / "check.py"), "tree", *arguments]
+        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, env=self.environment())
+        self.assertNotIn(term, done.stdout + done.stderr)
+        return done.returncode, done.stderr
+
+    def push_from(self, folder, **more):
+        """A real push with the hook from another work tree, which gets its own copy of the check."""
+        (folder / "public-check").mkdir()
+        shutil.copy(HERE / "check.py", folder / "public-check")
+        (folder / "a.txt").write_text("for Zorblax\n", "utf-8")
+        for arguments in (("add", "a.txt"), ("commit", "-q", "-m", "change")):
+            done = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, env=self.environment())
+            self.assertEqual(done.returncode, 0, done.stderr.decode())
+        line = ["git", *more.get("options", ()), "push", "origin", "HEAD:from-there"]
+        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, env=self.environment())
+        self.assertNotEqual(done.returncode, 0, done.stderr)
+        self.assertIn("public-check: private-term 1: a.txt:1", done.stderr)
+        self.assertNotIn("Zorblax", done.stderr)
+
+    def test_the_list_beside_the_repository(self):
+        self.terms_beside(self.place)
+        self.commit({"a.txt": "for Zorblax\n"})
+        said = self.refused("private-term 1: a.txt:1")
+        self.assertNotIn("Zorblax", said)
+
+    def test_the_list_is_found_from_a_linked_work_tree(self):
+        self.terms_beside(self.place)
+        linked = self.place / "far away" / "linked tree"
+        self.git("worktree", "add", "-q", "-b", "linked", str(linked))
+        self.push_from(linked)
+
+    def test_the_list_beside_the_work_tree_comes_first(self):
+        self.terms_beside(self.place, "nothing-here")
+        linked = self.place / "far away" / "linked tree"
+        self.git("worktree", "add", "-q", "-b", "linked", str(linked))
+        self.terms_beside(linked.parent)
+        self.push_from(linked)
+
+    def test_the_list_is_found_from_a_submodule(self):
+        area = self.place / "another area"
+        self.terms_beside(area)
+        above = area / "the super project"
+        above.mkdir()
+
+        def there(*arguments):
+            done = subprocess.run(["git", *arguments], cwd=above, capture_output=True, env=self.environment())
+            self.assertEqual(done.returncode, 0, done.stderr.decode())
+
+        there("init", "-q", "-b", "main")
+        there("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.remote), "the sub")
+        self.push_from(above / "the sub", options=("-c", f"core.hooksPath={self.hook.parent}"))
+
+    def test_a_work_tree_of_a_bare_repository(self):
+        """There is no main work tree, so what lies beside the bare repository is not the list."""
+        self.terms_beside(self.place)
+        linked = self.place / "far away" / "linked tree"
+        self.git("--git-dir", str(self.remote), "worktree", "add", "-q", str(linked), "main")
+        code, said = self.tree_of(linked)
+        self.assertEqual(code, 0, said)
+        self.assertIn("WITHOUT the list of private terms", said)
+
+    def test_a_branch_without_the_hook(self):
+        """Git runs no hook that is not there; the way that the README gives still checks."""
+        shipped = self.repo / ".githooks" / "pre-push"
+        shipped.parent.mkdir()
+        shutil.copy(HERE.parent / ".githooks" / "pre-push", shipped)
+        shipped.chmod(0o755)
+        self.git("add", "-f", ".githooks/pre-push", "public-check/check.py")
+        self.git("commit", "-q", "-m", "the check")
+        self.git("push", "-q", "origin", "main")
+        self.git("config", "core.hooksPath", ".githooks")
+        self.git("checkout", "-q", "-b", "old", "main~1")
+        self.commit({"a.txt": SAMPLE})
+        self.passes("HEAD:old")
+        code = subprocess.run(["git", "show", "origin/main:public-check/check.py"], cwd=self.repo, capture_output=True, check=True).stdout
+        done = subprocess.run([sys.executable, "-", "history"], cwd=self.repo, input=code, capture_output=True, env=self.environment())
+        self.assertEqual(done.returncode, 1, done.stderr.decode())
+        self.assertIn(b"public-check: secret: a.txt:1", done.stderr)
+
+    def test_a_number_beside_a_term(self):
+        for term, found, not_found in (
+            ("Acme", ("Acme2", "ACME2", "acme2024", "2acme", "2Acme", "x2ACME9"), ("Acmex", "xacme", "ACMES")),
+            ("Acme1", ("Acme1Client", "ACME1Client", "2Acme1"), ("Acme1client", "xacme1", "Acme12")),
+            ("1Acme", ("x1Acme", "X1ACME"), ("1Acmex", "21Acme")),
+            # Three letters stay whole words only.
+            ("Abc", ("Abc", "an abc."), ("Abc2", "2abc", "ABC2", "xAbc")),
+        ):
+            pattern = check.term_pattern(term)
+            for text in found:
+                with self.subTest(term, text=text):
+                    self.assertTrue(pattern.search(text))
+            for text in not_found:
+                with self.subTest(term, text=text):
+                    self.assertFalse(pattern.search(text))
+
+    def test_escapes_in_a_text(self):
+        terms = {"FAST_PRIVATE_TERMS": "某某銀行\n𠀋田商事"}
+        written = "".join(f"\\u{ord(c):04x}" for c in "某某銀行")
+        cases = {
+            "four.json": written,
+            "braced.rs": "".join(f"\\u{{{ord(c):X}}}" for c in "某某銀行"),
+            "pair.json": "\\ud840\\udc0b田商事",
+            "long.py": "\\U0002000b田商事",
+            "markup.axaml": "".join(f"&#x{ord(c):x};" for c in "某某") + "".join(f"&#{ord(c)};" for c in "銀行"),
+        }
+        for name, text in cases.items():
+            with self.subTest(name), self.undone():
+                # The escaped line ends before the word move it to no other line.
+                self.commit({name: f"one\n\\u000a\\u000a&#10;{text}\n"})
+                said = self.refused("private-term", **terms)
+                self.assertIn(f"{name}:2", said)
+                self.assertNotIn(f"{name}:3", said)
+                self.assertNotIn("某某", said)
+        name, host = PERSON.split("@")
+        self.commit({"mail.json": f"{name}\\u0040{host}\n"})
+        self.refused("email: mail.json:1")
+
+    def test_what_is_no_escape_passes(self):
+        self.commit({"a.txt": "\\ud800 \\u{110000} \\UFFFFFFFF &#99999999; \\udc0b\n"})
+        self.passes(FAST_PRIVATE_TERMS="某某銀行")
+
+    def test_comments_and_instructions_inside_office_files(self):
+        term, (name, host) = "某某銀行", PERSON.split("@")
+        cases = {
+            "comment": (f"<a>\n<!-- {term} --></a>", "private-term 1"),
+            "instruction": (f"<?note {term}?><a/>", "private-term 1"),
+            "address": (f"<a><!-- {PERSON} --></a>", "email"),
+            "key": (f"<a><?note {SAMPLE} ?></a>", "secret"),
+            "split inside": ("<a><!-- <t>某某</t><t>銀行</t> --></a>", "private-term 1"),
+            "split by a comment": ("<a><t>某某</t><!-- 1 > 0 --><t>銀行</t></a>", "private-term 1"),
+            "split by an instruction": ("<a><t>某某</t><?x a>b?><t>銀行</t></a>", "private-term 1"),
+            "escaped": (f"<a><!-- {name}&#64;{host} --></a>", "email"),
+        }
+        for case, (text, rule) in cases.items():
+            with self.subTest(case), self.undone():
+                with zipfile.ZipFile(self.repo / "a.docx", "w", zipfile.ZIP_DEFLATED) as out:
+                    out.writestr("word/document.xml", text)
+                self.commit({})
+                said = self.refused(f"{rule}: a.docx!word/document.xml", FAST_PRIVATE_TERMS=term)
+                self.assertNotIn(term, said)
+                self.assertNotIn(PERSON, said)
+
+    def test_openings_without_an_end_take_no_time(self):
+        start = time.monotonic()
+        check.asides("<!--" * 200_000 + "<?" * 200_000)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_many_refs_of_the_remote_take_no_more_of_git(self):
+        head = self.git("rev-parse", "HEAD").stdout.decode().strip()
+        new = self.commit({"a.txt": SAMPLE})
+        line = f"refs/heads/main {new} refs/heads/main {head}"
+        run = check.Git.run
+
+        def asked():
+            calls = []
+
+            def counted(git, *arguments, **more):
+                calls.append(arguments[0])
+                return run(git, *arguments, **more)
+
+            with mock.patch.dict(os.environ, self.environment(), clear=True), mock.patch.object(check.Git, "run", counted):
+                looked = check.Check(check.Git(str(self.repo)))
+                self.assertEqual(check.pre_push(looked, str(self.remote), [line]), 1)
+            self.assertIn(("secret", "a.txt:1"), looked.found)
+            return len(calls)
+
+        few = asked()
+        # Half of them name commits that are not here.
+        made = "".join(f"create refs/heads/many-{n} {head}\n" for n in range(100))
+        subprocess.run(["git", "--git-dir", str(self.remote), "update-ref", "--stdin"], input=made.encode(), check=True, env=self.environment())
+        for n in range(100):
+            (self.remote / "refs" / "heads" / f"gone-{n}").write_text(f"{n + 1:040x}\n", newline="\n")
+        self.assertEqual(asked(), few)
+
     def test_office_files(self):
         def package(name, parts):
             file = self.repo / name
