@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手，2026-12-28 22:50，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。使用者要求暫停，等通知才繼續。「下一步」第 1 項的全版 ai-review 做完第七輪（`0be3fd7`），還有 1 項中風險，沒有定案；還沒開始修。
+**接力棒：** 進行中，Claude，2026-12-28 22:42，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項：修第七輪（`0be3fd7`）的待修清單，修完並檢查全過後送第八輪。
 
 - 在 `claude/project-thread-b0sqt4` 上接手，不要用草稿 [PR 14](https://github.com/cct08311github/fast-common/pull/14) 的分支。工具只能推自己的分支時，從它開新分支。
 - 併回要合併兩次，都用 merge commit，不可 squash 或 rebase，審過的提交編號才留得住。每一次都要有自己的審查收據。收據綁定送審的提交，合併後會是另一個編號：合併完用 `git diff <審過的提交> <合併提交>` 確認內容完全相同，並把兩個提交編號都寫進 PR 說明；不同就要重審：
