@@ -56,6 +56,37 @@ public sealed class IsolatedTests
         }, Ample)));
 
     [Fact]
+    public Task An_answer_does_not_wait_for_the_thread_of_the_caller() => With(async reader =>
+    {
+        using var asked = new ManualResetEventSlim();
+        var before = SynchronizationContext.Current;
+        Task<string?> answer;
+        SynchronizationContext.SetSynchronizationContext(new Busy());
+        try
+        {
+            // Not complete before it is awaited, so that there is something to come back from.
+            answer = reader.Talk((_, _) => asked.Wait(Ample) ? "made" : null, Ample);
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(before); }
+        asked.Set();
+        Assert.Equal("made", await answer.WaitAsync(Ample));
+    });
+
+    /// <summary>A thread that never gets to what is left for it.</summary>
+    private sealed class Busy : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state) { }
+    }
+
+    [Fact]
+    public Task Disposing_again_does_nothing() => With(reader =>
+    {
+        reader.Dispose();
+        reader.Dispose();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task More_than_allowed_has_no_exit_code() => With(async reader =>
     {
         var outcome = await reader.Exchange(Blocks.Input("text\n"u8.ToArray()), 1, Ample);

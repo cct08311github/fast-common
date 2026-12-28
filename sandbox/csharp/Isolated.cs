@@ -93,7 +93,7 @@ public sealed partial class Isolated : IDisposable
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
-        await using var end = clock.Token.Register(End);
+        await using var end = clock.Token.Register(End).ConfigureAwait(false);
         var output = new MemoryStream();
         var receiving = Task.Run(() => Receive(output, most), CancellationToken.None);
         var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), receiving);
@@ -102,8 +102,10 @@ public sealed partial class Isolated : IDisposable
         try { await both.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
         catch (TimeoutException) { return new(Copy(output), null); }
         stop.ThrowIfCancellationRequested();
-        var code = clock.IsCancellationRequested || !await receiving ? null : await Task.Run(ExitCode, CancellationToken.None);
-        return new(Copy(output), code);
+        var code = !await receiving.ConfigureAwait(false) ? null : await Task.Run(ExitCode, CancellationToken.None).ConfigureAwait(false);
+        stop.ThrowIfCancellationRequested();
+        // Asked after the wait: a program that is ended during it has an exit code as well.
+        return new(Copy(output), clock.IsCancellationRequested ? null : code);
     }
 
     /// <summary>
@@ -115,12 +117,12 @@ public sealed partial class Isolated : IDisposable
     {
         Check(limit);
         var sending = Task.Run(() => Send(input), CancellationToken.None);
-        try { return await Talk((_, output) => take(output, ExitCode), limit, stop); }
+        try { return await Talk((_, output) => take(output, ExitCode), limit, stop).ConfigureAwait(false); }
         finally
         {
             End();
             // Writing returns when the program is gone; see above for one that Windows cannot end.
-            await Task.WhenAny(sending, Task.Delay(Grace, CancellationToken.None));
+            await Task.WhenAny(sending, Task.Delay(Grace, CancellationToken.None)).ConfigureAwait(false);
         }
     }
 
@@ -134,7 +136,7 @@ public sealed partial class Isolated : IDisposable
         Check(limit);
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
-        await using var end = clock.Token.Register(End);
+        await using var end = clock.Token.Register(End).ConfigureAwait(false);
         var talking = Task.Run(() =>
         {
             var (input, output) = (new Watched(_input), new Watched(_output));
@@ -148,7 +150,8 @@ public sealed partial class Isolated : IDisposable
             catch (IOException) when (input.Broke || output.Broke) { return null; }
         }, CancellationToken.None);
         T? answer = null;
-        try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None); }
+        // Not back on the caller's thread, or the limit could end a program that has answered in time.
+        try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
         catch (TimeoutException) { }
         // It was ended in the middle, whatever was made of that.
         catch (Exception) when (stop.IsCancellationRequested) { }
@@ -233,6 +236,8 @@ public sealed partial class Isolated : IDisposable
 
     public void Dispose()
     {
+        // A closed handle cannot be asked to end anything.
+        if (_job.IsClosed) return;
         End();
         _input.Dispose();
         _output.Dispose();

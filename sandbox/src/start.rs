@@ -5,7 +5,7 @@ use std::io;
 use std::mem::{size_of, size_of_val};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::OwnedHandle;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -56,7 +56,8 @@ pub struct Launch<'a> {
     /// The folder on this computer with the libraries and data that belong to it, which it may read with everything in
     /// it. The right stays with the folder and holds for all programs in a container of this name, so it must be one
     /// that holds nothing else. A whole drive, a link or a place on the network is refused, also one that is reached
-    /// through a drive letter or through a link further up.
+    /// through a drive letter or through a link further up. So is a path with `..`, or with a part that ends with a dot
+    /// or a space or holds a `:`.
     pub folder: Option<&'a Path>,
 }
 
@@ -155,16 +156,29 @@ fn is_local(path: &Path) -> bool {
     unsafe { GetDriveTypeW(root.as_ptr()) != REMOTE }
 }
 
-/// A folder of this computer and not a drive, a share or a link, whose target would be opened instead. With `..` it could
-/// be a drive as well. The last question finds links further up that lead away from this computer.
-fn is_own_folder(folder: &Path) -> bool {
+/// The path of a folder of this computer that is not a drive, a share or a link, whose target would be opened instead.
+/// With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:` names a part of
+/// what is there, so either could be another way to write a drive. The last question finds links further up that lead
+/// away from this computer.
+fn own_folder(folder: &Path) -> Option<PathBuf> {
+    let odd = |part| match part {
+        Component::CurDir | Component::ParentDir => true,
+        Component::Normal(name) => {
+            let name = name.as_encoded_bytes();
+            name.ends_with(b".") || name.ends_with(b" ") || name.contains(&b':')
+        }
+        _ => false,
+    };
     // First, so that nothing is asked of another computer.
-    is_local(folder)
-        && folder.is_absolute()
-        && folder.parent().is_some()
-        && !folder.components().any(|c| c == Component::ParentDir)
-        && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && folder.canonicalize().is_ok_and(|real| is_local(&real))
+    if !is_local(folder) || !folder.is_absolute() || folder.components().any(odd) {
+        return None;
+    }
+    // What is checked here is also what gets the right.
+    let full = std::path::absolute(folder).ok()?;
+    let own = full.parent().is_some()
+        && full.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && full.canonicalize().is_ok_and(|real| is_local(&real));
+    own.then_some(full)
 }
 
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
@@ -186,7 +200,7 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
     let container = Container::fresh(&name).at(Step::Container)?;
     if let Some(folder) = launch.folder {
-        let folder = wide(folder.as_os_str()).filter(|_| is_own_folder(folder)).ok_or(WRONG)?;
+        let folder = own_folder(folder).and_then(|full| wide(full.as_os_str())).ok_or(WRONG)?;
         container.may_read(&folder, launch.kind == Kind::Strict).at(Step::Folder)?;
     }
     let (child_input, input) = pipe().at(Step::Pipes)?;

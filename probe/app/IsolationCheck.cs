@@ -30,7 +30,8 @@ internal static class IsolationCheck
 
     private const string Container = "Fast.Probe";
     private const long Memory = 128L << 20;
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+    // More than all attempts together may take, so that the reader gets to say which of them had no answer.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(75);
 
     /// <summary>
     /// What both kinds of container did, and the attempts that do not even work for this program, before or after, so that

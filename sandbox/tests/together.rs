@@ -4,6 +4,15 @@
 use fast_sandbox::{forget, start, Kind, Launch};
 use windows_sys::Win32::System::Diagnostics::Debug::{GetErrorMode, SetErrorMode, SEM_NOOPENFILEERRORBOX};
 
+/// Removes what Windows has made for a container, also when the test fails.
+struct Forgotten<'a>(&'a str);
+
+impl Drop for Forgotten<'_> {
+    fn drop(&mut self) {
+        _ = forget(self.0);
+    }
+}
+
 #[test]
 fn starts_at_the_same_time_leave_the_setting_as_it_was() {
     let tests = std::env::current_exe().unwrap();
@@ -16,6 +25,7 @@ fn starts_at_the_same_time_leave_the_setting_as_it_was() {
             let program = &program;
             scope.spawn(move || {
                 let container = format!("Fast.Test.Together.{i}");
+                let _forgotten = Forgotten(&container);
                 for _ in 0..5 {
                     let launch =
                         Launch { program, container: &container, kind: Kind::Strict, memory: 64 << 20, folder: None };

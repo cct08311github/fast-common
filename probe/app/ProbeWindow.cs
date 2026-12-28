@@ -24,6 +24,7 @@ internal sealed class ProbeWindow : Window
     private readonly string _system = $"Windows {Environment.OSVersion.Version}，{Native.Screens} 個螢幕，FastProbe {typeof(ProbeWindow).Assembly.GetName().Version!.ToString(3)}";
     private string _screen = "";
     private int _pressed, _pressedInRemote, _pressedInOther;
+    private bool _listening;
 
     /// <param name="report">A file that gets the results as they change, for the automatic checks.</param>
     public ProbeWindow(string? report = null)
@@ -32,7 +33,7 @@ internal sealed class ProbeWindow : Window
         _consent = new Row(2, "系統管理員同意", "按「測試」，Windows 會詢問是否允許變更，請按「是」。只確認能不能取得同意，不會改任何設定。", Row.Tool("測試", AskConsent));
         _clipboard = new Row(3, "剪貼簿與擷取螢幕", "切換到任何其他程式（例如記事本），選一段字按 Ctrl+C，再回到這裡。內容不會顯示，也不會儲存。");
         _hotkey = new Row(4, "遠端桌面全螢幕時的快速鍵", "開啟遠端桌面並切到全螢幕，按 Ctrl+Alt+空白鍵，再回到這裡看結果。如果 FastFiles 開著，請先完全結束它。",
-            Row.Tool("全螢幕時按了沒有反應", () => _hotkey!.Say(Mark.Bad, $"全螢幕時沒有反應（其他時候收到 {_pressed} 次）")));
+            Row.Tool("全螢幕時按了沒有反應", NotHeard));
         _typing = new Row(5, "注音與倉頡", "在下面用注音打一句、再用倉頡打一句。看看選字窗的位置，然後按符合的按鈕。", _text,
             Row.Tool("都正常", () => Typed(Mark.Good, "都正常")),
             Row.Tool("選字窗位置不對", () => Typed(Mark.Unclear, "選字窗位置不對")),
@@ -80,7 +81,8 @@ internal sealed class ProbeWindow : Window
             Win32Properties.AddWndProcHookCallback(this, OnMessage);
             var error = Native.TakeHotkey(window);
             const int alreadyTaken = 1409;
-            if (error == 0) _hotkey.Say(Mark.Waiting, "等待按鍵");
+            _listening = error == 0;
+            if (_listening) _hotkey.Say(Mark.Waiting, "等待按鍵");
             else _hotkey.Say(Mark.Unclear, error == alreadyTaken ? "這組按鍵已被其他程式占用。請結束 FastFiles 後重新開啟本程式" : $"無法登記按鍵，代碼 {error}");
         });
         Check(_clipboard, () =>
@@ -176,6 +178,12 @@ internal sealed class ProbeWindow : Window
             else _consent.Say(Mark.Bad, $"不能要求系統管理員權限，代碼 {e.NativeErrorCode}");
         }
         catch (Exception e) { Failed(_consent, e); }
+    }
+
+    private void NotHeard()
+    {
+        // Without the keys there is nothing to hear, and what has arrived in full screen is not taken back.
+        if (_listening && _pressedInRemote == 0) _hotkey.Say(Mark.Bad, $"全螢幕時沒有反應（其他時候收到 {_pressed} 次）");
     }
 
     private void Typed(Mark mark, string answer)

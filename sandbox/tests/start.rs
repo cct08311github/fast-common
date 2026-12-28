@@ -9,11 +9,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows_sys::Win32::System::JobObjects::CreateJobObjectW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 
@@ -80,10 +81,12 @@ fn finish(mut child: Child, input: &[u8]) -> (u32, Vec<u8>) {
 #[test]
 fn more_than_the_pipes_hold_goes_both_ways() {
     let _forgotten = Forgotten("Fast.Test.Echo");
-    let data = vec![7; 5 << 20];
+    // Not the same byte all along, so that parts out of order are noticed.
+    let data: Vec<u8> = (0..5 << 20).map(|i: u32| (i % 251) as u8).collect();
     for kind in [Kind::Strict, Kind::Ordinary] {
         let (code, output) = run("Fast.Test.Echo", kind, &[b"echo\n", data.as_slice()].concat());
-        assert_eq!((code, output.len()), (0, data.len()), "{kind:?}");
+        // Not assert_eq, which would print all of it.
+        assert!(code == 0 && output == data, "{kind:?}: {code:#X}, {} bytes", output.len());
     }
 }
 
@@ -166,6 +169,7 @@ fn it_does_not_inherit_other_handles() {
 #[test]
 fn one_at_a_time_and_nothing_is_left_for_the_next() {
     const NAME: &str = "Fast.Test.Left";
+    let _forgotten = Forgotten(NAME);
     let program = child();
     let mut first = launch(NAME, Kind::Strict);
     let second =
@@ -244,36 +248,51 @@ fn wrong_requests_say_where() {
     std::fs::create_dir_all(&target).unwrap();
     let linked = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&target).status();
     assert!(linked.unwrap().success());
-    for folder in
-        [Path::new(r"C:\"), Path::new(r"C:"), Path::new(r"C:\Windows\.."), &link, &place.join("missing"), &child()]
-    {
-        let answer = ask(&child(), "Fast.Test.Wrong", MEMORY, Some(folder));
-        assert_eq!(answer, Some(Step::Arguments), "{}", folder.display());
+    std::fs::create_dir_all(target.join("inner")).unwrap();
+    let written = |end: &str| PathBuf::from(format!("{}{end}", target.display()));
+    let roots =
+        [r"C:\", r"C:", r"C:\.", r"C:\ ", r"C:\ .", r"C:\. ", r"C:\...", "C:/ ", r"\\?\C:\", r"\\?\C:\.", r"\\?\C:\ "];
+    let others = [r"C:\Windows\..", r"C:\::$INDEX_ALLOCATION"].map(PathBuf::from);
+    // Windows would take each of these for the folder that is there.
+    let trimmed = [".", " ", r".\inner"].map(written);
+    let folders = roots.map(PathBuf::from).into_iter().chain(others).chain(trimmed);
+    for folder in folders.chain([link.clone(), place.join("missing"), child()]) {
+        let answer = ask(&child(), "Fast.Test.Wrong", MEMORY, Some(&folder));
+        assert_eq!(answer, Some(Step::Arguments), "{:?}", folder.display());
     }
 
     // Nothing from the network, however it is written. This needs the share of the drive that Windows has for
-    // administrators, which the automatic checks have.
+    // administrators, a free letter for a drive and the right to make links, which the automatic checks have.
     let share = r"\\localhost\c$";
-    if Path::new(share).is_dir() {
-        let far = place.join("far");
-        let status = |arguments: &[&str]| std::process::Command::new("cmd").arg("/c").args(arguments).status().unwrap();
-        assert!(status(&["mklink", "/D", far.to_str().unwrap(), share]).success());
-        assert!(status(&["net", "use", "Y:", share]).success());
+    let status =
+        |arguments: &[&str]| std::process::Command::new("cmd").arg("/c").args(arguments).status().unwrap().success();
+    // SAFETY: only returns a number.
+    let used = unsafe { GetLogicalDrives() };
+    let free = (b'D'..=b'Z').rev().find(|letter| used & (1 << (letter - b'A')) == 0);
+    let far = place.join("far");
+    let drive = free.map(|letter| format!("{}:", char::from(letter))).filter(|drive| {
+        Path::new(share).is_dir()
+            && status(&["mklink", "/D", far.to_str().unwrap(), share])
+            && status(&["net", "use", drive, share])
+    });
+    if let Some(drive) = drive {
         let answers: Vec<_> = [
             format!(r"{share}\Windows"),
             r"\\?\UNC\localhost\c$\Windows".into(),
             r"\\.\UNC\localhost\c$\Windows".into(),
-            r"Y:\Windows".into(),
+            format!(r"{drive}\Windows"),
             far.join("Windows").display().to_string(),
         ]
         .map(|folder| (ask(&child(), "Fast.Test.Wrong", MEMORY, Some(Path::new(&folder))), folder))
         .into();
-        assert!(status(&["net", "use", "Y:", "/delete", "/y"]).success());
+        assert!(status(&["net", "use", &drive, "/delete", "/y"]));
         for (answer, folder) in answers {
             assert_eq!(answer, Some(Step::Arguments), "{folder}");
         }
     } else {
-        assert!(std::env::var_os("CI").is_none(), "{share} is not there");
+        assert!(std::env::var_os("CI").is_none(), "no drive can be made of {share}");
+        // Written past the capture of the tests, so that it is seen when they pass.
+        writeln!(std::io::stderr(), "SKIPPED: the paths of the network, as no drive can be made of {share}").unwrap();
     }
     std::fs::remove_dir_all(&place).unwrap();
 }
@@ -363,9 +382,13 @@ fn a_folder_can_be_opened_for_reading_only() {
     let holder = std::thread::spawn(move || {
         // SAFETY: the name ends with a zero, and the new mutex belongs to this thread.
         let mutex = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        // SAFETY: only reads a value of this thread.
+        let error = unsafe { GetLastError() };
         assert!(!mutex.is_null());
         // SAFETY: just made for us.
         let _mutex = unsafe { OwnedHandle::from_raw_handle(mutex) };
+        // One that was there already would not belong to this thread.
+        assert_ne!(error, ERROR_ALREADY_EXISTS);
         taken.send(()).unwrap();
         _ = when_released.recv_timeout(PATIENCE);
         // SAFETY: owned by this thread.
@@ -406,7 +429,11 @@ fn closed_mutex(name: &[u16]) -> OwnedHandle {
     assert_ne!(made, 0);
     // SAFETY: the name ends with a zero, and the attributes are alive.
     let mutex = unsafe { CreateMutexW(&raw const attributes, 0, name.as_ptr()) };
+    // SAFETY: only reads a value of this thread.
+    let error = unsafe { GetLastError() };
     assert!(!mutex.is_null());
+    // One that was there already would keep its own rules.
+    assert_ne!(error, ERROR_ALREADY_EXISTS);
     // SAFETY: just made for us.
     unsafe { OwnedHandle::from_raw_handle(mutex) }
 }

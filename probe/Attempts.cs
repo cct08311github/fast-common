@@ -82,7 +82,7 @@ internal static unsafe partial class Attempts
     /// </summary>
     public static string Try(Attempt attempt, Targets targets)
     {
-        const int patience = 2000;
+        const int patience = 5000;
         var result = "?";
         var trying = new Thread(() =>
         {

@@ -773,6 +773,10 @@ class Pack(unittest.TestCase):
         self.assertEqual(self.made(name), made)
         tool = kind.split("-")[0]
         self.assertEqual(self.files(self.folder / name / "artifacts" / made[0]), sorted(self.HOLDS[tool]))
+        if tool == "probe":
+            with zipfile.ZipFile(self.folder / name / "artifacts" / "FastProbe.zip") as packed:
+                names = sorted(path.replace("\\", "/") for path in packed.namelist() if path[-1] not in "/\\")
+            self.assertEqual(names, sorted(f"FastProbe/{file}" for file in self.HOLDS["probe"]))
         if tool in self.ARCHIVES:
             self.assertFalse((self.folder / name / "artifacts" / f"{self.ARCHIVES[tool]}.part").exists())
         self.folders_of_the_person_stay(name)
@@ -819,9 +823,6 @@ class Pack(unittest.TestCase):
         self.succeeds("probe", ["FastProbe", "FastProbe.zip"])
         self.stays("probe")
         artifacts = self.folder / "probe" / "artifacts"
-        with zipfile.ZipFile(artifacts / "FastProbe.zip") as packed:
-            names = sorted(name.replace("\\", "/") for name in packed.namelist() if name[-1] not in "/\\")
-        self.assertEqual(names, sorted(f"FastProbe/{file}" for file in self.HOLDS["probe"]))
         said = (artifacts / "FastProbe" / "licenses.txt").read_text("utf-8-sig")
         for file in PACKAGED:
             self.assertIn(f"===== {file} =====", said)
@@ -1058,6 +1059,56 @@ class OwnFlags(unittest.TestCase):
     def test_the_way_up_goes_past_the_repository(self):
         # The made up repository lies in this one, whose own file is another's from there.
         self.refused("surrounding-repository", str(HERE.parent / ".cargo" / "config.toml"))
+
+
+class CheckReader(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", Pack.NO_OCR)
+    def test_one_library_that_cannot_load_is_named(self):
+        folder = fresh("reader")
+        dumpbin = folder / "dumpbin"
+        vswhere = folder / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        vswhere.parent.mkdir(parents=True)
+        for program, said in ((dumpbin, "    user32.dll"), (vswhere, str(dumpbin))):
+            program.write_text(f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(said)}\n", "utf-8")
+            program.chmod(0o755)
+        result = run(folder, [{"name": "one", "script": str(HERE / "check-reader.ps1"), "cwd": str(folder), "real": True,
+                               "arguments": {"Reader": "reader.exe"}, "env": {"ProgramFiles(x86)": str(folder)},
+                               "compiler": COMPILER}])["one"]
+        self.assertFalse(result["passed"], result["said"])
+        self.assertIn("The reader cannot start in the container because of user32.dll.", result["said"])
+
+
+class CheckReport(unittest.TestCase):
+    """What probe/try-window.ps1 asks of the results that the window has written."""
+
+    RIGHT = {
+        "1 隔離執行": "✓ 最嚴格：可用",
+        "2 系統管理員同意": "… 尚未測試",
+        "3 剪貼簿與擷取螢幕": "✓ 可以擷取螢幕；收到複製通知，也讀得到文字",
+        "4 遠端桌面全螢幕時的快速鍵": "… 平常有效（1 次）。請在遠端桌面全螢幕時再按一次",
+        "5 注音與倉頡": "… 尚未測試",
+    }
+
+    def test_only_what_is_expected_passes(self):
+        folder = fresh("report")
+        # Each question in turn says something else, and one is missing.
+        reports = {"right": self.RIGHT, **{row: {**self.RIGHT, row: "✕ 失敗"} for row in self.RIGHT},
+                   "missing": dict(list(self.RIGHT.items())[1:])}
+        cases = []
+        for name, rows in reports.items():
+            report = folder / f"{len(cases)}.txt"
+            report.write_text("\n".join(f"{row}：{said}" for row, said in rows.items()), "utf-8-sig")
+            cases.append({"name": name, "script": str(HERE.parent / "probe" / "check-report.ps1"), "cwd": str(folder),
+                          "real": True, "arguments": {"Report": str(report)}, "env": {}, "compiler": COMPILER})
+        results = run(folder, cases)
+        self.assertTrue(results["right"]["passed"], results["right"]["said"])
+        for name in reports:
+            if name == "right":
+                continue
+            with self.subTest(name):
+                self.assertFalse(results[name]["passed"], results[name]["said"])
+                row = "1 隔離執行" if name == "missing" else name
+                self.assertIn(f"Not as expected: {row}", results[name]["said"])
 
 
 if __name__ == "__main__":
