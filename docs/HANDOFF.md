@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Claude，2026-12-28 05:40，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項，全版 ai-review。第六輪有 2 項中風險，已修正，其餘低風險記錄下來；等檢查全過、使用者同意後送第七輪；審查期間不提交。
+**接力棒：** 進行中，Claude，2026-12-28 05:40，分支 `claude/project-thread-b0sqt4`（從 `claude/project-thread-utpylr` 開出）。正在做「下一步」第 1 項，全版 ai-review。第六輪有 2 項中風險，已修正，其餘低風險記錄下來；使用者已同意，檢查全過後送第七輪；審查期間不提交。
 
 - 在 `claude/project-thread-b0sqt4` 上接手，不要用草稿 [PR 14](https://github.com/cct08311github/fast-common/pull/14) 的分支。工具只能推自己的分支時，從它開新分支。
 - 併回要合併兩次，都用 merge commit，不可 squash 或 rebase，審過的提交編號才留得住。每一次都要有自己的審查收據。收據綁定送審的提交，合併後會是另一個編號：合併完用 `git diff <審過的提交> <合併提交>` 確認內容完全相同，並把兩個提交編號都寫進 PR 說明；不同就要重審：
@@ -81,7 +81,7 @@
   - `ui`：滑鼠放開、`reset` 之後與按鈕移動之後，也只作用在上次畫出的項目。輸入法一直沒回應時，`cancel` 回 `GivenUp`。`measure_text` 對單行文字量完整寬度。
   - `public-check`：Office 檔裡內嵌檔案的名稱也套用 `file-name` 規則，例外寫法是 `file-name <Office 檔> <內嵌名稱>`；以少見壓縮法存的 Office 檔回報 `unreadable`。換版後可能出現新的發現。
 - 第六輪之後：
-  - `sandbox`：帶資料夾的啟動（文字辨識）只能放在能設權限的磁碟（NTFS、ReFS）；FAT32、exFAT 在 `Folder` 步驟回代碼 50，工具要請使用者改放到 NTFS 磁碟。不帶資料夾的啟動不受影響。資料夾授權後，更新檔案要用複製或整個資料夾替換；從別處搬進來的單一檔案可能讀不到。
+  - `sandbox`：最嚴格隔離帶資料夾的啟動（文字辨識）只能放在能設權限的磁碟（NTFS、ReFS）；FAT32、exFAT 在 `Folder` 步驟回代碼 50，工具要請使用者改放到 NTFS 磁碟，不可退回一般隔離：它在這種磁碟讀得到沒有授權的檔案。不帶資料夾的啟動不受影響。資料夾授權後，更新檔案要用複製或整個資料夾替換；從別處搬進來的單一檔案可能讀不到。
   - `read`：隱藏文字裡的文字方塊，內容也標成隱藏。
   - `public-check`：換版後可能出現新的發現。
 - 三支 `pack.ps1` 開始時會刪掉 `$Output` 下自己的成品資料夾，先用 `.part` 結尾的名稱建置，全部檢查通過才改成正式名稱，所以失敗或中斷都不會留下像成品的東西。它們會先檢查環境：Rust 版本與 `rust-toolchain.toml` 不同、上層資料夾或 Cargo home 有另一份 Cargo 設定檔、或設了會改變建置的環境變數時停下。放在有 `.cargo/config.toml` 的儲存庫裡當子模組時，要另外取出一份再打包。
