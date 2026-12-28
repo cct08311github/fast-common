@@ -44,7 +44,7 @@ pub struct Until<'a> {
 }
 
 impl Until<'_> {
-    fn check(self) -> io::Result<()> {
+    pub fn check(self) -> io::Result<()> {
         if self.stop.is_some_and(Event::is_set) {
             Err(io::ErrorKind::Interrupted.into())
         } else if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {

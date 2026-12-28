@@ -5,7 +5,30 @@ use serde_json::Value;
 fn cases(file: &str) -> Vec<Value> {
     let path = format!("{}/../cases/{file}.json", env!("CARGO_MANIFEST_DIR"));
     let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    all["cases"].as_array().unwrap().clone()
+    let cases = all["cases"].as_array().unwrap().clone();
+    // A file that has lost its samples must not pass for one that is kept to.
+    assert!(!cases.is_empty(), "{file}");
+    cases
+}
+
+/// What was read has the values of the text: each field that is written again is the one of the text, or false, which is
+/// what a field that was left out means.
+fn assert_from(again: &Value, original: &Value, name: &Value) {
+    match (again, original) {
+        (Value::Object(again), Value::Object(original)) => {
+            for (field, value) in again {
+                match original.get(field) {
+                    Some(original) => assert_from(value, original, name),
+                    None => assert_eq!(value, &Value::Bool(false), "{name}: {field}"),
+                }
+            }
+        }
+        (Value::Array(again), Value::Array(original)) => {
+            assert_eq!(again.len(), original.len(), "{name}");
+            again.iter().zip(original).for_each(|(a, o)| assert_from(a, o, name));
+        }
+        _ => assert_eq!(again, original, "{name}"),
+    }
 }
 
 fn text(case: &Value) -> Vec<u8> {
@@ -30,6 +53,8 @@ fn requests() {
                 // What was read can be sent again and means the same.
                 let again = request.to_text().unwrap_or_else(|c| panic!("{}: {c:?}", case["name"]));
                 assert_eq!(Request::read(&again, |_| true).unwrap(), request);
+                let json = |text: &[u8]| serde_json::from_slice::<Value>(text).unwrap();
+                assert_from(&json(&again), &json(&text), &case["name"]);
                 Code::TAKEN
             }
             Err(refusal) => refusal.code,
@@ -44,12 +69,16 @@ fn requests() {
 #[test]
 fn answers() {
     for case in cases("answers") {
-        let answer = Answer::read(&text(&case), "q1");
+        let text = text(&case);
+        let answer = Answer::read(&text, "q1");
         assert_eq!(answer.is_some(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
         if let Some(answer) = answer {
-            if let Some(shown) = case["shown"].as_str() {
-                assert_eq!(answer.message, shown);
-            }
+            let original: Value = serde_json::from_slice(&text).unwrap();
+            let message = case["shown"].as_str().or(original["message"].as_str()).unwrap_or_default();
+            assert_eq!(answer.message, message, "{}", case["name"]);
+            assert_eq!(original["code"].as_u64(), Some(answer.code.0.into()), "{}", case["name"]);
+            let result = original["result"].as_object().cloned().unwrap_or_default();
+            assert_eq!(answer.result, result, "{}", case["name"]);
             assert_eq!(Answer::read(&answer.to_text("q1"), "q1"), Some(answer));
         }
     }
@@ -64,12 +93,13 @@ fn long_messages_are_cut() {
 #[test]
 fn paths() {
     for case in cases("paths") {
-        let path = match case["path"].as_str() {
-            Some(path) => Some(path.to_owned()),
-            None => {
-                let units = case["units"].as_array().unwrap().iter().map(|u| u.as_u64().unwrap() as u16);
+        let path = match (case["path"].as_str(), case["units"].as_array()) {
+            (Some(path), _) => Some(path.to_owned()),
+            (None, Some(units)) => {
+                let units = units.iter().map(|u| u.as_u64().unwrap() as u16);
                 String::from_utf16(&units.collect::<Vec<_>>()).ok()
             }
+            (None, None) => Some(String::from_utf8(text(&case)).unwrap()),
         };
         assert_eq!(path.is_some_and(|p| is_path_accepted(&p)), case["accepted"].as_bool().unwrap(), "{case}");
     }
@@ -100,7 +130,11 @@ fn unknown_identity_is_never_compared() {
 
 #[test]
 fn what_the_caller_would_refuse_is_not_sent() {
-    let with = |value: serde_json::Value| Answer::with([("a".to_owned(), value)].into_iter().collect());
+    let with = |code: Code, value: Value| Answer {
+        code,
+        message: "no".into(),
+        result: [("a".to_owned(), value)].into_iter().collect(),
+    };
     let deep = (0..8).fold(serde_json::json!(1), |inner, _| serde_json::json!([inner]));
     for (name, value) in [
         ("null", Value::Null),
@@ -109,8 +143,11 @@ fn what_the_caller_would_refuse_is_not_sent() {
         ("too deep", deep),
         ("too long", "a".repeat(1024 * 1024).into()),
     ] {
-        let text = with(value).to_text("q1");
-        assert_eq!(Answer::read(&text, "q1"), Some(Code::BUSY.into()), "{name}");
+        // The code stays, as it says whether the request was taken over.
+        for code in [Code::TAKEN, Code::CHECK_FAILED] {
+            let text = with(code, value.clone()).to_text("q1");
+            assert_eq!(Answer::read(&text, "q1"), Some(code.into()), "{name}");
+        }
     }
     // A long message is cut before it is sent, and never inside a character.
     let text = Answer { message: "😀".repeat(300_000), ..Code::BUSY.into() }.to_text("q1");

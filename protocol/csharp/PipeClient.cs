@@ -56,11 +56,14 @@ public static partial class PipeClient
     internal static TimeSpan LimitOf(Request request) => request.Action is StatusAction or SearchAction ? Quick : Exchange;
 
     /// <summary>Starts a program that is not open and gives it the request.</summary>
-    public static async Task<Reply> StartWith(string file, Request request)
+    public static Task<Reply> StartWith(string file, Request request) => StartWith(file, request, Identity.OfThisProgram);
+
+    internal static async Task<Reply> StartWith(string file, Request request, Func<Identity> identity)
     {
         var (text, code) = request.ToText();
         if (text is null) return new(Delivery.Invalid, new(code));
-        if (Identity.OfThisProgram().Raised) return new(Delivery.NotAllowed);
+        if (Me(identity) is not { } me) return new(Delivery.NotSent);
+        if (me.Raised) return new(Delivery.NotAllowed);
         var (started, output) = await Run(file, "--request", text);
         if (!started) return new(Delivery.NotSent);
         return output is not null && Answer.ReadFromStarted(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
@@ -75,18 +78,22 @@ public static partial class PipeClient
 
     /// <summary>Sends a text that is known to be a proper request.</summary>
     /// <param name="patience">For reaching a pipe that is busy.</param>
-    internal static async Task<Reply> PassOn(FastProgram program, string file, byte[] text, string id, TimeSpan limit, TimeSpan patience)
+    /// <param name="identity">Who this program runs as; <see cref="Identity.OfThisProgram"/> when not given.</param>
+    internal static async Task<Reply> PassOn(
+        FastProgram program, string file, byte[] text, string id, TimeSpan limit, TimeSpan patience, Func<Identity>? identity = null)
     {
         var sent = false;
         try
         {
-            var me = Identity.OfThisProgram();
+            if (Me(identity ?? Identity.OfThisProgram) is not { } me) return new(Delivery.NotSent);
             if (me.Raised) return new(Delivery.NotAllowed);
             using var clock = new CancellationTokenSource(limit);
             var handle = await Open($@"\\.\pipe\{me.PipeOf(program)}", limit < patience ? limit : patience);
             if (handle is null) return new(Delivery.NotRunning);
             await using var pipe = new NamedPipeClientStream(PipeDirection.InOut, isAsync: true, isConnected: true, handle);
             if (!IsTheOneMeant(handle, me, file)) return new(Delivery.NotAllowed);
+            // Nothing has gone out yet, so a time that is up by now is not an answer that stayed out.
+            clock.Token.ThrowIfCancellationRequested();
             // From here on it may have arrived.
             sent = true;
             await pipe.Send(text, clock.Token);
@@ -94,6 +101,13 @@ public static partial class PipeClient
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or Win32Exception or UnauthorizedAccessException or ArgumentException) { }
         return new(sent ? Delivery.NoAnswer : Delivery.NotSent);
+    }
+
+    /// <summary>Null when Windows does not say who this program runs as, in whatever way it fails.</summary>
+    private static Identity? Me(Func<Identity> identity)
+    {
+        try { return identity(); }
+        catch (Exception) { return null; }
     }
 
     /// <summary>Null when there is no such pipe.</summary>
@@ -127,18 +141,48 @@ public static partial class PipeClient
         var length = (uint)path.Length;
         fixed (char* place = path)
             if (process.IsInvalid || QueryFullProcessImageNameW(process, 0, place, ref length) == 0) throw new Win32Exception();
-        if (!IsSameFile(new string(path, 0, (int)length), file)) return false;
+        if (!IsSameFile(LookAt(new string(path, 0, (int)length)), LookAt(file))) return false;
         // If this is refused, the window blinks instead of coming to the front.
         _ = AllowSetForegroundWindow(id);
         return true;
     }
 
-    private static bool IsSameFile(string a, string b)
+    /// <summary>What Windows says of a file, asked through an open handle of it.</summary>
+    /// <param name="FinalPath">The normalized path with a drive letter.</param>
+    internal readonly record struct Seen(FileIdInformation? Identity, string? FinalPath);
+
+    /// <summary>Nothing is said of a file that cannot be opened.</summary>
+    private static unsafe Seen LookAt(string file)
     {
-        using var first = File.OpenHandle(a, share: FileShare.ReadWrite | FileShare.Delete);
-        using var second = File.OpenHandle(b, share: FileShare.ReadWrite | FileShare.Delete);
-        return GetFileInformationByHandle(first, out var x) != 0 && GetFileInformationByHandle(second, out var y) != 0
-            && (x.Volume, x.IdHigh, x.IdLow) == (y.Volume, y.IdHigh, y.IdLow);
+        try
+        {
+            using var handle = File.OpenHandle(file, share: FileShare.ReadWrite | FileShare.Delete);
+            const int fileIdInfo = 18;
+            const uint normalizedWithDriveLetter = 0;
+            FileIdInformation? identity = GetFileInformationByHandleEx(handle, fileIdInfo, out var found, (uint)sizeof(FileIdInformation)) != 0 ? found : null;
+            var path = new char[32_768];
+            uint length;
+            fixed (char* place = path) length = GetFinalPathNameByHandleW(handle, place, (uint)path.Length, normalizedWithDriveLetter);
+            // Zero for a failure, and the length that is needed when the buffer is too small.
+            return new(identity, length > 0 && length < path.Length ? new string(path, 0, (int)length) : null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return default; }
+    }
+
+    /// <summary>
+    /// Two known identities decide alone. All zeros and all f mean "not known" (section 5); some file systems give none.
+    /// Then both final paths must be told and be equal, where only the case of A to Z does not count. This avoids mistakes
+    /// and is no protection.
+    /// </summary>
+    internal static bool IsSameFile(Seen a, Seen b)
+    {
+        static (ulong, ulong, ulong)? Known(FileIdInformation? identity) =>
+            identity is { Volume: not (0 or ulong.MaxValue) } x && (x.IdFirst, x.IdLast) is not ((0, 0) or (ulong.MaxValue, ulong.MaxValue))
+                ? (x.Volume, x.IdFirst, x.IdLast) : null;
+        static char Lower(char c) => char.IsAsciiLetterUpper(c) ? (char)(c | 0x20) : c;
+
+        if (Known(a.Identity) is { } first && Known(b.Identity) is { } second) return first == second;
+        return a.FinalPath is { } x && b.FinalPath is { } y && x.Select(Lower).SequenceEqual(y.Select(Lower));
     }
 
     /// <summary>
@@ -175,13 +219,11 @@ public static partial class PipeClient
         catch (Exception e) when (e is IOException or OperationCanceledException) { return (true, null); }
     }
 
+    /// <summary>FILE_ID_INFO. The 16 bytes of the id are held as two numbers.</summary>
     [StructLayout(LayoutKind.Sequential)]
-    internal struct FileInformation
+    internal struct FileIdInformation
     {
-        public uint Attributes;
-        // Each FILETIME is a pair of DWORDs with 4-byte alignment.
-        public uint CreatedLow, CreatedHigh, ReadLow, ReadHigh, WrittenLow, WrittenHigh;
-        public uint Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow;
+        public ulong Volume, IdFirst, IdLast;
     }
 
     [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
@@ -190,6 +232,9 @@ public static partial class PipeClient
     [LibraryImport("kernel32", SetLastError = true)] private static partial SafeProcessHandle OpenProcess(uint access, int inherit, uint id);
     [LibraryImport("kernel32", SetLastError = true)]
     private static unsafe partial int QueryFullProcessImageNameW(SafeProcessHandle process, uint flags, char* path, ref uint length);
-    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+    [LibraryImport("kernel32", SetLastError = true)]
+    private static partial int GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdInformation information, uint size);
+    [LibraryImport("kernel32", SetLastError = true)]
+    private static unsafe partial uint GetFinalPathNameByHandleW(SafeFileHandle file, char* path, uint length, uint flags);
     [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(uint process);
 }

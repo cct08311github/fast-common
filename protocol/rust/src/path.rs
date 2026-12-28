@@ -1,4 +1,4 @@
-//! Which paths mean the same file for both programs (section 6).
+//! Which paths mean the same file for both programs (section 6), and whether two files are one (section 7).
 
 const LONGEST: usize = 32_000;
 const LONGEST_PART: usize = 255;
@@ -40,4 +40,64 @@ fn is_device(part: &str) -> bool {
     let Some(number) = name.strip_prefix("COM").or_else(|| name.strip_prefix("LPT")) else { return false };
     let mut signs = number.chars();
     matches!((signs.next(), signs.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+}
+
+/// What Windows says of a file when asked through an open handle of it.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Seen {
+    /// The serial number of the volume and the id of the file.
+    pub identity: Option<(u64, [u8; 16])>,
+    /// The normalized path with a drive letter, in UTF-16.
+    pub final_path: Option<Vec<u16>>,
+}
+
+/// Two known identities decide alone. All zeros and all `f` mean "not known" (section 5); some file systems give none.
+/// Then both final paths must be told and be equal, where only the case of A to Z does not count. This avoids mistakes
+/// and is no protection.
+#[cfg(any(windows, test))]
+pub(crate) fn is_same_file(a: &Seen, b: &Seen) -> bool {
+    let known = |seen: &Seen| {
+        seen.identity.filter(|&(volume, id)| volume != 0 && volume != u64::MAX && id != [0; 16] && id != [u8::MAX; 16])
+    };
+    if let (Some(a), Some(b)) = (known(a), known(b)) {
+        return a == b;
+    }
+    let lower = |unit: &u16| match u8::try_from(*unit) {
+        Ok(byte) => u16::from(byte.to_ascii_lowercase()),
+        Err(_) => *unit,
+    };
+    matches!((&a.final_path, &b.final_path), (Some(a), Some(b)) if a.iter().map(lower).eq(b.iter().map(lower)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_same_file, Seen};
+
+    #[test]
+    fn known_identities_decide_and_else_the_final_paths() {
+        let seen = |identity: Option<(u64, u8)>, path: Option<&str>| Seen {
+            identity: identity.map(|(volume, id)| (volume, [id; 16])),
+            final_path: path.map(|p| p.encode_utf16().collect()),
+        };
+        let one = Some((1, 2));
+        assert!(is_same_file(&seen(one, Some(r"C:\a")), &seen(one, Some(r"D:\b"))));
+        assert!(is_same_file(&seen(one, None), &seen(one, None)));
+        for other in [Some((3, 2)), Some((1, 3))] {
+            assert!(!is_same_file(&seen(one, Some(r"C:\a")), &seen(other, Some(r"C:\a"))));
+        }
+        for unknown in [None, Some((0, 2)), Some((u64::MAX, 2)), Some((1, 0)), Some((1, u8::MAX))] {
+            let at = |path| seen(unknown, path);
+            assert!(
+                is_same_file(&at(Some(r"\\?\E:\Tools\報告.exe")), &at(Some(r"\\?\e:\TOOLS\報告.EXE"))),
+                "{unknown:?}"
+            );
+            assert!(is_same_file(&seen(one, Some(r"C:\a")), &at(Some(r"C:\a"))), "{unknown:?}");
+            assert!(is_same_file(&at(Some(r"C:\a")), &seen(one, Some(r"C:\a"))), "{unknown:?}");
+            assert!(!is_same_file(&at(Some(r"C:\a")), &at(Some(r"C:\b"))), "{unknown:?}");
+            assert!(!is_same_file(&at(Some(r"C:\é")), &at(Some(r"C:\É"))), "{unknown:?}");
+            assert!(!is_same_file(&at(Some(r"C:\a")), &at(None)), "{unknown:?}");
+            assert!(!is_same_file(&at(None), &at(None)), "{unknown:?}");
+        }
+    }
 }

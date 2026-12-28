@@ -27,8 +27,10 @@ public sealed record Answer(Code Code, string Message = "", JsonObject? Result =
     private const int LongestMessage = 1000;
 
     /// <summary>
-    /// A long message is cut. What the caller would still refuse, such as null or too much in the result, is not sent:
-    /// the answer then is <see cref="Code.Busy"/> without a result, because silence would not tell the caller anything.
+    /// A long message is cut, and half a surrogate pair in it becomes U+FFFD. What the caller would still refuse, such as
+    /// null or too much in the result, is not sent: the answer then keeps its code and goes without message and result.
+    /// The code says whether the request was taken over, and that stays true. So does a result with half a surrogate
+    /// pair, which .NET would send as another sign.
     /// </summary>
     public byte[] ToText(string requestId)
     {
@@ -37,12 +39,22 @@ public sealed record Answer(Code Code, string Message = "", JsonObject? Result =
         try
         {
             var text = Write(requestId, Code, message, Result);
-            if (text.Length <= Format.Most && StrictJson.IsValid(text)) return text;
+            if (text.Length <= Format.Most && StrictJson.IsValid(text) && IsUnicode(Result)) return text;
         }
         // For what cannot be written at all, such as a number that is none.
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or NotSupportedException or JsonException) { }
-        return Write(requestId, Code.Busy, "", null);
+        return Write(requestId, Code, "", null);
     }
+
+    /// <summary>Whether no name and no text in it holds half a surrogate pair.</summary>
+    private static bool IsUnicode(JsonNode? node) => node switch
+    {
+        JsonObject fields => fields.All(f => Paths.IsUnicode(f.Key) && IsUnicode(f.Value)),
+        JsonArray list => list.All(IsUnicode),
+        JsonValue value when value.TryGetValue<string>(out var text) => Paths.IsUnicode(text),
+        JsonValue value when value.TryGetValue<char>(out var sign) => !char.IsSurrogate(sign),
+        _ => true,
+    };
 
     private static byte[] Write(string requestId, Code code, string message, JsonObject? result)
     {

@@ -1,5 +1,6 @@
 //! The asking end: through the pipe, or by starting the program.
 use std::io::{self, Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -9,7 +10,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, GENERIC_READ, GENERIC_WRITE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    CreateFileW, FileIdInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, FILE_FLAG_OVERLAPPED,
+    FILE_ID_INFO, FILE_NAME_NORMALIZED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
@@ -20,6 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use super::channel::{Channel, Until};
 use super::identity::{owner_of, Identity};
 use super::{ok, owned, raw, wide, EXCHANGE};
+use crate::path::{is_same_file, Seen};
 use crate::{text, Answer, Code, Program, Request, MOST};
 
 /// Why there is no answer. Only after `NotRunning` may the same request be sent in the other way.
@@ -100,6 +103,8 @@ pub(super) fn pass_on(
     let channel = open(&me.pipe(program), start + limit.min(patience))?;
     check(&channel, &me, file)?;
     let until = Until { deadline: Some(start + limit), stop: None };
+    // Nothing has gone out yet, so a time that is up by now is not an answer that stayed out.
+    until.check().map_err(Failed::NotSent)?;
     // From here on it may have arrived.
     channel.send(text, until).map_err(|_| Failed::NoAnswer)?;
     let answer = channel.receive(MOST, until).ok().flatten().ok_or(Failed::NoAnswer)?;
@@ -155,13 +160,31 @@ fn check(channel: &Channel, me: &Identity, file: &Path) -> Result<(), Failed> {
         return Err(Failed::NotAllowed("the pipe belongs to somebody else".into()));
     }
     let (id, running) = server_of(channel).map_err(Failed::NotSent)?;
-    let same = |a: &Path, b: &Path| Some(std::fs::canonicalize(a).ok()? == std::fs::canonicalize(b).ok()?);
-    if same(&running, file) != Some(true) {
+    if !is_same_file(&look_at(&running), &look_at(file)) {
         return Err(Failed::NotAllowed("the pipe belongs to another program file".into()));
     }
     // SAFETY: only a number. If it is refused, the window blinks instead of coming to the front.
     unsafe { AllowSetForegroundWindow(id) };
     Ok(())
+}
+
+/// What Windows says of a file. Nothing when it cannot be opened.
+fn look_at(file: &Path) -> Seen {
+    let Ok(file) = std::fs::File::open(file) else { return Seen::default() };
+    let handle = file.as_raw_handle();
+    // SAFETY: a structure of numbers, for which zero is a value.
+    let mut found: FILE_ID_INFO = unsafe { std::mem::zeroed() };
+    let (place, size) = ((&raw mut found).cast(), size_of::<FILE_ID_INFO>() as u32);
+    // SAFETY: the handle is open, and the size is that of the structure.
+    let told = ok(unsafe { GetFileInformationByHandleEx(handle, FileIdInfo, place, size) }).is_ok();
+    let identity = told.then_some((found.VolumeSerialNumber, found.FileId.Identifier));
+    let mut path = vec![0; 32_768];
+    let flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    // SAFETY: the handle is open, and the length is that of the buffer.
+    let length = unsafe { GetFinalPathNameByHandleW(handle, path.as_mut_ptr(), path.len() as u32, flags) } as usize;
+    // Zero for a failure, and the length that is needed when the buffer is too small.
+    let final_path = (1..path.len()).contains(&length).then(|| path[..length].to_vec());
+    Seen { identity, final_path }
 }
 
 /// The process at the other end and its program file.

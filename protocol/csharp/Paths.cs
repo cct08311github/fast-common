@@ -19,7 +19,7 @@ public static class Paths
     }
 
     /// <summary>Windows allows names with half a surrogate pair, which cannot be written as UTF-8.</summary>
-    private static bool IsUnicode(string text)
+    internal static bool IsUnicode(string text)
     {
         for (var i = 0; i < text.Length; i++)
         {

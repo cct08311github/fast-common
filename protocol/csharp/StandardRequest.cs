@@ -26,25 +26,36 @@ public sealed partial class StandardRequest
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
     /// to do but to end with the exit code.
     /// </summary>
-    public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered)
+    public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
+        Read(program, offered, Take);
+
+    /// <param name="take">Takes standard input or output over, by its number.</param>
+    internal static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered, Func<int, nint> take)
     {
         const int notAsked = 2, inputNumber = -10, outputNumber = -11, pipe = 3;
         var clock = Stopwatch.StartNew();
-        var (input, output) = Owners(Take(inputNumber), Take(outputNumber));
-        if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
+        FileStream source, answers;
+        try
+        {
+            var (input, output) = Owners(take(inputNumber), take(outputNumber));
+            if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
+            source = new FileStream(input, FileAccess.Read, 0);
+            answers = new FileStream(output, FileAccess.Write, 0);
+        }
+        // Without a usable standard input and output, nobody has asked and nobody can be answered.
+        catch (Exception e) when (e is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException) { return (null, notAsked); }
         var most = offered("capture") ? Format.MostWithCapture : Format.Most;
         // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
         // the stream under it could hang: when the time is up, both are left behind and there is only to end.
         var reading = Task.Run(async () =>
         {
-            using var stream = new FileStream(input, FileAccess.Read, 0);
+            using var stream = source;
             return await stream.ReceiveAll(most, CancellationToken.None);
         });
         var left = PipeClient.Exchange - clock.Elapsed;
         byte[]? text;
         try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException) { return (null, notAsked); }
-        var answers = new FileStream(output, FileAccess.Write, 0);
         var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Protocol.Request.Read(text, offered);
         if (request is null)
         {

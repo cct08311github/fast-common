@@ -11,7 +11,10 @@ public sealed class Cases
     private static JsonElement[] Read(string file)
     {
         var text = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "cases", file + ".json"));
-        return [.. JsonDocument.Parse(text).RootElement.GetProperty("cases").EnumerateArray()];
+        JsonElement[] cases = [.. JsonDocument.Parse(text).RootElement.GetProperty("cases").EnumerateArray()];
+        // A file that has lost its samples must not pass for one that is kept to.
+        Assert.NotEmpty(cases);
+        return cases;
     }
 
     private static byte[] Text(JsonElement one)
@@ -25,6 +28,28 @@ public sealed class Cases
     }
 
     private static string Name(JsonElement one) => one.GetProperty("name").GetString()!;
+
+    /// <summary>
+    /// What was read has the values of the text: each field that is written again is the one of the text, or false, which
+    /// is what a field that was left out means.
+    /// </summary>
+    private static void AssertFrom(JsonNode? again, JsonNode? original, string name)
+    {
+        if (again is JsonObject fields && original is JsonObject from)
+        {
+            foreach (var (field, value) in fields)
+            {
+                if (from.TryGetPropertyValue(field, out var expected)) AssertFrom(value, expected, name);
+                else Assert.True(value?.GetValueKind() == JsonValueKind.False, $"{name}: {field}");
+            }
+        }
+        else if (again is JsonArray list && original is JsonArray items)
+        {
+            Assert.Equal(items.Count, list.Count);
+            for (var i = 0; i < list.Count; i++) AssertFrom(list[i], items[i], name);
+        }
+        else Assert.True(JsonNode.DeepEquals(again, original), name);
+    }
 
     [Fact]
     public void Requests()
@@ -41,6 +66,7 @@ public sealed class Cases
             var (text, failed) = request.ToText();
             Assert.True(text is not null, $"{Name(one)}: {failed}");
             Assert.Equal(text, Request.Read(text, _ => true).Request!.ToText().Text);
+            AssertFrom(JsonNode.Parse(text), JsonNode.Parse(Text(one)), Name(one));
         }
         Assert.Empty(wrong);
     }
@@ -62,7 +88,11 @@ public sealed class Cases
             var answer = Answer.Read(Text(one), "q1");
             Assert.True(one.GetProperty("valid").GetBoolean() == answer is not null, Name(one));
             if (answer is null) continue;
-            if (one.TryGetProperty("shown", out var shown)) Assert.Equal(shown.GetString(), answer.Message);
+            var original = JsonNode.Parse(Text(one))!.AsObject();
+            var message = one.TryGetProperty("shown", out var shown) ? shown.GetString() : original["message"]?.GetValue<string>() ?? "";
+            Assert.True(message == answer.Message, Name(one));
+            Assert.True((long)answer.Code == original["code"]!.GetValue<long>(), Name(one));
+            Assert.True(JsonNode.DeepEquals(original["result"], answer.Result), Name(one));
             var again = Answer.Read(answer.ToText("q1"), "q1")!;
             Assert.Equal((answer.Code, answer.Message), (again.Code, again.Message));
             if (answer.Result is { Count: > 0 }) Assert.Equal(answer.Result.ToJsonString(), again.Result!.ToJsonString());
@@ -87,9 +117,13 @@ public sealed class Cases
             ("too deep", deep), ("too long", new string('a', Format.Most)),
         })
         {
-            var text = new Answer(Code.Taken, Result: new JsonObject { ["a"] = value }).ToText("q1");
-            var read = Answer.Read(text, "q1");
-            Assert.True(read is { Code: Code.Busy, Message: "", Result: null }, name);
+            // The code stays, as it says whether the request was taken over.
+            foreach (var code in new[] { Code.Taken, Code.CheckFailed })
+            {
+                var text = new Answer(code, "no", new JsonObject { ["a"] = value?.DeepClone() }).ToText("q1");
+                var read = Answer.Read(text, "q1");
+                Assert.True(read is { Message: "", Result: null } && read.Code == code, name);
+            }
         }
         // A long message is cut before it is sent, and never inside a character.
         var sent = JsonNode.Parse(new Answer(Code.Busy, string.Concat(Enumerable.Repeat("😀", 300_000))).ToText("q1"))!;
@@ -97,13 +131,31 @@ public sealed class Cases
     }
 
     [Fact]
+    public void HalfASurrogatePairIsNotSentAsSomethingElse()
+    {
+        foreach (var result in new JsonObject[]
+        {
+            new() { ["a"] = "x\ud800" }, new() { ["a"] = '\udc00' }, new() { ["x\ud800"] = 1 },
+            new() { ["a"] = new JsonArray(new JsonObject { ["b"] = "\udc00x" }) },
+        })
+        {
+            var read = Answer.Read(new Answer(Code.CheckFailed, "no", result).ToText("q1"), "q1")!;
+            Assert.Equal(new Answer(Code.CheckFailed), read);
+        }
+        // In a message it becomes the sign that stands for what cannot be read, as Rust makes it of such a name.
+        var sent = Answer.Read(new Answer(Code.Busy, "a\ud800b\udc00", new JsonObject { ["a"] = "😀" }).ToText("q1"), "q1")!;
+        Assert.Equal("a\ufffdb\ufffd", sent.Message);
+        Assert.Equal("😀", sent.Result!["a"]!.GetValue<string>());
+    }
+
+    [Fact]
     public void PathsOfEveryKind()
     {
         foreach (var one in Read("paths"))
         {
-            var path = one.TryGetProperty("path", out var text)
-                ? text.GetString()!
-                : new string([.. one.GetProperty("units").EnumerateArray().Select(u => (char)u.GetUInt16())]);
+            var path = one.TryGetProperty("path", out var text) ? text.GetString()!
+                : one.TryGetProperty("units", out var units) ? new string([.. units.EnumerateArray().Select(u => (char)u.GetUInt16())])
+                : Encoding.UTF8.GetString(Text(one));
             Assert.True(Paths.IsAccepted(path) == one.GetProperty("accepted").GetBoolean(), one.ToString());
         }
     }

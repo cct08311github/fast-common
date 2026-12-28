@@ -57,7 +57,8 @@ public sealed partial class PipeServer : IDisposable
 
     /// <summary>
     /// Cuts off the answers on their way, and the caller then sees no answer. Waits a moment for the places to close; a
-    /// receiver that takes longer keeps its place until it is done.
+    /// receiver that takes longer keeps its place until it is done. So do not call it from inside
+    /// <see cref="IReceiver.Take"/>, nor while holding a lock that Take needs: the place cannot close while it waits.
     /// </summary>
     public void Dispose()
     {

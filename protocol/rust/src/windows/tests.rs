@@ -5,10 +5,11 @@ use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::ptr::null_mut;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY};
 use windows_sys::Win32::Security::{
     CreateWellKnownSid, DuplicateTokenEx, ImpersonateLoggedOnUser, SecurityImpersonation, SetTokenInformation,
     TokenIntegrityLevel, TokenPrimary, WinLowLabelSid, SID_AND_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_MANDATORY_LABEL,
@@ -18,6 +19,7 @@ use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::channel::{Event, Until};
+use super::client::pass_on;
 use super::identity::Identity;
 use super::{ask, ok, owned, raw, Failed, Receiver, Server};
 use crate::{Action, Answer, Code, FileRef, Files, Program, Request, MOST};
@@ -41,6 +43,25 @@ impl Receiver for Echo {
             }
             _ => Code::BUSY.into(),
         }
+    }
+}
+
+/// Echo that counts what reaches `take`.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Receiver for Counted {
+    fn offers(&self, action: &str) -> bool {
+        Echo.offers(action)
+    }
+
+    fn take(&self, request: Request, caller: u32) -> Answer {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        // More than the buffer of a pipe holds, for a caller that does not read.
+        if request.id == "big" {
+            return Answer::with([("a".to_owned(), "x".repeat(200_000).into())].into_iter().collect());
+        }
+        Echo.take(request, caller)
     }
 }
 
@@ -105,12 +126,62 @@ fn a_request_arrives_and_is_answered() {
     drop(server);
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(matches!(ask(Program::FastPdf, &this_file(), &request()), Err(Failed::NotRunning)));
+
+    // Two that start at the same time: one gets the name.
+    for _ in 0..20 {
+        let gate = Barrier::new(2);
+        let start = || {
+            gate.wait();
+            Server::start(Program::FastPdf, Arc::new(Echo))
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(start);
+            (start(), other.join().unwrap())
+        });
+        assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    }
+
+    // Stopped while a request is still coming in, and while an answer is not being read: neither is waited for.
+    let text = Request { id: "big".into(), ..request() }.to_text().unwrap();
+    let mut whole = (text.len() as u32).to_le_bytes().to_vec();
+    whole.extend(&text);
+    for sent in [&whole[..5], &whole[..]] {
+        let receiver = Arc::new(Counted::default());
+        let server = Server::start(Program::FastPdf, receiver.clone()).unwrap();
+        let mut pipe = connect(&name(Program::FastPdf), SECURITY_IDENTIFICATION).unwrap();
+        pipe.write_all(sent).unwrap();
+        let complete = sent.len() == whole.len();
+        // A slow computer may take a while to hand it on. The answer then needs a moment to fill the pipe.
+        let waited = Instant::now();
+        while complete && receiver.0.load(Ordering::SeqCst) == 0 && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(receiver.0.load(Ordering::SeqCst), usize::from(complete));
+        let start = Instant::now();
+        drop(server);
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+}
+
+/// A second name of the program file, removed when dropped.
+struct Linked(PathBuf);
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        _ = std::fs::remove_file(&self.0);
+    }
 }
 
 #[test]
 fn only_the_first_owner_of_a_name_receives() {
     let _server = Server::start(Program::FastEdit, Arc::new(Echo)).unwrap();
-    assert!(Server::start(Program::FastEdit, Arc::new(Echo)).is_err());
+    let second = Server::start(Program::FastEdit, Arc::new(Echo)).map(drop);
+    assert_eq!(second.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    // The file is what counts, not the path it is found by.
+    let link = Linked(this_file().with_file_name(format!("linked-{}.exe", std::process::id())));
+    std::fs::hard_link(this_file(), &link.0).unwrap();
+    assert_eq!(ask(Program::FastEdit, &link.0, &request()).unwrap().code, Code::TAKEN);
     let other = PathBuf::from(r"C:\Windows\System32\notepad.exe");
     assert!(matches!(ask(Program::FastEdit, &other, &request()), Err(Failed::NotAllowed(_))));
     works(Program::FastEdit);
@@ -118,7 +189,8 @@ fn only_the_first_owner_of_a_name_receives() {
 
 #[test]
 fn bad_callers_harm_nobody_else() {
-    let _server = Server::start(Program::FastFiles, Arc::new(Echo)).unwrap();
+    let receiver = Arc::new(Counted::default());
+    let _server = Server::start(Program::FastFiles, receiver.clone()).unwrap();
     let name = name(Program::FastFiles);
 
     // Cut off in the middle.
@@ -139,11 +211,17 @@ fn bad_callers_harm_nobody_else() {
     pipe.write_all(&(text.len() as u32).to_le_bytes()).unwrap();
     pipe.write_all(&text).unwrap();
     assert_eq!(answer(pipe), b"");
+    assert_eq!(receiver.0.load(Ordering::SeqCst), 0);
+    // There and gone again without a word, more often than there are places.
+    for _ in 0..8 {
+        drop(connect_soon(&name));
+    }
     works(Program::FastFiles);
 
     // All places taken by callers that say nothing: they are sent away after five seconds.
     let silent: Vec<File> = (0..4).map(|_| connect_soon(&name)).collect();
-    assert!(connect(&name, SECURITY_IDENTIFICATION).is_err());
+    let error = connect(&name, SECURITY_IDENTIFICATION).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(ERROR_PIPE_BUSY as i32), "{error}");
     std::thread::sleep(Duration::from_millis(5500));
     works(Program::FastFiles);
     drop(silent);
@@ -155,6 +233,7 @@ fn nobody_from_the_network_or_with_fewer_rights_gets_in() {
     let name = name(Program::FastHub);
     let remote = name.replacen(r"\\.\", r"\\localhost\", 1);
     let error = connect(&remote, SECURITY_IDENTIFICATION).unwrap_err();
+    // This goes through the Server service of Windows: where that is switched off, the name is not found and this fails.
     // Any other error, such as a name that is not found, would not show that the pipe refused.
     assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32), "{error}");
 
@@ -164,7 +243,8 @@ fn nobody_from_the_network_or_with_fewer_rights_gets_in() {
         let error = connect(&low, SECURITY_IDENTIFICATION).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         // To read is not allowed either.
-        assert!(OpenOptions::new().read(true).open(&low).is_err());
+        let error = OpenOptions::new().read(true).open(&low).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     })
     .join()
     .unwrap();
@@ -183,6 +263,13 @@ fn a_receiver_that_says_nothing_does_not_hold_the_caller() {
     let took = ask(Action::Status(Files { files: vec![FileRef::new(r"C:\a.txt")] }));
     assert!((Duration::from_millis(900)..Duration::from_secs(3)).contains(&took), "{took:?}");
     drop(server);
+    // With the time up before the first byte, nothing has been sent, and the request may go the other way. A new place,
+    // as the one above is still taken.
+    let server = super::server::place(&Identity::of_this_program().unwrap(), Program::FastNotes, true).unwrap();
+    let text = request().to_text().unwrap();
+    let late = pass_on(Program::FastNotes, &this_file(), &text, "r1", Duration::ZERO, Duration::from_secs(2));
+    assert!(matches!(&late, Err(Failed::NotSent(e)) if e.kind() == std::io::ErrorKind::TimedOut), "{late:?}");
+    drop(server);
 }
 
 #[test]
@@ -195,8 +282,11 @@ fn a_receiver_with_a_strange_answer_is_not_believed() {
             scope.spawn(|| {
                 server.connect(until).unwrap();
                 server.receive(MOST, until).unwrap().unwrap();
+                let sent = server.send(reply, until);
                 // The caller stops listening when the answer is too long.
-                _ = server.send(reply, until);
+                if reply.len() <= MOST {
+                    sent.unwrap();
+                }
                 server.wait_for_end(until);
                 // SAFETY: the handle is open.
                 unsafe { windows_sys::Win32::System::Pipes::DisconnectNamedPipe(server.handle()) };
@@ -225,7 +315,8 @@ fn an_end_that_never_stops_sending_is_given_up_in_time() {
     let writing = std::thread::spawn(move || while pipe.write_all(&[0; 4096]).is_ok() {});
     let start = Instant::now();
     server.wait_for_end(Until { deadline: Some(start + Duration::from_millis(200)), stop: None });
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    let waited = start.elapsed();
+    assert!((Duration::from_millis(150)..Duration::from_secs(2)).contains(&waited), "{waited:?}");
     drop(server);
     writing.join().unwrap();
 }

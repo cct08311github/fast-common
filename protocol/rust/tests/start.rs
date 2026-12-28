@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use fast_protocol::{ask, capabilities_of, start_with, Action, Code, Failed, FileRef, Files, Find, Program, Request};
 
-/// The example next to this test program.
+/// The example next to this test program. `cargo test` of the whole package builds it first. With `--test start` alone
+/// it may be missing or an old one: build it then with `cargo build --example peer` in the same profile.
 fn peer() -> PathBuf {
     let tests = std::env::current_exe().unwrap();
     tests.parent().unwrap().parent().unwrap().join(r"examples\peer.exe")

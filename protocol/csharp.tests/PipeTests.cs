@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
-using FileInformation = Fast.Protocol.PipeClient.FileInformation;
+using FileIdInformation = Fast.Protocol.PipeClient.FileIdInformation;
 
 namespace Fast.Protocol.Tests;
 
@@ -20,10 +20,21 @@ public sealed class PipeTests
 {
     private sealed class Echo : IReceiver
     {
+        /// <summary>How many requests have reached <see cref="Take"/>.</summary>
+        public int Taken;
+
         public bool Offers(string action) => action is "word" or "status" or "batch";
 
-        public ValueTask<Answer> Take(Request request, int caller) => request.Action switch
+        public ValueTask<Answer> Take(Request request, int caller)
         {
+            Interlocked.Increment(ref Taken);
+            return Respond(request, caller);
+        }
+
+        private static ValueTask<Answer> Respond(Request request, int caller) => request.Action switch
+        {
+            // More than the buffer of a pipe holds, for a caller that does not read.
+            _ when request.Id == "big" => new(new Answer(Code.Taken, Result: new JsonObject { ["a"] = new string('x', 200_000) })),
             WordAction word => new(new Answer(Code.Taken, Result: new JsonObject { ["path"] = word.Files[0].Path, ["id"] = request.Id, ["caller"] = caller })),
             BatchAction => throw new NotSupportedException(),
             _ => new(new Answer(Code.Busy)),
@@ -56,10 +67,129 @@ public sealed class PipeTests
     [Fact]
     public void FileInformationMatchesWindows()
     {
-        // BY_HANDLE_FILE_INFORMATION has thirteen 32-bit words, including two per FILETIME.
-        static int Offset(string field) => Marshal.OffsetOf<FileInformation>(field).ToInt32();
-        Assert.Equal((52, 28, 44, 48), (Marshal.SizeOf<FileInformation>(), Offset(nameof(FileInformation.Volume)),
-            Offset(nameof(FileInformation.IdHigh)), Offset(nameof(FileInformation.IdLow))));
+        // FILE_ID_INFO is a 64-bit volume serial number and an id of 16 bytes.
+        static int Offset(string field) => Marshal.OffsetOf<FileIdInformation>(field).ToInt32();
+        Assert.Equal((24, 0, 8, 16), (Marshal.SizeOf<FileIdInformation>(), Offset(nameof(FileIdInformation.Volume)),
+            Offset(nameof(FileIdInformation.IdFirst)), Offset(nameof(FileIdInformation.IdLast))));
+    }
+
+    [Fact]
+    public void KnownIdentitiesDecideAndElseTheFinalPaths()
+    {
+        static PipeClient.Seen Seen((ulong Volume, ulong First, ulong Last)? id, string? path) =>
+            new(id is { } x ? new FileIdInformation { Volume = x.Volume, IdFirst = x.First, IdLast = x.Last } : null, path);
+        (ulong, ulong, ulong)? one = (1, 2, 0);
+        Assert.True(PipeClient.IsSameFile(Seen(one, @"C:\a"), Seen(one, @"D:\b")));
+        Assert.True(PipeClient.IsSameFile(Seen(one, null), Seen(one, null)));
+        foreach (var other in new (ulong, ulong, ulong)?[] { (3, 2, 0), (1, 3, 0), (1, 2, 3) })
+            Assert.False(PipeClient.IsSameFile(Seen(one, @"C:\a"), Seen(other, @"C:\a")));
+        foreach (var unknown in new (ulong, ulong, ulong)?[]
+            { null, (0, 2, 0), (ulong.MaxValue, 2, 0), (1, 0, 0), (1, ulong.MaxValue, ulong.MaxValue) })
+        {
+            PipeClient.Seen At(string? path) => Seen(unknown, path);
+            Assert.True(PipeClient.IsSameFile(At(@"\\?\E:\Tools\報告.exe"), At(@"\\?\e:\TOOLS\報告.EXE")));
+            Assert.True(PipeClient.IsSameFile(Seen(one, @"C:\a"), At(@"C:\a")));
+            Assert.True(PipeClient.IsSameFile(At(@"C:\a"), Seen(one, @"C:\a")));
+            Assert.False(PipeClient.IsSameFile(At(@"C:\a"), At(@"C:\b")));
+            Assert.False(PipeClient.IsSameFile(At(@"C:\é"), At(@"C:\É")));
+            Assert.False(PipeClient.IsSameFile(At(@"C:\a"), At(null)));
+            Assert.False(PipeClient.IsSameFile(At(null), At(null)));
+        }
+    }
+
+    [Fact]
+    public async Task NothingIsSentWhenWindowsDoesNotSayWhoAsks()
+    {
+        static Identity Refused() => throw new System.Security.SecurityException();
+        var text = Word.ToText().Text!;
+        var passed = await PipeClient.PassOn(FastProgram.FastPdf, ThisFile, text, Word.Id, PipeClient.Exchange, PipeClient.Exchange, Refused);
+        Assert.Equal(new Reply(Delivery.NotSent), passed);
+        Assert.Equal(new Reply(Delivery.NotSent), await PipeClient.StartWith(ThisFile, Word, Refused));
+    }
+
+    [Fact]
+    public void AStandardInputThatCannotBeTakenEndsWithTwo()
+    {
+        var read = StandardRequest.Read(FastProgram.FastPdf, _ => true, _ => throw new System.ComponentModel.Win32Exception(6));
+        Assert.Equal((null, 2), read);
+    }
+
+    [Fact]
+    public void AStandardHandleThatIsNotOneEndsWithTwo()
+    {
+        OnlyOnWindows();
+        Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => number == -10 ? 0x7ffffff0 : 0x7ffffff4));
+    }
+
+    [Fact]
+    public async Task ATimeThatIsUpBeforeTheFirstByteSendsNothing()
+    {
+        OnlyOnWindows();
+        await using var place = PipeServer.MakePlace(Identity.OfThisProgram(), FastProgram.FastNotes, first: true);
+        var late = await PipeClient.PassOn(FastProgram.FastNotes, ThisFile, Word.ToText().Text!, Word.Id, TimeSpan.Zero, PipeClient.Exchange);
+        Assert.Equal(new Reply(Delivery.NotSent), late);
+    }
+
+    [Fact]
+    public async Task TheFileCountsNotThePathItIsFoundBy()
+    {
+        OnlyOnWindows();
+        using var server = new PipeServer(FastProgram.FastRemote, new Echo());
+        var link = Path.Combine(Path.GetDirectoryName(ThisFile)!, Path.GetRandomFileName() + ".exe");
+        Assert.NotEqual(0, CreateHardLinkW(link, ThisFile, 0));
+        try { Assert.Equal(Delivery.Answered, (await PipeClient.Ask(FastProgram.FastRemote, link, Word)).Delivery); }
+        finally
+        {
+            try { File.Delete(link); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int CreateHardLinkW(string name, string existing, nint security);
+
+    [Fact]
+    public async Task StartingAndStoppingAtAwkwardMoments()
+    {
+        OnlyOnWindows();
+        var stop = TestContext.Current.CancellationToken;
+        // Two that start at the same time: one gets the name.
+        for (var i = 0; i < 20; i++)
+        {
+            using var gate = new Barrier(2);
+            PipeServer? Start()
+            {
+                gate.SignalAndWait(stop);
+                try { return new PipeServer(FastProgram.FastVault, new Echo()); }
+                catch (System.ComponentModel.Win32Exception) { return null; }
+            }
+            var both = await Task.WhenAll(Task.Run(Start, stop), Task.Run(Start, stop));
+            using var first = both[0];
+            using var second = both[1];
+            Assert.Single(both, server => server is not null);
+        }
+
+        // Stopped while a request is still coming in, and while an answer is not being read: the places close at once.
+        var text = (Word with { Id = "big" }).ToText().Text!;
+        byte[] whole = [.. BitConverter.GetBytes(text.Length), .. text];
+        foreach (var length in new[] { 5, whole.Length })
+        {
+            var receiver = new Echo();
+            var server = new PipeServer(FastProgram.FastVault, receiver);
+            await using var pipe = Connect(FastProgram.FastVault);
+            await pipe.WriteAsync(whole.AsMemory(0, length), stop);
+            if (length == whole.Length)
+            {
+                // A slow computer may take a while to hand it on. The answer then needs a moment to fill the pipe.
+                var waited = Stopwatch.StartNew();
+                while (Volatile.Read(ref receiver.Taken) == 0 && waited.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(10, stop);
+            }
+            await Task.Delay(200, stop);
+            Assert.Equal(length == whole.Length ? 1 : 0, receiver.Taken);
+            var clock = Stopwatch.StartNew();
+            server.Dispose();
+            Assert.InRange(clock.ElapsedMilliseconds, 0, 999);
+        }
     }
 
     [Fact]
@@ -86,7 +216,8 @@ public sealed class PipeTests
             for (var i = 0; i < 20; i++) await Works(FastProgram.FastEdit);
             await Task.WhenAll(Enumerable.Range(0, 12).Select(_ => Works(FastProgram.FastEdit)));
             // The name is taken, and another program file is not meant.
-            Assert.ThrowsAny<Exception>(() => new PipeServer(FastProgram.FastEdit, new Echo()));
+            // Access denied: the name has its first owner.
+            Assert.Equal(5, Assert.Throws<System.ComponentModel.Win32Exception>(() => new PipeServer(FastProgram.FastEdit, new Echo())).NativeErrorCode);
             Assert.Equal(Delivery.NotAllowed, (await PipeClient.Ask(FastProgram.FastEdit, @"C:\Windows\System32\notepad.exe", Word)).Delivery);
         }
         Assert.Equal(Delivery.NotRunning, (await PipeClient.Ask(FastProgram.FastEdit, ThisFile, Word)).Delivery);
@@ -96,7 +227,8 @@ public sealed class PipeTests
     public async Task BadCallersHarmNobodyElse()
     {
         OnlyOnWindows();
-        using var server = new PipeServer(FastProgram.FastFiles, new Echo());
+        var receiver = new Echo();
+        using var server = new PipeServer(FastProgram.FastFiles, receiver);
         var stop = TestContext.Current.CancellationToken;
 
         // Cut off in the middle.
@@ -113,6 +245,10 @@ public sealed class PipeTests
             await pipe.Send(Word.ToText().Text!, stop);
             await Assert.ThrowsAnyAsync<IOException>(() => pipe.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
         }
+        Assert.Equal(0, receiver.Taken);
+        // There and gone again without a word, more often than there are places.
+        for (var i = 0; i < 8; i++) Connect(FastProgram.FastFiles).Dispose();
+        await Works(FastProgram.FastFiles);
         // An action that fails inside the program.
         for (var i = 0; i < 6; i++)
             Assert.Equal(Delivery.NoAnswer, (await PipeClient.Ask(FastProgram.FastFiles, ThisFile, new(new BatchAction(Files)))).Delivery);

@@ -42,14 +42,15 @@ impl Answer {
     }
 
     /// A long message is cut. What the caller would still refuse, such as `null` or too much in `result`, is not sent:
-    /// the answer then is BUSY without a result, because silence would not tell the caller anything.
+    /// the answer then keeps its code and goes without message and result. The code says whether the request was taken
+    /// over, and that stays true.
     pub fn to_text(&self, request_id: &str) -> Vec<u8> {
         let message: String = self.message.chars().take(LONGEST_MESSAGE).collect();
         let text = write(request_id, self.code, &message, &self.result);
         if text.len() <= MOST && text::read(&text).is_some() {
             text
         } else {
-            write(request_id, Code::BUSY, "", &Map::new())
+            write(request_id, self.code, "", &Map::new())
         }
     }
 

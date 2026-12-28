@@ -22,7 +22,8 @@
     {"name": "half a surrogate pair as bytes", "code": 1, "hex": "7b2276657273696f6e223a312c22726571756573745f6964223a227131222c22616374696f6e223a226c6f636b222c2278223a22eda080227d"},
     {"name": "invalid bytes in the name of an unknown field", "code": 1, "hex": "7b2276657273696f6e223a312c22726571756573745f6964223a227131222c22616374696f6e223a226c6f636b222c22ff223a317d"},
     {"name": "Big5 bytes", "code": 1, "hex": "7b2276657273696f6e223a312c22726571756573745f6964223a227131222c22616374696f6e223a226c6f636b222c2278223a22a4e5227d"},
-    {"name": "UTF-16", "code": 1, "hex": "7b002200760065007200730069006f006e0022003a0031007d00"},
+    {"name": "UTF-16", "code": 1, "hex": "7b002200760065007200730069006f006e0022003a0031002c00220072006500710075006500730074005f006900640022003a0022007100310022002c00220061006300740069006f006e0022003a0022006c006f0063006b0022007d00"},
+    {"name": "UTF-16 with its mark", "code": 1, "hex": "fffe7b002200760065007200730069006f006e0022003a0031002c00220072006500710075006500730074005f006900640022003a0022007100310022002c00220061006300740069006f006e0022003a0022006c006f0063006b0022007d00"},
     {"name": "escaped surrogate pair", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"x\":\"\\ud840\\udc0b\"}"},
     {"name": "escaped first half alone", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"x\":\"\\ud840\"}"},
     {"name": "escaped second half alone", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"lock\",\"x\":\"\\udc0b\"}"},
@@ -221,6 +222,12 @@
     {"name": "show_results with negative width", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show_results\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":-1,\"height\":600}"},
     {"name": "show_results with height too large", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show_results\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":400,\"height\":1000001}"},
     {"name": "show_results with height 0", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show_results\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":400,\"height\":0}"},
-    {"name": "show_results with negative height", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show_results\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":400,\"height\":-1}"}
+    {"name": "show_results with negative height", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"show_results\",\"text\":\"a\",\"x\":0,\"y\":0,\"width\":400,\"height\":-1}"},
+    {"name": "replace that matches case", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"replace\",\"files\":[{\"path\":\"C:\\\\work\\\\a.txt\"}],\"search\":\"a\",\"replacement\":\"b\",\"match_case\":true}"},
+    {"name": "replace whole words", "code": 0, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"replace\",\"files\":[{\"path\":\"C:\\\\work\\\\a.txt\"}],\"search\":\"a\",\"replacement\":\"b\",\"whole_word\":true}"},
+    {"name": "match_case is a text", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"replace\",\"files\":[{\"path\":\"C:\\\\work\\\\a.txt\"}],\"search\":\"a\",\"replacement\":\"b\",\"match_case\":\"true\"}"},
+    {"name": "whole_word is a number", "code": 1, "text": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"replace\",\"files\":[{\"path\":\"C:\\\\work\\\\a.txt\"}],\"search\":\"a\",\"replacement\":\"b\",\"whole_word\":1}"},
+    {"name": "capture of exactly 32 MiB", "code": 0, "repeat": {"before": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"source\":{\"program\":\"FastHub\"},\"text\":\"a\",\"x\":\"", "part": "a", "count": 33554333, "after": "\"}"}},
+    {"name": "capture of one byte more than 32 MiB", "code": 2, "repeat": {"before": "{\"version\":1,\"request_id\":\"q1\",\"action\":\"capture\",\"source\":{\"program\":\"FastHub\"},\"text\":\"a\",\"x\":\"", "part": "a", "count": 33554334, "after": "\"}"}}
   ]
 }

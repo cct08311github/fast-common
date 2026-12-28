@@ -34,6 +34,8 @@
     {"name": "id is a space", "valid": false, "text": "{\"version\":1,\"request_id\":\" \",\"code\":1}"},
     {"name": "id is a number", "valid": false, "text": "{\"version\":1,\"request_id\":1,\"code\":1}"},
     {"name": "no id", "valid": false, "text": "{\"version\":1,\"code\":1}"},
-    {"name": "no version", "valid": false, "text": "{\"request_id\":\"q1\",\"code\":0}"}
+    {"name": "no version", "valid": false, "text": "{\"request_id\":\"q1\",\"code\":0}"},
+    {"name": "every control and direction character is shown as a sign", "valid": true, "shown": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd", "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":5,\"message\":\"\\u0000\\u001f\\u007f\\u0080\\u009f\\u061c\\u200e\\u200f\\u2028\\u2029\\u202a\\u202b\\u202c\\u202d\\u202e\\u2066\\u2067\\u2068\\u2069\\u206a\\u206f\"}"},
+    {"name": "characters next to them stay as they are", "valid": true, "shown": "\u0020\u007e\u00a0\u061b\u061d\u200b\u200d\u2010\u2027\u202f\u2065\u2070", "text": "{\"version\":1,\"request_id\":\"q1\",\"code\":5,\"message\":\" ~\\u00a0\\u061b\\u061d\\u200b\\u200d\\u2010\\u2027\\u202f\\u2065\\u2070\"}"}
   ]
 }

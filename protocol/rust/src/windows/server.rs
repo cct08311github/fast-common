@@ -26,8 +26,11 @@ use crate::{Answer, Program, Request, MOST, MOST_WITH_CAPTURE};
 /// Connections at a time.
 const PLACES: u32 = 4;
 
-/// What a program does with requests. Called on threads of the server, never on that of the window. A panic in it ends the
-/// whole program where that is set to abort, so what comes from outside must not lead to one.
+/// What a program does with requests. Called on threads of the server, never on that of the window.
+///
+/// A program with a [`Server`] must be built with `panic = "abort"`: a panic in here then ends the whole program, so what
+/// comes from outside must not lead to one. Without it, a panic ends only the thread, and its connection place is not
+/// served again.
 pub trait Receiver: Send + Sync + 'static {
     /// Whether this action is taken at the moment.
     fn offers(&self, action: &str) -> bool;
@@ -41,6 +44,9 @@ pub trait Receiver: Send + Sync + 'static {
 }
 
 /// Listens until it is dropped.
+///
+/// Dropping it waits, without a time limit, for every [`Receiver`] call that is under way. So it must not be dropped from
+/// inside [`Receiver::take`], nor while holding a lock that `take` needs: neither would ever return.
 pub struct Server {
     stop: Arc<Event>,
     threads: Vec<JoinHandle<()>>,
