@@ -27,7 +27,7 @@
   "contrast": {
     "4.5": [
       ["ink", ["back", "pane", "head", "hover", "pressed", "selected", "selection"]],
-      ["muted", ["back", "pane", "head", "hover", "selected"]],
+      ["muted", ["back", "pane", "head", "hover", "pressed", "selected"]],
       ["accent", ["back", "pane", "head", "hover"]],
       ["good", ["back", "pane", "head"]],
       ["warning", ["back", "pane", "head"]],

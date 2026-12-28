@@ -33,6 +33,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace --release --no-fail-fast -- --show-output
+      # Built together, one package can get a feature that only another one asks for. The target is Windows, as the
+      # features that matter are those of its calls.
+      - name: Check each package on its own
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          packages=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name')
+          for package in $packages; do
+            cargo check --locked --target x86_64-pc-windows-msvc -p "$package"
+          done
 
   # Pictures of the widgets to look at. Nothing else waits for it.
   ui-pictures:
@@ -219,7 +229,8 @@ jobs:
       - name: Build the probe
         shell: pwsh
         run: ./probe/pack.ps1
-      - shell: pwsh
+      - id: reader
+        shell: pwsh
         run: ./sandbox/check-reader.ps1 artifacts/FastProbe/reader/FastProbe.Reader.exe
       - name: Try the isolation
         shell: pwsh
@@ -235,8 +246,9 @@ jobs:
           }
           "Exit code $($run.ExitCode)"
           exit $run.ExitCode
+      # Also after the isolation has failed, but never with a reader that was not built or did not pass its check.
       - name: Look at the window
-        if: always()
+        if: always() && steps.reader.outcome == 'success'
         shell: pwsh
         run: ./probe/try-window.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

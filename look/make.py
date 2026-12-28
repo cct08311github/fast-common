@@ -35,7 +35,7 @@ def contrast(a, b):
 
 def plain(text):
     """Texts go as they are between quotes and into comments of one line."""
-    return type(text) is str and text != "" and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
+    return type(text) is str and text.strip() != "" and not any(c in '"\\' or unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp") for c in text)
 
 
 def once(pairs):
@@ -117,6 +117,10 @@ def incomplete(look):
         for name, count in Counter(names).items():
             if count > 1:
                 yield f"{name} would stand twice in {place}"
+    taken = {}
+    for name, (key, _) in keys.items():
+        if (other := taken.setdefault(key.casefold(), name)) != name:
+            yield f"{other!r} and {name!r} have the same key {key}"
     compared = {name for pairs in look["contrast"].values() for front, backs in pairs for name in (front, *backs)}
     for name in colors:
         if name not in compared and name not in look["no_contrast"]:
@@ -204,7 +208,11 @@ def main():
         print(f"make.py takes --check or nothing, not {' '.join(sys.argv[1:])!r}")
         return 1
     check = sys.argv[1:] == ["--check"]
-    look = json.loads((HERE / "look.json").read_text("utf-8"), object_pairs_hook=once)
+    try:
+        look = json.loads((HERE / "look.json").read_text("utf-8"), object_pairs_hook=once)
+    except (OSError, ValueError) as error:
+        print(f"look.json cannot be read: {error}")
+        return 1
     problems = list(malformed(look)) or list(incomplete(look))
     if problems:
         print("\n".join(problems))
@@ -214,10 +222,13 @@ def main():
         print("\n".join(problems))
         return 1
     for file, text in ((HERE / "rust/src/lib.rs", rust(look)), (HERE / "csharp/Look.cs", csharp(look))):
-        if not check:
-            file.write_text(text, "utf-8", newline="\n")
-        elif file.read_text("utf-8") != text:
-            problems.append(f"{file.relative_to(HERE)} is not up to date")
+        try:
+            if not check:
+                file.write_text(text, "utf-8", newline="\n")
+            elif file.read_text("utf-8") != text:
+                problems.append(f"{file.relative_to(HERE)} is not up to date")
+        except (OSError, UnicodeDecodeError) as error:
+            problems.append(f"{file.relative_to(HERE)} cannot be {'read' if check else 'written'}: {error}")
     print("\n".join(problems) or "fine")
     return 1 if problems else 0
 

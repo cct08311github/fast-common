@@ -476,6 +476,56 @@ public sealed class LogTests
         Assert.Equal("as it was", File.ReadAllText(elsewhere));
     }
 
+    [Fact]
+    public void AMarkThatCannotBeWrittenCostsOnlyItself()
+    {
+        var log = Open();
+        log.Mark.Dispose();
+        log.Begin();
+        log.Error("Save", null, 1, "a.cs", 1);
+        log.Close();
+        Assert.Single(Lines());
+    }
+
+    [Fact]
+    public void OnlyAFileHeldAloneIsTriedAgain()
+    {
+        const int held = unchecked((int)0x80070020);
+        var tries = 0;
+        Assert.Equal(3, ErrorLog.OnceShared(() => ++tries < 3 ? throw new IOException(Secret, held) : tries));
+        // Not for ever, and not after another error.
+        Assert.Throws<IOException>(() => ErrorLog.OnceShared<int>(() => throw new IOException(Secret, held)));
+        tries = 0;
+        Assert.Throws<IOException>(() => ErrorLog.OnceShared<int>(() => { tries++; throw new IOException(Secret); }));
+        Assert.Equal(1, tries);
+    }
+
+    [Fact]
+    public void AFileHeldAloneForAMomentStillGetsALog()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows says that a file is held alone in this way.");
+        Directory.CreateDirectory(Path.Combine(_folder, "Logs"));
+        // A busy machine may let the file go later than the log waits, so it has several tries. Without the wait in the
+        // log each of them fails.
+        ErrorLog? log = null;
+        for (var attempt = 0; attempt < 5 && log is null; attempt++)
+        {
+            var alone = new FileStream(LogFile, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+            var release = new Thread(() =>
+            {
+                Thread.Sleep(30);
+                alone.Dispose();
+            });
+            release.Start();
+            log = ErrorLog.Open(_folder, Version);
+            release.Join();
+        }
+        Assert.NotNull(log);
+        log.Error("Save", null, 1, "a.cs", 1);
+        log.Close();
+        Assert.Single(Lines());
+    }
+
     /// <summary>Everything together, with a real crash of this very program started once more.</summary>
     [Theory]
     [InlineData("main")]

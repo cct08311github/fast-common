@@ -380,3 +380,49 @@ fn a_file_that_another_program_writes_to_is_not_put_aside() {
     drop(Log::open(&folder, "1").unwrap());
     assert!(aside.exists());
 }
+
+#[test]
+fn only_a_file_held_alone_is_tried_again() {
+    let mut tries = 0;
+    let done = once_shared(|| {
+        tries += 1;
+        if tries < 3 {
+            Err(io::Error::from_raw_os_error(32))
+        } else {
+            Ok(tries)
+        }
+    });
+    assert_eq!(done.unwrap(), 3);
+    // Not for ever, and not after another error.
+    assert!(once_shared::<()>(|| Err(io::Error::from_raw_os_error(32))).is_err());
+    let mut tries = 0;
+    assert!(once_shared::<()>(|| {
+        tries += 1;
+        Err(io::Error::from_raw_os_error(5))
+    })
+    .is_err());
+    assert_eq!(tries, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_held_alone_for_a_moment_still_gets_a_log() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = folder();
+    fs::create_dir(folder.join("Logs")).unwrap();
+    // A busy machine may let the file go later than the log waits, so it has several tries. Without the wait in the
+    // log each of them fails.
+    let log = (0..5).find_map(|_| {
+        let alone = OpenOptions::new().append(true).create(true).share_mode(0).open(folder.join("Logs/errors.log"));
+        let alone = alone.unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(alone);
+        });
+        let log = Log::open(&folder, "1");
+        release.join().unwrap();
+        log.ok()
+    });
+    log.unwrap().error("Save", ().into(), "a.rs", 1);
+    assert_eq!(read(&folder).len(), 1);
+}

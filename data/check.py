@@ -57,7 +57,8 @@ except ValueError:
 licence = re.findall(r"^# licence: .*(?:\n#   .*)*", text, re.M)
 need(len(licence) == 1, "folding.txt: the header 'licence' is not there once or is not well formed")
 files = re.findall(r"\(([^()\n]+\.txt)\)", licence[0])
-need(len(files) == 2, "folding.txt does not name two licence files")
+need(len(files) == 2 and len({(HERE / file).resolve() for file in files}) == 2,
+     "folding.txt does not name two licence files")
 for file in files:
     # From the folder of folding.txt.
     need((HERE / file).is_file(), f"folding.txt: there is no licence file {file}")
@@ -113,6 +114,6 @@ for case in names:
 top_level("version-names.json", top, ("說明", "expect", "cases", "rules"))
 expect = top.get("expect")
 need(isinstance(expect, dict) and sorted(expect) == ["different", "possible", "same"]
-     and all(isinstance(text, str) for text in expect.values()),
+     and all(isinstance(text, str) and text.strip() for text in expect.values()),
      "version-names.json: expect does not give a text for same, possible and different")
 print("fine")

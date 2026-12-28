@@ -22,6 +22,9 @@ public sealed partial class ErrorLog
     internal const int TooLarge = 1024 * 1024;
     private const int MostCounted = 64, MostLayers = 3, MostFrames = 16, TimeLength = 24;
     private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
+    /// <summary>How long another program may hold the file alone before the start gives up, in milliseconds.</summary>
+    private const int MostWait = 100;
+    private const int SharingViolation = unchecked((int)0x80070020);
 
     private static ErrorLog? _current;
 
@@ -37,6 +40,8 @@ public sealed partial class ErrorLog
     private ErrorLog(FileStream file, FileStream running, string version) => (_file, _running, _version) = (file, running, version);
 
     internal Lock Writing => _writing;
+
+    internal FileStream Mark => _running;
 
     /// <summary>
     /// Starts the log of the program below its own folder, such as <c>%LOCALAPPDATA%\FastRemote</c>. Until then, and if
@@ -132,21 +137,28 @@ public sealed partial class ErrorLog
         catch (Exception) { return true; }
     }
 
-    /// <summary>Looks at how the last run ended.</summary>
-    private void Begin()
+    /// <summary>
+    /// Looks at how the last run ended. A mark that cannot be read or written costs only itself. Its handle stays open,
+    /// as it keeps a second program out.
+    /// </summary>
+    internal void Begin()
     {
-        Span<byte> before = stackalloc byte[TimeLength + 1];
-        var read = _running.ReadAtLeast(before, before.Length, throwOnEndOfStream: false);
-        if (read > 0)
+        try
         {
-            // Someone else may have changed the file.
-            var text = Encoding.ASCII.GetString(before[..read]);
-            var isTime = DateTime.TryParseExact(text, TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
-            Write("interrupted", $" previousStart={(isTime ? text : "unknown")}");
+            Span<byte> before = stackalloc byte[TimeLength + 1];
+            var read = _running.ReadAtLeast(before, before.Length, throwOnEndOfStream: false);
+            if (read > 0)
+            {
+                // Someone else may have changed the file.
+                var text = Encoding.ASCII.GetString(before[..read]);
+                var isTime = DateTime.TryParseExact(text, TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+                Write("interrupted", $" previousStart={(isTime ? text : "unknown")}");
+            }
+            _running.SetLength(0);
+            _running.Write(Encoding.ASCII.GetBytes(Now()));
+            _running.Flush();
         }
-        _running.SetLength(0);
-        _running.Write(Encoding.ASCII.GetBytes(Now()));
-        _running.Flush();
+        catch (Exception) { /* The errors are still noted. */ }
     }
 
     internal void Finish()
@@ -336,8 +348,21 @@ public sealed partial class ErrorLog
     {
         // Between this look and the opening the link could still be made, but only by someone who may write here anyway.
         if ((File.Exists(path) || Directory.Exists(path)) && IsLink(path)) return null;
-        try { return new FileStream(path, mode, access, share, bufferSize: 0); }
+        FileStream Stream() => new(path, mode, access, share, bufferSize: 0);
+        // Only the log itself is worth a wait: a mark that is held means that another program has the folder.
+        try { return mode == FileMode.Append ? OnceShared(Stream) : Stream(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Tries again while another program holds the file alone, as one that looks whether it is unused does for a moment.</summary>
+    internal static T OnceShared<T>(Func<T> open)
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try { return open(); }
+            catch (IOException e) when (e.HResult == SharingViolation && waited.ElapsedMilliseconds < MostWait) { Thread.Sleep(5); }
+        }
     }
 
     private static bool IsRaised()

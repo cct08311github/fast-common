@@ -228,7 +228,38 @@ class Make(unittest.TestCase):
             look["sizes"]["text"][0], look["sizes"]["small"][0] = 1, 1000
 
         self.change(change)
-        self.assertEqual(self.make().returncode, 0)
+        done = self.make()
+        self.assertEqual((done.returncode, done.stdout), (0, "fine\n"), done.stderr)
+
+    def test_text_of_blanks_alone(self):
+        self.refused("   ")
+
+    def test_key_of_two_names(self):
+        for key in ("Ctrl+F", "ctrl+f"):
+            with self.subTest(key):
+                self.refused_whole(lambda look: look["keys"]["undo"].__setitem__(0, key),
+                                   f"'find' and 'undo' have the same key {key}")
+
+    def test_explaining_text_on_a_pressed_button(self):
+        self.fails_the_check(lambda look: look["colors"]["pressed"].__setitem__(0, look["colors"]["muted"][0]),
+                             "light: muted on pressed is 1.00, wanted")
+
+    def test_look_that_cannot_be_read(self):
+        made = self.made()
+        for content in (b"{", b"\xff", None):
+            with self.subTest(content):
+                file = self.place / "look.json"
+                file.unlink(missing_ok=True)
+                if content is not None:
+                    file.write_bytes(content)
+                self.refuses("look.json cannot be read: ")
+                self.assertEqual(self.made(), made)
+
+    def test_made_file_that_cannot_be_read(self):
+        (self.place / MADE[0]).write_bytes(b"\xff")
+        self.refuses(f"{Path(MADE[0])} cannot be read: ", "--check")
+        (self.place / MADE[0]).unlink()
+        self.refuses(f"{Path(MADE[0])} cannot be read: ", "--check")
 
     def test_name_that_C_sharp_gives_every_type(self):
         color = ["000000", "000000", "x"]

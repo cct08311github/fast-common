@@ -15,7 +15,8 @@ use std::io::{self, Read, Seek, Write};
 use std::panic::Location;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use line::{Line, Stamp};
 
@@ -27,6 +28,9 @@ const TOO_LARGE: u64 = 1024 * 1024;
 const MOST_ERRORS: u32 = 200;
 /// How many different errors are counted each on their own. Those after them share one count.
 const MOST_COUNTED: usize = 64;
+
+/// How long another program may hold the file alone before the start gives up.
+const MOST_WAIT: Duration = Duration::from_millis(100);
 
 /// What is known about an error besides where it happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,7 +239,8 @@ impl Log {
             let _ = fs::rename(&path, folder.join("errors.previous.log"));
         }
         let mut open = OpenOptions::new();
-        let file = open_real(open.append(true).create(true), &path)?;
+        open.append(true).create(true);
+        let file = once_shared(|| open_real(&mut open, &path))?;
         // As if the run had noted all that it may: the first error gets the line that says so. A file whose size cannot
         // be read counts as too large.
         let noted = if file.metadata().is_ok_and(|about| about.len() <= TOO_LARGE) { 0 } else { MOST_ERRORS };
@@ -353,6 +358,20 @@ fn last_byte(path: &Path) -> io::Result<u8> {
     let mut byte = [0];
     file.read_exact(&mut byte)?;
     Ok(byte[0])
+}
+
+/// Tries again while another program holds the file alone, as one that looks whether it is unused does for a moment.
+fn once_shared<T>(mut open: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const SHARING_VIOLATION: i32 = 32;
+    let start = Instant::now();
+    loop {
+        match open() {
+            Err(error) if error.raw_os_error() == Some(SHARING_VIOLATION) && start.elapsed() < MOST_WAIT => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
 }
 
 #[cfg(windows)]

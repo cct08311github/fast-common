@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 WORK = HERE.parent / "artifacts" / "data-check"
@@ -35,8 +37,9 @@ class Check(unittest.TestCase):
 
     def check(self, *options):
         try:
+            # A message quotes texts that the code page of the console may not know.
             done = subprocess.run([sys.executable, *options, "check.py"], cwd=self.place, capture_output=True,
-                                  text=True, timeout=60)
+                                  encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=60)
         except subprocess.TimeoutExpired as late:
             self.fail(f"check.py did not end: {late.stderr!r}")
         return done.returncode, done.stderr
@@ -44,7 +47,8 @@ class Check(unittest.TestCase):
     def refused(self, message, *options):
         code, said = self.check(*options)
         self.assertEqual(code, 1, said)
-        self.assertIn(message, said)
+        # Not within a word: "equal: " is the end of "unequal: ".
+        self.assertRegex(said, r"(?<![A-Za-z])" + re.escape(message))
         self.assertNotIn("Traceback", said)
 
     def line(self, changed):
@@ -208,6 +212,20 @@ class Check(unittest.TestCase):
         self.cases(lambda cases: cases["equal"].append(["a", "a"]))
         self.refused("equal: both sides are 'a'")
 
+    def test_message_in_another_code_page(self):
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp950"}):
+            self.cases(lambda cases: cases["equal"].append(["\u53d1", "a"]))
+            self.refused("equal: '\u53d1' 'a'")
+
+    def test_licence_file_named_twice(self):
+        file = self.place / "folding.txt"
+        text = file.read_bytes()
+        self.assertEqual(text.count(b"(licenses/FastPdf-folding.txt)"), 1)
+        for again in (b"(licenses/Unicode.txt)", b"(./licenses/Unicode.txt)"):
+            with self.subTest(again):
+                file.write_bytes(text.replace(b"(licenses/FastPdf-folding.txt)", again))
+                self.refused("folding.txt does not name two licence files")
+
     def test_header_of_another_form(self):
         file = self.place / "folding.txt"
         whole = file.read_bytes().decode("utf-8")
@@ -308,7 +326,9 @@ class Check(unittest.TestCase):
                              ("no object", lambda data: data.update(expect=["same", "possible", "different"])),
                              ("one less", lambda data: data["expect"].pop("possible")),
                              ("one more", lambda data: data["expect"].update(perhaps="x")),
-                             ("no text", lambda data: data["expect"].update(same=1))):
+                             ("no text", lambda data: data["expect"].update(same=1)),
+                             ("empty", lambda data: data["expect"].update(same="")),
+                             ("blank", lambda data: data["expect"].update(same=" "))):
             with self.subTest(what):
                 self.top("version-names.json", change, message)
 
