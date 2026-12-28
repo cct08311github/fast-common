@@ -20,7 +20,7 @@ public sealed partial class ErrorLog
     internal const int PutAside = 128 * 1024, MostErrors = 200, MostBytes = 1024;
     /// <summary>With a file that is still larger once it is open, one that could not be put aside, a run notes no errors.</summary>
     internal const int TooLarge = 1024 * 1024;
-    private const int MostCounted = 64, MostFrames = 16, TimeLength = 24;
+    private const int MostCounted = 64, MostLayers = 3, MostFrames = 16, TimeLength = 24;
     private const string TimeFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
 
     private static ErrorLog? _current;
@@ -30,7 +30,9 @@ public sealed partial class ErrorLog
     private readonly Dictionary<(string Stage, string File, int Line, string Cause), int> _seen = [];
     private readonly FileStream _file, _running;
     private readonly string _version;
-    private int _noted;
+    private int _noted, _others;
+    /// <summary>Set when a write was waited for in vain, until one goes through again.</summary>
+    private volatile bool _stuck;
 
     private ErrorLog(FileStream file, FileStream running, string version) => (_file, _running, _version) = (file, running, version);
 
@@ -60,7 +62,8 @@ public sealed partial class ErrorLog
 
     /// <summary>
     /// Notes that something did not work. The stage is one of the names the program has for what it does. The same error
-    /// in the same place is noted the 1st, 10th, 100th time and so on.
+    /// in the same place is noted the 1st, 10th, 100th time and so on; after very many different ones, the new ones are
+    /// counted together (<c>../SPEC.md</c>).
     /// </summary>
     public static void Error<TStage>(TStage stage, Exception error, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
         where TStage : struct, Enum => _current?.Error(Enum.GetName(stage) ?? "Unknown", error, null, file, line);
@@ -72,13 +75,15 @@ public sealed partial class ErrorLog
     /// <summary>The program ends as it should. Without this the next start notes that it was interrupted.</summary>
     public static void End() => _current?.Finish();
 
-    internal static ErrorLog? Open(string folder, Version? version)
+    /// <summary>The question about UAC is a parameter only so that tests can answer it.</summary>
+    internal static ErrorLog? Open(string folder, Version? version, Func<bool>? isRaised = null)
     {
         FileStream? file = null, running = null;
         try
         {
             if (!Path.IsPathFullyQualified(folder)) return null;
-            if (OperatingSystem.IsWindows() && !(OnThisComputer(folder) && !IsRaised())) return null;
+            if (OperatingSystem.IsWindows() && !OnThisComputer(folder)) return null;
+            if ((isRaised ?? IsRaised)()) return null;
             Directory.CreateDirectory(folder);
             var logs = Path.Combine(folder, "Logs");
             if (IsLink(folder)) return null;
@@ -171,16 +176,18 @@ public sealed partial class ErrorLog
         try
         {
             if (error is not null && FirstFailure(error) is var first && (error = first) is null) return;
-            var cause = error is null ? $"0x{code:X8}" : $"{error.GetType()} 0x{error.HResult:X8}";
+            var cause = error is null ? $"0x{code:X8}" : Kinds(error);
             int count;
             var isFull = false;
             lock (_counting)
             {
                 var key = (stage, file, line, cause);
-                count = _seen.GetValueOrDefault(key) + 1;
-                if (count > 1 || _seen.Count < MostCounted) _seen[key] = count;
+                var isOwn = _seen.ContainsKey(key) || _seen.Count < MostCounted;
+                count = isOwn ? _seen[key] = _seen.GetValueOrDefault(key) + 1 : ++_others;
                 if (!IsPowerOfTen(count) || _noted > MostErrors) return;
                 isFull = ++_noted > MostErrors;
+                // A shared count says nothing about this error, so it is not written.
+                if (!isOwn) count = 1;
             }
             if (isFull)
             {
@@ -193,6 +200,18 @@ public sealed partial class ErrorLog
             Write("error", $" stage={Plain(stage)}{place}{(code is null ? "" : $" code=0x{code:X8}")}", error, count > 1 ? $" count={count}" : "");
         }
         catch (Exception) { /* Not even a full disk may turn an error into a crash. */ }
+    }
+
+    /// <summary>
+    /// What makes two exceptions in one place the same: what a line says of each layer, without the calls, and with
+    /// the whole name of the type. Never a message.
+    /// </summary>
+    private static string Kinds(Exception? error)
+    {
+        var kinds = new StringBuilder();
+        for (var depth = 0; depth < MostLayers && error is not null; depth++, error = error.InnerException)
+            kinds.Append(CultureInfo.InvariantCulture, $"{error.GetType()} {error.HResult:X8} {(error as Win32Exception)?.NativeErrorCode};");
+        return kinds.ToString();
     }
 
     private static bool IsPowerOfTen(int count)
@@ -221,11 +240,17 @@ public sealed partial class ErrorLog
         line += Describe(error, MostBytes - 1 - line.Length - after.Length) + after;
         if (line.Length >= MostBytes) line = line[..(MostBytes - 1)];
         var bytes = Encoding.ASCII.GetBytes(line + "\n");
-        // A thread that hangs while it writes must not keep the program from ending.
-        if (!_writing.TryEnter(1000)) return false;
+        // A thread that hangs while it writes must not keep the program from ending, nor, after one wait in vain, hold up
+        // every error that follows. A crash is worth the wait each time.
+        if (!_writing.TryEnter(_stuck && kind != "crash" ? 0 : 1000))
+        {
+            _stuck = true;
+            return false;
+        }
         try
         {
             _file.Write(bytes);
+            _stuck = false;
             return true;
         }
         catch (Exception) { return false; }
@@ -239,7 +264,7 @@ public sealed partial class ErrorLog
     private static string Describe(Exception? error, int room)
     {
         var layers = new List<(string About, List<string> Calls)>();
-        for (var depth = 0; depth < 3 && error is not null; depth++, error = error.InnerException)
+        for (var depth = 0; depth < MostLayers && error is not null; depth++, error = error.InnerException)
         {
             var about = string.Create(CultureInfo.InvariantCulture, $"{(depth == 0 ? " type=" : " inner=")}{Plain(error.GetType().Name)} hr=0x{error.HResult:X8}");
             if (error is Win32Exception windows) about += string.Create(CultureInfo.InvariantCulture, $" win32={windows.NativeErrorCode}");
@@ -276,14 +301,25 @@ public sealed partial class ErrorLog
             {
                 if (trace.GetFrame(i) is not { } frame) continue;
                 // From the runtime, never from the text an exception gives of itself.
-                if (DiagnosticMethodInfo.Create(frame) is { } method)
-                    calls.Add(Plain($"{method.DeclaringTypeName?[(method.DeclaringTypeName.LastIndexOf('.') + 1)..]}.{method.Name}"));
-                else if (frame.GetNativeImageBase() is var image && image != 0 && frame.GetNativeIP() - image is var offset and > 0 && offset <= int.MaxValue)
-                    calls.Add(string.Create(CultureInfo.InvariantCulture, $"{offset:X}"));
+                var method = DiagnosticMethodInfo.Create(frame);
+                if (Call(method?.DeclaringTypeName, method?.Name, frame.GetNativeImageBase(), frame.GetNativeIP()) is { } call)
+                    calls.Add(call);
             }
             return calls;
         }
         catch (Exception) { return []; }
+    }
+
+    /// <summary>
+    /// A call by the name of its method, or, where that cannot be looked up, by its distance from the start of its
+    /// program file.
+    /// </summary>
+    internal static string? Call(string? type, string? method, nint image, nint address)
+    {
+        if (method is not null) return Plain($"{type?[(type.LastIndexOf('.') + 1)..]}.{method}");
+        return image != 0 && address - image is var offset and > 0 && offset <= int.MaxValue
+            ? string.Create(CultureInfo.InvariantCulture, $"{offset:X}")
+            : null;
     }
 
     /// <summary>Our own names are plain. Should one not be, it still cannot break the line.</summary>
@@ -304,13 +340,23 @@ public sealed partial class ErrorLog
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static bool IsRaised()
     {
-        // When Windows does not say, the program counts as raised.
-        const int tokenElevationType = 18, full = 2;
+        if (!OperatingSystem.IsWindows()) return false;
+        const int tokenElevationType = 18;
         using var me = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
-        return GetTokenInformation(me.AccessToken, tokenElevationType, out var type, sizeof(int), out _) == 0 || type == full;
+        var answer = GetTokenInformation(me.AccessToken, tokenElevationType, out var type, sizeof(int), out _);
+        return CountsAsRaised(answer, type);
+    }
+
+    /// <summary>
+    /// Only a token that UAC has raised is full; accounts whose rights are not split have the default kind. When Windows
+    /// does not say, the program counts as raised.
+    /// </summary>
+    internal static bool CountsAsRaised(int answer, int type)
+    {
+        const int full = 2;
+        return answer == 0 || type == full;
     }
 
     [LibraryImport("advapi32")]

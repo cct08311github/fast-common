@@ -60,12 +60,100 @@ fn an_error_that_repeats_is_counted() {
 }
 
 #[test]
+fn errors_beyond_those_counted_on_their_own_share_one_count() {
+    let folder = folder();
+    let log = Log::open(&folder, "1").unwrap();
+    for code in 0..MOST_COUNTED as i32 {
+        log.error("Draw", code.into(), "a.rs", 1);
+    }
+    // One new kind over and over, then many new ones once each: together they are 1000.
+    for _ in 0..50 {
+        log.error("Draw", 1000.into(), "a.rs", 1);
+    }
+    for code in 0..950 {
+        log.error("Draw", (2000 + code).into(), "a.rs", 1);
+    }
+    // One that is counted on its own goes on as before.
+    for _ in 0..9 {
+        log.error("Draw", 0.into(), "a.rs", 1);
+    }
+    let lines = read(&folder);
+    assert_eq!(lines.len(), MOST_COUNTED + 5, "{lines:?}");
+    let shared = &lines[MOST_COUNTED..MOST_COUNTED + 4];
+    assert!(shared.iter().all(|line| !line.contains("count=")), "{shared:?}");
+    assert!(lines[MOST_COUNTED + 4].ends_with("code=0x00000000 count=10"), "{lines:?}");
+}
+
+#[test]
+fn a_program_raised_through_uac_gets_no_log() {
+    let folder = folder().join("tool");
+    for answer in [Ok(true), Err(io::ErrorKind::PermissionDenied.into())] {
+        assert!(Log::open_unless_raised(&folder, "1", || answer).is_err());
+        assert!(!folder.exists());
+    }
+    assert!(Log::open_unless_raised(&folder, "1", || Ok(false)).is_ok());
+}
+
+#[test]
+fn only_the_holder_of_the_mark_puts_the_file_aside() {
+    let folder = folder();
+    let aside = folder.join("Logs/errors.previous.log");
+    let first = Log::open(&folder, "1").unwrap();
+    fs::write(folder.join("Logs/errors.log"), vec![b'\n'; PUT_ASIDE as usize + 1]).unwrap();
+    drop(Log::open(&folder, "1").unwrap());
+    assert!(!aside.exists());
+    first.end();
+    drop(first);
+    drop(Log::open(&folder, "1").unwrap());
+    assert!(aside.exists());
+}
+
+/// The lines that both languages write alike, and those only Rust does (`../../cases/lines.txt`).
+#[test]
+fn lines_are_as_the_shared_sample_has_them() {
+    let mut expected = include_str!("../../cases/lines.txt")
+        .lines()
+        .filter_map(|line| line.strip_prefix("both ").or_else(|| line.strip_prefix("rust ")));
+    let folder = folder();
+    drop(Log::open(&folder, "1.2.3").unwrap());
+    let log = Log::open(&folder, "1.2.3").unwrap();
+    for _ in 0..10 {
+        log.error("Save", 5.into(), "crates/app/src/save.rs", 7);
+    }
+    log.error("Open", io::ErrorKind::InvalidData.into(), "crates/app/src/save.rs", 8);
+    log.crash(|line| {
+        line.word("stage", "Panic");
+        line.place("crates/app/src/save.rs", 9);
+        line.frames([0x1A2B3, 0x1A0F0]);
+    });
+    for _ in 0..1000 {
+        for at in 0..MOST_COUNTED as u32 {
+            log.error("Draw", 1.into(), "a.rs", at);
+        }
+    }
+    let lines = read(&folder);
+    let full = lines.last().unwrap();
+    for line in lines.iter().take(5).chain([full]) {
+        let mut wanted = expected.next().unwrap().replace("{file}", "app/save.rs");
+        if let Some(before) = wanted.strip_suffix("{time}") {
+            let time = line.strip_prefix(before).unwrap_or_else(|| panic!("{line}"));
+            assert!(Stamp::text_of(time.as_bytes()).is_some(), "{line}");
+            wanted = line.clone();
+        }
+        assert_eq!(*line, wanted);
+    }
+    assert_eq!(expected.next(), None);
+}
+
+#[test]
 fn the_file_does_not_grow_without_end() {
     let folder = folder();
     for _ in 0..30 {
         let log = Log::open(&folder, "1").unwrap();
-        for at in 0..1000 {
-            log.error("Draw", 1.into(), "a/rather/long/name/of/a/file/in/src/some/place/that_is_long.rs", at);
+        for _ in 0..1000 {
+            for at in 0..MOST_COUNTED as u32 {
+                log.error("Draw", 1.into(), "a/rather/long/name/of/a/file/in/src/some/place/that_is_long.rs", at);
+            }
         }
         log.crash(|line| line.word("stage", "Panic"));
         let lines = read(&folder);
@@ -212,10 +300,13 @@ fn many_threads_write_whole_lines() {
         for thread in 0..8 {
             let log = &log;
             scope.spawn(move || {
-                for at in 0..20 {
+                // No more different errors than are counted on their own; crashes make up the rest.
+                for at in 0..8 {
                     log.error("Draw", 1.into(), "a.rs", thread * 100 + at);
                 }
-                log.crash(|line| line.word("stage", "Panic"));
+                for _ in 0..13 {
+                    log.crash(|line| line.word("stage", "Panic"));
+                }
             });
         }
     });
@@ -279,7 +370,9 @@ fn links_are_refused() {
 fn a_file_that_another_program_writes_to_is_not_put_aside() {
     let folder = folder();
     let aside = folder.join("Logs/errors.previous.log");
-    let first = Log::open(&folder, "1").unwrap();
+    let mut first = Log::open(&folder, "1").unwrap();
+    // Without the mark, so that the next one gets it and only the open file holds it back.
+    first.running = None;
     (&first.file).write_all(&vec![b'\n'; PUT_ASIDE as usize + 1]).unwrap();
     drop(Log::open(&folder, "1").unwrap());
     assert!(!aside.exists());

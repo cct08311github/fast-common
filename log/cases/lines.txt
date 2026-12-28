@@ -1,0 +1,8 @@
+both version=1.2.3 kind=interrupted previousStart={time}
+both version=1.2.3 kind=error stage=Save at={file}:7 code=0x00000005
+both version=1.2.3 kind=error stage=Save at={file}:7 code=0x00000005 count=10
+rust version=1.2.3 kind=error stage=Open at={file}:8 cause=InvalidData
+rust version=1.2.3 kind=crash stage=Panic at={file}:9 frames=1A2B3,1A0F0
+csharp version=1.2.3 kind=error stage=Open at={file}:8 type=IOException hr=0x80131620 inner=Win32Exception hr=0x80004005 win32=5
+csharp version=1.2.3 kind=crash stage=Unhandled type=InvalidOperationException hr=0x80131509
+both version=1.2.3 kind=full

@@ -139,6 +139,163 @@ public sealed class LogTests
         Assert.All(lines, line => Assert.InRange(25 + line.Length + 1, ErrorLog.MostBytes - Deep.Length, ErrorLog.MostBytes));
     }
 
+    /// <summary>Another code, or another cause further in, is another error. A message makes no difference.</summary>
+    [Fact]
+    public void ErrorsThatDifferInAnyLayerAreCountedApart()
+    {
+        var log = Open();
+        Exception[] errors =
+        [
+            new Win32Exception(5), new Win32Exception(32),
+            new InvalidOperationException("a", new IOException()),
+            new InvalidOperationException("a", new TimeoutException()),
+            new InvalidOperationException("a", new Win32Exception(5)),
+            new InvalidOperationException("a", new Win32Exception(32)),
+            new InvalidOperationException("a", new IOException("a", 1)),
+            new InvalidOperationException("a", new IOException("a", 2)),
+            new InvalidOperationException("a", new IOException("a", new Win32Exception(5))),
+            new InvalidOperationException("a", new IOException("a", new Win32Exception(32))),
+        ];
+        foreach (var error in errors) log.Error("Save", error, null, "a.cs", 1);
+        log.Error("Save", new Win32Exception(5, Secret), null, "a.cs", 1);
+        log.Error("Save", new InvalidOperationException(Secret, new IOException(Secret)), null, "a.cs", 1);
+        log.Close();
+        Assert.Equal(errors.Length, Lines().Length);
+    }
+
+    [Fact]
+    public void ErrorsBeyondThoseCountedOnTheirOwnShareOneCount()
+    {
+        var log = Open();
+        for (var code = 0; code < 64; code++) log.Error("Draw", null, code, "a.cs", 1);
+        // One new kind over and over, then many new ones once each: together they are 1000.
+        for (var i = 0; i < 50; i++) log.Error("Draw", null, 1000, "a.cs", 1);
+        for (var code = 0; code < 950; code++) log.Error("Draw", null, 2000 + code, "a.cs", 1);
+        // One that is counted on its own goes on as before.
+        for (var i = 0; i < 9; i++) log.Error("Draw", null, 0, "a.cs", 1);
+        log.Close();
+        var lines = Lines();
+        Assert.Equal(64 + 5, lines.Length);
+        Assert.All(lines[64..68], line => Assert.DoesNotContain("count=", line));
+        Assert.EndsWith("code=0x00000000 count=10", lines[68]);
+    }
+
+    /// <summary>Holds the lock that writing takes, as a write that hangs does, until disposed of.</summary>
+    private sealed class Hang : IDisposable
+    {
+        private readonly ManualResetEventSlim _held = new(), _release = new();
+        private readonly Thread _thread;
+
+        public Hang(ErrorLog log)
+        {
+            _thread = new Thread(() =>
+            {
+                lock (log.Writing)
+                {
+                    _held.Set();
+                    _release.Wait();
+                }
+            });
+            _thread.Start();
+            _held.Wait();
+        }
+
+        public void Dispose()
+        {
+            _release.Set();
+            _thread.Join();
+        }
+    }
+
+    private static TimeSpan Took(Action action)
+    {
+        var watch = Stopwatch.StartNew();
+        action();
+        return watch.Elapsed;
+    }
+
+    [Fact]
+    public void AfterOneWaitInVainErrorsDoNotWaitUntilAWriteGoesThrough()
+    {
+        var log = Open();
+        var line = 0;
+        void Note() => log.Error("Save", null, 1, "a.cs", ++line);
+        using (new Hang(log))
+        {
+            Note();
+            // Each would take a second if it waited.
+            Assert.InRange(Took(() => { for (var i = 0; i < 30; i++) Note(); }), TimeSpan.Zero, TimeSpan.FromSeconds(15));
+            // A crash still waits.
+            Assert.InRange(Took(() => log.Crash(null)), TimeSpan.FromMilliseconds(900), TimeSpan.MaxValue);
+        }
+        Assert.Empty(Lines());
+        Note();
+        using (new Hang(log))
+            Assert.InRange(Took(Note), TimeSpan.FromMilliseconds(900), TimeSpan.MaxValue);
+        log.Close();
+        Assert.Single(Lines());
+    }
+
+    [Fact]
+    public void AProgramRaisedThroughUacGetsNoLog()
+    {
+        Assert.Null(ErrorLog.Open(_folder, Version, () => true));
+        Assert.Null(ErrorLog.Open(_folder, Version, () => throw new UnauthorizedAccessException()));
+        Assert.False(Directory.Exists(_folder));
+        var log = ErrorLog.Open(_folder, Version, () => false);
+        Assert.NotNull(log);
+        log.Close();
+    }
+
+    /// <summary>The kinds of a token are 1, the default, 2, full, and 3, limited.</summary>
+    [Fact]
+    public void OnlyAFullTokenOrNoAnswerCountsAsRaised()
+    {
+        Assert.True(ErrorLog.CountsAsRaised(1, 2));
+        Assert.True(ErrorLog.CountsAsRaised(0, 1));
+        Assert.False(ErrorLog.CountsAsRaised(1, 1));
+        Assert.False(ErrorLog.CountsAsRaised(1, 3));
+    }
+
+    /// <summary>A program compiled ahead of time may not know the name of a method.</summary>
+    [Fact]
+    public void ACallWithoutANameIsNotedByItsPlace()
+    {
+        Assert.Equal("Type.Method", ErrorLog.Call("Some.Name.Type", "Method", 0x1000, 0x2A2B));
+        Assert.Equal("1A2B", ErrorLog.Call(null, null, 0x1000, 0x2A2B));
+        Assert.Null(ErrorLog.Call(null, null, 0, 0x2A2B));
+        Assert.Null(ErrorLog.Call(null, null, 0x1000, 0x1000));
+        Assert.Null(ErrorLog.Call(null, null, 0x2000, 0x1000));
+    }
+
+    /// <summary>The lines that both languages write alike, and those only C# does (<c>../cases/lines.txt</c>).</summary>
+    [Fact]
+    public void LinesAreAsTheSharedSampleHasThem()
+    {
+        var expected = File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "lines.txt"))
+            .Where(line => line.StartsWith("both ", StringComparison.Ordinal) || line.StartsWith("csharp ", StringComparison.Ordinal))
+            .Select(line => line[(line.IndexOf(' ') + 1)..].Replace("{file}", "Save.cs"))
+            .ToArray();
+        Open().Close();
+        var log = Open();
+        const string file = "/app/src/Save.cs";
+        for (var i = 0; i < 10; i++) log.Error("Save", null, 5, file, 7);
+        log.Error("Open", new IOException(Secret, new Win32Exception(5, Secret)), null, file, 8);
+        log.Crash(new InvalidOperationException(Secret));
+        for (var repeat = 0; repeat < 1000; repeat++)
+            for (var line = 0; line < 64; line++) log.Error("Draw", null, 1, "a.cs", line);
+        log.Close();
+        var lines = Lines();
+        string[] compared = [.. lines[..5], lines[^1]];
+        Assert.Equal(expected.Length, compared.Length);
+        foreach (var (wanted, line) in expected.Zip(compared))
+        {
+            if (wanted.EndsWith("{time}", StringComparison.Ordinal))
+                Assert.Matches("^" + System.Text.RegularExpressions.Regex.Escape(wanted[..^6]) + @"20\d\d-\d\d-\d\dT[\d:.]{12}Z$", line);
+            else Assert.Equal(wanted, line);
+        }
+    }
+
     [Theory]
     [InlineData("half a line", "half a line\n")]
     [InlineData("a line\n", "a line\n")]
@@ -194,7 +351,10 @@ public sealed class LogTests
         for (var run = 0; run < 12; run++)
         {
             var log = Open();
-            for (var line = 0; line < 1000; line++) log.Error(new string('a', 2000), null, 1, "a.cs", line);
+            // Different errors beyond those counted on their own share a count, so the volume comes from repeats.
+            var stage = new string('a', 2000);
+            for (var repeat = 0; repeat < 1000; repeat++)
+                for (var line = 0; line < 64; line++) log.Error(stage, null, 1, "a.cs", line);
             log.Crash(new InvalidOperationException(Secret));
             log.Close();
             Assert.Equal(["version=1.2.3 kind=full", "version=1.2.3 kind=crash stage=Unhandled type=InvalidOperationException hr=0x80131509"], Lines()[^2..]);
@@ -255,10 +415,16 @@ public sealed class LogTests
     public void ManyThreadsWriteWholeLines()
     {
         var log = Open();
-        Parallel.For(0, 160, i => log.Error("Draw", null, 1, "a.cs", i));
+        // No more different errors than are counted on their own; crashes make up the rest.
+        Parallel.For(0, 160, i =>
+        {
+            if (i < 64) log.Error("Draw", null, 1, "a.cs", i);
+            else log.Crash(null);
+        });
         log.Close();
-        Assert.Equal(160, Lines().Distinct().Count());
-        Assert.All(Lines(), line => Assert.Matches(@"^version=1\.2\.3 kind=error stage=Draw at=a\.cs:\d+ code=0x00000001$", line));
+        Assert.Equal(160, Lines().Length);
+        Assert.Equal(65, Lines().Distinct().Count());
+        Assert.All(Lines(), line => Assert.Matches(@"^version=1\.2\.3 kind=(error stage=Draw at=a\.cs:\d+ code=0x00000001|crash stage=Unhandled)$", line));
     }
 
     [Fact]

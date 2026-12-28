@@ -25,7 +25,7 @@ const PUT_ASIDE: u64 = 128 * 1024;
 const TOO_LARGE: u64 = 1024 * 1024;
 /// How many errors one run may note. Crashes always are.
 const MOST_ERRORS: u32 = 200;
-/// How many different errors are counted, instead of noted each time.
+/// How many different errors are counted each on their own. Those after them share one count.
 const MOST_COUNTED: usize = 64;
 
 /// What is known about an error besides where it happened.
@@ -92,6 +92,14 @@ impl From<io::ErrorKind> for Cause {
 
 type Seen = (&'static str, &'static str, u32, Cause, u32);
 
+#[derive(Default)]
+struct Counts {
+    seen: Vec<Seen>,
+    /// How often an error came that found no room among those counted on their own.
+    others: u32,
+    noted: u32,
+}
+
 struct Log {
     /// Open for as long as the program runs, so that a crash has nothing to look for. Each line is one append.
     file: File,
@@ -100,7 +108,7 @@ struct Log {
     version: &'static str,
     #[cfg(windows)]
     image: windows::Image,
-    seen: Mutex<(Vec<Seen>, u32)>,
+    counts: Mutex<Counts>,
 }
 
 static LOG: OnceLock<Log> = OnceLock::new();
@@ -172,7 +180,8 @@ fn fault_calls() {
 }
 
 /// Notes that something did not work, in a stage named in the program, such as `Save`. The same error in the same place
-/// is noted the 1st, 10th, 100th time and so on.
+/// is noted the 1st, 10th, 100th time and so on; after very many different ones, the new ones are counted together
+/// (`../SPEC.md`).
 #[track_caller]
 pub fn error(stage: &'static str, cause: impl Into<Cause>) {
     let at = Location::caller();
@@ -190,11 +199,23 @@ pub fn end() {
 
 impl Log {
     fn open(folder: &Path, version: &'static str) -> io::Result<Self> {
+        Self::open_unless_raised(folder, version, is_raised)
+    }
+
+    /// The question is a parameter only so that tests can answer it.
+    fn open_unless_raised(
+        folder: &Path,
+        version: &'static str,
+        is_raised: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<Self> {
         if !folder.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         #[cfg(windows)]
         windows::check(folder)?;
+        if is_raised()? {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         fs::create_dir_all(folder)?;
         real_folder(folder)?;
         let folder = &folder.join("Logs");
@@ -204,7 +225,12 @@ impl Log {
         }
 
         let path = folder.join("errors.log");
-        if fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE) && is_unused(&path) {
+        let running = open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok();
+        // Whoever holds the mark looks after the files. Two that start at once could otherwise both put the file aside,
+        // the second one over what the first one had just kept. The lock lasts as long as the file is open.
+        let is_another_first = running.as_ref().is_some_and(|mark| mark.try_lock().is_err());
+        let is_large = || fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE);
+        if !is_another_first && is_large() && is_unused(&path) {
             // If it fails, the next start tries again.
             let _ = fs::rename(&path, folder.join("errors.previous.log"));
         }
@@ -219,22 +245,20 @@ impl Log {
         }
         let log = Log {
             file,
-            running: open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok(),
+            running: running.filter(|_| !is_another_first),
             version,
             #[cfg(windows)]
             image: windows::Image::of_program(),
             // Room for all of it now: `error` is also called when no memory is left.
-            seen: Mutex::new((Vec::with_capacity(MOST_COUNTED), noted)),
+            counts: Mutex::new(Counts { seen: Vec::with_capacity(MOST_COUNTED), others: 0, noted }),
         };
         Ok(log.begin())
     }
 
-    /// Looks at how the last run ended, unless another one still goes on.
+    /// Looks at how the last run ended. Without the mark, which another one that still goes on may hold, there is
+    /// nothing to look at.
     fn begin(mut self) -> Self {
-        let Some(mut running) = self.running.take_if(|file| file.try_lock().is_ok()) else {
-            self.running = None;
-            return self;
-        };
+        let Some(mut running) = self.running.take() else { return self };
         let mut before = Vec::new();
         let is_read = (&running).take(64).read_to_end(&mut before).is_ok();
         if is_read && !before.is_empty() {
@@ -266,31 +290,37 @@ impl Log {
 
     fn error(&self, stage: &'static str, cause: Cause, file: &'static str, at: u32) {
         let count = {
-            let Ok(mut seen) = self.seen.lock() else { return };
-            let (list, noted) = &mut *seen;
-            let known = list.iter_mut().find(|s| (s.0, s.1, s.2, s.3) == (stage, file, at, cause));
-            let count = match known {
+            let Ok(mut counts) = self.counts.lock() else { return };
+            let Counts { seen, others, noted } = &mut *counts;
+            let is_room = seen.len() < MOST_COUNTED;
+            let known = seen.iter_mut().find(|s| (s.0, s.1, s.2, s.3) == (stage, file, at, cause));
+            // The count of its own, or none for one of those that share theirs.
+            let own = match known {
                 Some(known) => {
                     known.4 = known.4.saturating_add(1);
-                    known.4
+                    Some(known.4)
                 }
-                None => {
-                    if list.len() < MOST_COUNTED {
-                        list.push((stage, file, at, cause, 1));
-                    }
-                    1
+                None if is_room => {
+                    seen.push((stage, file, at, cause, 1));
+                    Some(1)
                 }
+                None => None,
             };
+            let count = own.unwrap_or_else(|| {
+                *others = others.saturating_add(1);
+                *others
+            });
             if !is_power_of_ten(count) || *noted > MOST_ERRORS {
                 return;
             }
             *noted += 1;
             if *noted > MOST_ERRORS {
-                drop(seen);
+                drop(counts);
                 self.write("full", |_| {});
                 return;
             }
-            count
+            // A shared count says nothing about this error, so it is not written.
+            own.unwrap_or(1)
         };
         self.write("error", |line| {
             line.word("stage", stage);
@@ -323,6 +353,15 @@ fn last_byte(path: &Path) -> io::Result<u8> {
     let mut byte = [0];
     file.read_exact(&mut byte)?;
     Ok(byte[0])
+}
+
+#[cfg(windows)]
+use windows::is_raised;
+
+/// Only for tests: no tool runs elsewhere.
+#[cfg(not(windows))]
+fn is_raised() -> io::Result<bool> {
+    Ok(false)
 }
 
 fn is_power_of_ten(mut count: u32) -> bool {

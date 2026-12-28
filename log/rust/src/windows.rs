@@ -23,7 +23,7 @@ use windows_sys::Win32::System::WindowsProgramming::DRIVE_REMOTE;
 
 use crate::line::MOST_CALLS;
 
-/// Neither a program raised through UAC nor a folder on a server. Both checks need no access to the folder.
+/// No folder on a server. Needs no access to the folder.
 pub fn check(folder: &Path) -> io::Result<()> {
     let Some(Component::Prefix(prefix)) = folder.components().next() else {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -33,7 +33,7 @@ pub fn check(folder: &Path) -> io::Result<()> {
     };
     let drive = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: the text ends in zero and lives through the call.
-    if unsafe { GetDriveTypeW(drive.as_ptr()) } == DRIVE_REMOTE || is_raised()? {
+    if unsafe { GetDriveTypeW(drive.as_ptr()) } == DRIVE_REMOTE {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     if folder.as_os_str().encode_wide().any(|unit| unit == 0) {
@@ -42,7 +42,8 @@ pub fn check(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn is_raised() -> io::Result<bool> {
+/// Whether the program was raised through UAC.
+pub fn is_raised() -> io::Result<bool> {
     let mut token = null_mut();
     // SAFETY: the handle of this process needs no closing; the one Windows gives us is owned below.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -57,10 +58,15 @@ fn is_raised() -> io::Result<bool> {
         GetTokenInformation(token.as_raw_handle(), TokenElevationType, (&raw mut kind).cast(), size, &mut 0) != 0
     };
     if is_known {
-        Ok(kind == TokenElevationTypeFull)
+        Ok(is_full(kind))
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Only a token that UAC has raised is full. Accounts whose rights are not split have the default kind.
+fn is_full(kind: TOKEN_ELEVATION_TYPE) -> bool {
+    kind == TokenElevationTypeFull
 }
 
 /// Where the program lies in memory. Addresses differ from run to run; the distance from its start does not.
@@ -123,5 +129,18 @@ unsafe extern "system" fn on_fault(about: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the function that was there before, with what Windows gave us.
         Some(Some(before)) => unsafe { before(about) },
         _ => EXCEPTION_CONTINUE_SEARCH,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::{TokenElevationTypeDefault, TokenElevationTypeLimited};
+
+    #[test]
+    fn only_a_full_token_counts_as_raised() {
+        assert!(is_full(TokenElevationTypeFull));
+        assert!(!is_full(TokenElevationTypeDefault));
+        assert!(!is_full(TokenElevationTypeLimited));
     }
 }
