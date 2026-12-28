@@ -763,6 +763,90 @@ class Push(Repository):
         # The name is read whole and alone, so that an exception for it still holds.
         self.assertNotIn("author: e.docx", said)
 
+    def test_office_properties_under_any_prefix(self):
+        fields = ("creator", "initial-creator", "lastModifiedBy", "Company", "Manager")
+        parts = {}
+        for number, field in enumerate(fields):
+            parts[f"a{number}.docx"] = ("docProps/core.xml", f"<a:{field}>王小明</a:{field}>")
+            parts[f"b{number}.docx"] = ("docProps/app.xml", f'<{field} x="1">王小明</{field}>')
+            parts[f"c{number}.odt"] = ("meta.xml", f"<x.y-z:{field}>王小明</x.y-z:{field}>")
+        parts["d.xlsx"] = ("xl/comments1.xml", "<x.y:author>王小明</x.y:author>")
+        parts["e.pptx"] = ("ppt/commentAuthors.xml", '<x.y:cmAuthor name="王小明"/>')
+        for name, (part, text) in parts.items():
+            self.package(name, {part: text})
+        # In the content of a document such a name may mean anything.
+        self.package("content.docx", {"word/document.xml": "<m:Manager>王小明</m:Manager><creator>王小明</creator>"})
+        self.commit({})
+        said = self.refused("author: a0.docx")
+        for name in parts:
+            self.assertIn(f"public-check: author: {name}\n", said)
+        self.assertNotIn("content.docx", said)
+
+    def test_the_letters_of_an_author_in_the_text_name_nobody(self):
+        forms = {
+            "text": '<w:t>author = "x" and userName="y"</w:t>',
+            "escaped": '<w:t>&lt;w:comment author="x"&gt;</w:t>',
+            "section": '<w:t><![CDATA[author="x"]]></w:t>',
+            "tag in a section": '<w:t><![CDATA[<a author="x">]]></w:t>',
+            "value": """<a descr='author="x"'/>""",
+        }
+        for number, form in enumerate(forms.values()):
+            self.package(f"{number}.docx", {"word/document.xml": form})
+        self.commit({})
+        self.passes()
+        self.package("revisions.xlsx", {"xl/revisions/revisionHeaders.xml": '<header userName="王小明"/>'})
+        self.commit({})
+        self.refused("author: revisions.xlsx")
+
+    def test_the_names_and_namespaces_of_office_xml(self):
+        name, host = PERSON.split("@")
+        cases = {
+            "namespace": ('<a xmlns:p="urn:{}:x"/>', "private-term 1", "Zorblax"),
+            "default namespace": ('<a xmlns="http://ns/{}"/>', "private-term 1", "Zorblax"),
+            "element": ("<a><{}/></a>", "private-term 1", "Zorblax"),
+            "end of an element": ("<a></{}>", "private-term 1", "Zorblax"),
+            "prefix": ('<{}:a b="1"/>', "private-term 1", "Zorblax"),
+            "attribute": ('<a {}="1"/>', "private-term 1", "Zorblax"),
+            "address": (f'<a xmlns="mailto:{name}&#64;{host}"/>', "email", ""),
+            "host": ('<a xmlns="http://' + HOST + '/ns"/>', "private-host", ""),
+        }
+        for case, (form, rule, term) in cases.items():
+            with self.subTest(case), self.undone():
+                self.package("a.docx", {"word/document.xml": form.replace("{}", term)})
+                self.commit({})
+                said = self.refused(f"{rule}: a.docx!word/document.xml:1", FAST_PRIVATE_TERMS=term)
+                self.assertNotIn("Zorblax", said)
+                self.assertEqual(said.count(f"public-check: {rule}"), 1, said)
+        # The line is that of the tag, and what another search has found is not said again.
+        self.package("a.docx", {"word/document.xml": '<a\n b="Zorblax">\n<c>\n</c><Zorblax/></a>'})
+        self.commit({})
+        said = self.refused("private-term 1: a.docx!word/document.xml:4", FAST_PRIVATE_TERMS="Zorblax")
+        self.assertEqual(said.count("public-check: private-term"), 2, said)
+        self.back()
+        usual = (
+            '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:o="urn:schemas-microsoft-com:office:office" '
+            'xmlns:x="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><w:body/></w:document>'
+        )
+        self.package("a.docx", {"word/document.xml": usual})
+        self.commit({})
+        self.passes(FAST_PRIVATE_TERMS="Zorblax")
+
+    def test_a_name_that_ends_in_a_space(self):
+        """It is the last that Git lists. Made without a work tree, as not every system has such a file."""
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo, input=SAMPLE.encode(), capture_output=True, check=True)
+        entry = f"100644 blob {blob.stdout.decode().strip()}\tzz \n".encode()
+        tree = subprocess.run(["git", "mktree"], cwd=self.repo, input=entry, capture_output=True, check=True)
+        made = self.git("commit-tree", "-p", "HEAD", "-m", "m", tree.stdout.decode().strip()).stdout.decode().strip()
+        said = self.refused("secret: zz :1", f"{made}:refs/heads/new")
+        self.assertNotIn("secret: zz:1", said)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no folder whose name ends in a space")
+    def test_a_folder_that_ends_in_a_space(self):
+        self.repo = self.repo.rename(self.place / "repo ")
+        code, said = self.run_check("tree")
+        self.assertEqual(code, 0, said)
+
     def test_office_values_in_other_shapes(self):
         cases = {
             "space": '<a Target = "{}"/>',
@@ -791,10 +875,14 @@ class Push(Repository):
             "author='" * 50_000 + 'author="' * 50_000,
             "<a" + " " * 200_000 + "b" + " " * 200_000,
             "<" + '""' * 200_000,
+            "<a " + "b" * 400_000 + ">",
+            "<" + "a:" * 200_000 + ">",
+            "<a>\n" * 100_000,
         )
         for number, form in enumerate(forms):
             self.package(f"{number}.docx", {"word/document.xml": form})
         self.commit({})
+        self.package("properties.docx", {"docProps/core.xml": "<a:creator " * 40_000 + "<" + "a." * 200_000})
         start = time.monotonic()
         # Some of these do name an author, so only the time counts here.
         self.push()
@@ -1005,6 +1093,14 @@ class Boundaries(unittest.TestCase):
     def test_a_drive_with_a_chinese_name(self):
         self.found("home-folder", "/Vol" + "umes/備份碟")
         self.found("home-folder", "/Vol" + "umes/Backup")
+        self.found("home-folder", "file:///Vol" + "umes/Backup")
+
+    def test_the_volumes_of_a_web_address(self):
+        for before in ("https://host.example", "https://host.example/api", "http://localhost:8080", "/v1.", "my-", "a_"):
+            self.not_found("home-folder", before + "/vol" + "umes/12")
+        # The whole name is found, as an exception has to cover it.
+        found = check.RULES["home-folder"].search("see /Vol" + "umes/Backup-2.old/x")
+        self.assertEqual(found[0], "/Vol" + "umes/Backup-2.old")
 
 
 class Output(Repository):

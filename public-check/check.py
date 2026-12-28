@@ -70,7 +70,8 @@ RULES = {
     "home-folder": re.compile(
         r"(?<![A-Za-z0-9_.])/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
         r"|(?<![A-Za-z0-9_.])(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
-        r"|/Volumes/[^\W_]"
+        # The boundary leaves the path of a web address alone.
+        r"|(?<![A-Za-z0-9_.-])/Volumes/[^\W_][\w.-]*"
         r"|(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\\/\s\"'`<>|*?{}$%]+",
         re.I,
     ),
@@ -88,11 +89,18 @@ ATTRIBUTES = r"""[^<>"']*(?:(?:"[^"<]*"|'[^'<]*')[^<>"']*)*"""
 VALUE = r"""\s*=\s*(?:"([^"<]+)"|'([^'<]+)')"""
 OFFICE_PERSON = re.compile(
     rf"<(?:dc:creator|meta:initial-creator|cp:lastModifiedBy|Company|Manager)(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<"
-    rf"|<(?:\w+:)?author(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<"
-    rf"|\b(?:author|userName){VALUE}"
-    # The people of comments, in Excel and PowerPoint.
-    rf"|<(?:\w+:)?(?:person|cmAuthor|author)\s{ATTRIBUTES}(?<=\s)(?:displayName|name){VALUE}", re.I
+    rf"|<(?:[\w.-]+:)?author(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<", re.I
 )
+# A file of properties may give their namespaces any prefix, or none. Elsewhere such a name may be of the content.
+PROPERTY_PART = re.compile(r"(?:^|/)(?:docProps/[^/]+|meta\.xml)$", re.I)
+OFFICE_PROPERTY = re.compile(
+    rf"<(?:[\w.-]+:)?(?:creator|initial-creator|lastModifiedBy|Company|Manager)(?:\s{ATTRIBUTES})?>\s*([^<\s][^<]*)<", re.I
+)
+# One attribute of a tag. Only from where its name begins, so that a long word takes no longer.
+NAMED_ATTRIBUTE = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
+AUTHOR_ATTRIBUTE = re.compile(r"(?:^|[:.-])(?:author|userName)$", re.I)
+# The people of comments, in Excel and PowerPoint.
+PERSON_TAG = re.compile(r"<(?:[\w.-]+:)?(?:person|cmAuthor|author)\s", re.I)
 ATTRIBUTE = re.compile(r"""\s(?!xmlns)[\w:.-]+\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 # Every repeat has a bound, so that no file takes long. The end is not asked for: a longer author is one as well.
 PDF_PERSON = re.compile(
@@ -135,8 +143,8 @@ class Git:
 
     def text(self, *arguments, check=True, given=None):
         out = self.run(*arguments, check=check, given=given)
-        # A name need not be UTF-8, and its bytes are wanted again.
-        return None if out is None else out.decode("utf-8", "surrogateescape").strip()
+        # A name need not be UTF-8, and its bytes are wanted again. It may end in a space, so only the line end goes.
+        return None if out is None else out.decode("utf-8", "surrogateescape").removesuffix("\n")
 
     def has(self, name):
         return self.run("cat-file", "-e", f"{name}^{{commit}}", check=False) is not None
@@ -378,13 +386,16 @@ class Check:
                     for text in decoded(package.read(part))[0]:
                         # As it stands, and with what CDATA holds written the usual way.
                         for form in dict.fromkeys((text, without_cdata(text))):
-                            self.xml(form, path, shown, place)
+                            self.xml(form, path, shown, place, PROPERTY_PART.search(part.filename))
         except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError, RuntimeError, EOFError, OSError, ValueError):
             self.report("unreadable", shown)
 
-    def xml(self, text, path, shown, place):
-        for match in OFFICE_PERSON.finditer(text):
-            self.author(html.unescape(next(filter(None, match.groups()))), path, shown)
+    def xml(self, text, path, shown, place, properties):
+        for pattern in (OFFICE_PERSON, OFFICE_PROPERTY) if properties else (OFFICE_PERSON,):
+            for match in pattern.finditer(text):
+                self.author(html.unescape(next(filter(None, match.groups()))), path, shown)
+        for name in attribute_authors(text):
+            self.author(html.unescape(name), path, shown)
         # Word splits a sentence over many elements, and cells of a table must not run into one word.
         # A space, not a line end, so that both give a finding the same line.
         # Taking the tags away takes comments and processing instructions with them, so those are read on their own too.
@@ -394,6 +405,7 @@ class Check:
         # Links, names of pictures and the like.
         values = "\n".join(double or single for double, single in ATTRIBUTE.findall(text))
         self.text(html.unescape(values), path, f"{place} attribute")
+        self.text(html.unescape(markup(text)), path, place)
 
     def header(self, content, kind, name):
         """A commit or an annotated tag."""
@@ -518,6 +530,34 @@ def asides(text):
         inside += [" ", "\n" * before.count("\n"), text[opened.end() : end]]
         at = end + len(closing)
     return "".join([*outside, text[at:]]), "".join(inside)
+
+
+def attribute_authors(text):
+    """The authors that the tags name. The same letters in the text of a document name nobody."""
+    for tag in TAG.finditer(without_cdata(text)):
+        if tag[0].startswith(("<!", "<?")):
+            continue
+        person = PERSON_TAG.match(tag[0])
+        for name, double, single in NAMED_ATTRIBUTE.findall(tag[0]):
+            if AUTHOR_ATTRIBUTE.search(name) or person and name.lower() in ("displayname", "name"):
+                yield double or single
+
+
+def without_value(attribute):
+    value = 1 if attribute[1] is not None else 2
+    before = attribute[0][: attribute.start(value) - attribute.start()]
+    return before + "\n" * attribute[value].count("\n") + attribute[0][-1]
+
+
+def markup(text):
+    """What only the tags say: names of elements and attributes and the addresses of namespaces. The text and
+    the other values are searched on their own, as are comments and instructions. Each tag stays on its line."""
+    pieces, at = [], 0
+    for tag in TAG.finditer(text):
+        if not tag[0].startswith(("<!--", "<?")):
+            pieces += ["\n" * text.count("\n", at, tag.start()), ATTRIBUTE.sub(without_value, tag[0])]
+            at = tag.end()
+    return "".join(pieces)
 
 
 def restored(escape):
