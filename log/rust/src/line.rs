@@ -176,7 +176,8 @@ fn short(path: &str) -> (&str, &str) {
         let (before, after) = (&whole[..at], &whole[at + 3..]);
         if after.starts_with(is_slash) && before.ends_with(is_slash) {
             let before = before.trim_end_matches(is_slash);
-            let mut folders = before.rsplit(is_slash);
+            // Two separators in a row name no folder between them.
+            let mut folders = before.rsplit(is_slash).filter(|folder| !folder.is_empty());
             let part = folders.next().unwrap_or_default();
             let above = folders.next().unwrap_or_default();
             if is_absolute && ["home", "users"].iter().any(|all| above.eq_ignore_ascii_case(all)) {
@@ -248,6 +249,8 @@ mod tests {
         assert_eq!(place(r"C:\Users\someone\src\win\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place(r"d:\USERS\someone\src\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place("/home/someone/app/src/main.rs"), " at=app/main.rs:12\n");
+        assert_eq!(place("/home//someone/src/main.rs"), " at=main.rs:12\n");
+        assert_eq!(place(r"C:\Users\\someone\src\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place("src/main.rs"), " at=main.rs:12\n");
         assert_eq!(place("a\nb c.rs"), " at=a?b?c.rs:12\n");
     }

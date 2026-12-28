@@ -12,18 +12,18 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
-    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
-    NO_MULTIPLE_TRUSTEE, SDDL_REVISION_1, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    GetSecurityInfo, SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, NO_MULTIPLE_TRUSTEE,
+    SDDL_REVISION_1, SE_FILE_OBJECT, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile};
 use windows_sys::Win32::Security::{
     AccessCheck, DuplicateTokenEx, EqualSid, FreeSid, GetAce, GetTokenInformation, SecurityIdentification,
     TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIsAppContainer, TokenUser, ACCESS_ALLOWED_ACE,
-    ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, INHERIT_ONLY_ACE, NO_PROPAGATE_INHERIT_ACE,
-    OBJECT_INHERIT_ACE, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_APPCONTAINER_INFORMATION,
-    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
+    ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, INHERITED_ACE, INHERIT_ONLY_ACE,
+    NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
+use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
@@ -53,6 +53,20 @@ pub const MITIGATIONS: u64 = 0x1 // Data is never run, with the old exceptions s
     | 1 << 52 // No libraries from the network,
     | 1 << 56 // none written by programs with few rights,
     | 1 << 60; // and those of Windows first.
+
+/// Why a folder gets no right.
+#[derive(Debug)]
+pub enum Refused {
+    /// It is not a folder that may be opened to a container.
+    NotOwn,
+    Failed(Code),
+}
+
+impl From<Code> for Refused {
+    fn from(code: Code) -> Self {
+        Self::Failed(code)
+    }
+}
 
 /// The identity of a container. It follows from the name alone.
 pub struct Container(PSID);
@@ -101,20 +115,27 @@ impl Container {
         self.0
     }
 
-    /// Lets programs in this container read a folder and what is in it, unless they already may.
-    pub fn may_read(&self, folder: &[u16], strict: bool) -> Result<(), Code> {
+    /// Lets programs in this container read a folder and what is in it, unless they already may. `open` gives the folder
+    /// with these rights, after it has made sure that it may be opened to a container; its rules are read and written
+    /// through that handle, so another folder that takes its place on the path gets nothing.
+    pub fn may_read(&self, open: impl Fn(u32) -> Result<OwnedHandle, Refused>, strict: bool) -> Result<(), Refused> {
         // Windows opens the folders of programs to all containers, and there this program may not change anything.
         let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
+        let read = |access| {
+            let folder = open(access)?;
+            let rules = Rules::of(&folder)?;
+            Ok::<_, Refused>((folder, rules))
+        };
         // Without a turn first: what needs no change needs no waiting for one.
-        if Rules::of(folder)?.suffice(self.0, all.0)? {
+        if read(READ_CONTROL)?.1.suffice(self.0, all.0)? {
             return Ok(());
         }
         let _turn = Turn::take()?;
         // Read again: another program may have changed them in the meantime.
-        let rules = Rules::of(folder)?;
-        if rules.suffice(self.0, all.0)? {
+        if read(READ_CONTROL)?.1.suffice(self.0, all.0)? {
             return Ok(());
         }
+        let (folder, rules) = read(READ_CONTROL | WRITE_DAC)?;
         let entry = EXPLICIT_ACCESS_W {
             grfAccessPermissions: READ,
             grfAccessMode: GRANT_ACCESS,
@@ -131,10 +152,10 @@ impl Container {
         // SAFETY: one entry, and Windows allocates the new list.
         done(unsafe { SetEntriesInAclW(1, &entry, rules.list, &mut wider) })?;
         let wider = Local(wider.cast());
-        // SAFETY: the name ends with a zero, and the list is alive.
+        // SAFETY: the handle is open, and the list is alive.
         done(unsafe {
-            SetNamedSecurityInfoW(
-                folder.as_ptr(),
+            SetSecurityInfo(
+                raw(&folder),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 null_mut(),
@@ -142,7 +163,8 @@ impl Container {
                 wider.0.cast(),
                 null(),
             )
-        })
+        })?;
+        Ok(())
     }
 }
 
@@ -161,12 +183,12 @@ struct Rules {
 }
 
 impl Rules {
-    fn of(folder: &[u16]) -> Result<Self, Code> {
+    fn of(folder: &OwnedHandle) -> Result<Self, Code> {
         let (mut descriptor, mut list) = (null_mut(), null_mut());
-        // SAFETY: the name ends with a zero, and Windows fills in the pointers.
+        // SAFETY: the handle is open, and Windows fills in the pointers.
         done(unsafe {
-            GetNamedSecurityInfoW(
-                folder.as_ptr(),
+            GetSecurityInfo(
+                raw(folder),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 null_mut(),
@@ -245,7 +267,8 @@ const ANY_READ: u32 = GENERIC_READ | GENERIC_EXECUTE;
 
 /// Whether the container may already read the folder itself and everything in it, through its own identity or the group
 /// `all`. One rule may give one part and another the rest. A rule that refuses either of them means no. One that refuses
-/// the container itself is ERROR_ACCESS_DENIED: granting it the right would take that refusal away.
+/// the container itself is ERROR_ACCESS_DENIED: granting it the right would take that refusal away. So is one that was
+/// set on this folder and refuses `all` the folder itself: it would still hold after granting the right.
 fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, Code> {
     let (mut folder, mut files, mut folders, mut refused) = (false, false, false, false);
     // SAFETY: a list that Windows has given us.
@@ -271,12 +294,14 @@ fn reads_already(rules: *const ACL, container: PSID, all: PSID) -> Result<bool, 
         }
         if denies {
             if mask & (READ | ANY_READ | GENERIC_ALL) != 0 {
-                if own {
+                let flags = u32::from(header.AceFlags);
+                // One from further up gives way to what is set here.
+                if own || flags & (INHERITED_ACE | INHERIT_ONLY_ACE) == 0 {
                     return Err(ERROR_ACCESS_DENIED);
                 }
                 refused = true;
             }
-        } else if mask & READ == READ || mask & ANY_READ == ANY_READ {
+        } else if mask & READ == READ || mask & ANY_READ == ANY_READ || mask & GENERIC_ALL != 0 {
             let flags = u32::from(header.AceFlags);
             folder |= flags & INHERIT_ONLY_ACE == 0;
             // Otherwise it stops at what is directly inside.
@@ -508,6 +533,10 @@ mod tests {
             ] {
                 assert_eq!(ask(&part), Ok(false), "{part}");
             }
+            // Full control, as Windows or a person may write it.
+            for full in ["GA", "FA"] {
+                assert_eq!(ask(&format!("(A;OICI;{full};;;{who})")), Ok(true), "{full}");
+            }
         }
         assert_eq!(ask("(A;OICI;FRFX;;;WD)"), Ok(false));
     }
@@ -515,7 +544,10 @@ mod tests {
     #[test]
     fn a_refusal_is_not_passed_over() {
         let both = format!("(A;OICI;FRFX;;;{OWN})(A;OICI;FRFX;;;{ALL})");
-        assert_eq!(ask(&format!("(D;;FR;;;{ALL}){both}")), Ok(false));
+        // Set here, it cannot be overruled; from further up, it can.
+        assert_eq!(ask(&format!("(D;;FR;;;{ALL}){both}")), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(ask(&format!("(D;OICI;GA;;;{ALL}){both}")), Err(ERROR_ACCESS_DENIED));
+        assert_eq!(ask(&format!("{both}(D;ID;FR;;;{ALL})")), Ok(false));
         assert_eq!(ask(&format!("(D;OICIIO;GR;;;{ALL}){both}")), Ok(false));
         assert_eq!(ask(&format!("(D;;FR;;;{OWN}){both}")), Err(ERROR_ACCESS_DENIED));
         assert_eq!(ask(&format!("(D;;FR;;;WD){both}")), Ok(true));

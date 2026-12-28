@@ -77,7 +77,13 @@ public sealed class IsolatedTests
     {
         using var release = new ManualResetEventSlim();
         using var stop = new CancellationTokenSource();
-        var talk = reader.Talk((_, _) => release.Wait(Ample) ? "made" : null, Ample, stop.Token);
+        var talking = new TaskCompletionSource();
+        var talk = reader.Talk((_, _) =>
+        {
+            talking.SetResult();
+            return release.Wait(Ample) ? "made" : null;
+        }, Ample, stop.Token);
+        await talking.Task.WaitAsync(Ample);
         reader.Dispose();
         // This runs what the timer runs, but here an exception is seen.
         stop.Cancel();
@@ -92,14 +98,31 @@ public sealed class IsolatedTests
         using var held = new AnonymousPipeServerStream(PipeDirection.In);
         var field = typeof(Isolated).GetField("_output", BindingFlags.NonPublic | BindingFlags.Instance)!;
         using var real = (FileStream)field.GetValue(reader)!;
-        field.SetValue(reader, new FileStream(new SafeFileHandle(held.SafePipeHandle.DangerousGetHandle(), false), FileAccess.Read, 0));
+        // The stream owns the reading end from here on, so it stays open for as long as something reads from it.
+        var reading = new SafeFileHandle(held.SafePipeHandle.DangerousGetHandle(), true);
+        held.SafePipeHandle.SetHandleAsInvalid();
+        field.SetValue(reader, new FileStream(reading, FileAccess.Read, 0));
         using var stop = new CancellationTokenSource();
-        var exchange = reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, TimeSpan.FromSeconds(1), stop.Token);
+        // Far longer than this test waits: it is the calling off that ends the wait, not the limit.
+        var exchange = reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, TimeSpan.FromMinutes(10), stop.Token);
         stop.Cancel();
-        try { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange); }
+        try { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange.WaitAsync(Ample)); }
         // The reading that still waits comes to its end.
         finally { held.DisposeLocalCopyOfClientHandle(); }
     });
+
+    /// <summary>Needs no program, so it runs everywhere.</summary>
+    [Fact]
+    public async Task Work_that_does_not_end_is_left_soon_after_calling_off()
+    {
+        var never = new TaskCompletionSource();
+        using var stop = new CancellationTokenSource();
+        var waiting = Isolated.Ended(never.Task, stop.Token);
+        stop.Cancel();
+        Assert.False(await waiting.WaitAsync(Ample));
+        Assert.True(await Isolated.Ended(Task.CompletedTask, stop.Token));
+        Assert.True(await Isolated.Ended(Task.FromException(new TimeoutException()), CancellationToken.None));
+    }
 
     [Fact]
     public Task Reading_past_the_end_of_the_program_gives_nothing() => With(async reader =>

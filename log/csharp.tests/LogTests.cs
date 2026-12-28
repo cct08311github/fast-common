@@ -536,6 +536,28 @@ public sealed class LogTests
         Assert.Single(Lines());
     }
 
+    /// <summary>The only test that starts the log of this program; it is one for all of it.</summary>
+    [Fact]
+    public void OnlyTheFirstStartOpensAnything()
+    {
+        // One that fails does not count.
+        Assert.False(ErrorLog.Start("relative", Version));
+        var folders = Enumerable.Range(0, 8).Select(nth => Path.Combine(_folder, $"{nth}")).ToArray();
+        var started = new bool[folders.Length];
+        using var together = new Barrier(folders.Length);
+        var threads = folders.Select((folder, nth) => new Thread(() =>
+        {
+            together.SignalAndWait();
+            started[nth] = ErrorLog.Start(folder, Version);
+        })).ToArray();
+        foreach (var thread in threads) thread.Start();
+        foreach (var thread in threads) thread.Join();
+        Assert.Single(started, true);
+        Assert.Equal(started, folders.Select(Directory.Exists));
+        Assert.False(ErrorLog.Start(Path.Combine(_folder, "later"), Version));
+        Assert.False(Directory.Exists(Path.Combine(_folder, "later")));
+    }
+
     /// <summary>Everything together, with a real crash of this very program started once more.</summary>
     [Theory]
     [InlineData("main")]

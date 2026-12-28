@@ -97,14 +97,13 @@ public sealed partial class Isolated : IDisposable
         var output = new MemoryStream();
         var receiving = Task.Run(() => Receive(output, most), CancellationToken.None);
         var both = Task.WhenAll(Task.Run(() => Send(input), CancellationToken.None), receiving);
-        // Even a program that Windows cannot end does not hold this one.
         // Not back on the caller's thread: time that it is busy with other things is not the program's.
-        try { await both.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
-        catch (TimeoutException)
+        if (!await Ended(both, clock.Token).ConfigureAwait(false))
         {
             stop.ThrowIfCancellationRequested();
             return new(Copy(output), null);
         }
+        await both.ConfigureAwait(false);
         stop.ThrowIfCancellationRequested();
         var code = !await receiving.ConfigureAwait(false) ? null : await Task.Run(ExitCode, CancellationToken.None).ConfigureAwait(false);
         stop.ThrowIfCancellationRequested();
@@ -157,9 +156,10 @@ public sealed partial class Isolated : IDisposable
         }, CancellationToken.None);
         T? answer = null;
         // Not back on the caller's thread, or the limit could end a program that has answered in time.
-        try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
-        // Only that of the wait: the callback may throw one of its own in time.
-        catch (TimeoutException) when (clock.IsCancellationRequested) { }
+        try
+        {
+            if (await Ended(talking, clock.Token).ConfigureAwait(false)) answer = await talking.ConfigureAwait(false);
+        }
         // It was ended in the middle, whatever was made of that.
         catch (Exception) when (stop.IsCancellationRequested) { }
         finally
@@ -183,6 +183,19 @@ public sealed partial class Isolated : IDisposable
         output.ReadExactly(answer);
         return answer;
     }, limit, stop);
+
+    /// <summary>
+    /// Waits for work on the pipes until the clock ends the program, and after that only for <see cref="Grace"/>: even a
+    /// program that Windows cannot end does not hold this one. False when the work still goes on then.
+    /// </summary>
+    internal static async Task<bool> Ended(Task work, CancellationToken clock)
+    {
+        // Looked at also when nobody waits for it any more, or it would count as a failure that nobody has seen.
+        _ = work.ContinueWith(failed => failed.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        if (await Task.WhenAny(work, Task.Delay(Timeout.InfiniteTimeSpan, clock)).ConfigureAwait(false) != work)
+            await Task.WhenAny(work, Task.Delay(Grace, CancellationToken.None)).ConfigureAwait(false);
+        return work.IsCompleted;
+    }
 
     /// <summary>A time that the timers cannot take would be read as another one, or as no limit at all.</summary>
     private static void Check(TimeSpan limit)

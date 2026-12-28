@@ -14,7 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::panic::Location;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -120,7 +120,16 @@ static LOG: OnceLock<Log> = OnceLock::new();
 /// Starts the log of a program below its own folder, such as `%LOCALAPPDATA%\FastNotes`. Until then, and if this
 /// fails, everything else here does nothing. A program raised through UAC gets no log: the folder belongs to someone
 /// with fewer rights. Accounts whose rights are not split cannot be told apart (`../SPEC.md`).
+///
+/// Only the first start that succeeds counts; later ones give false and touch nothing.
 pub fn start(folder: &Path, version: &'static str) -> bool {
+    // One at a time: a log that is opened and then not used would leave its mark, and the next run would take that for
+    // an interrupted one.
+    static STARTING: Mutex<()> = Mutex::new(());
+    let _turn = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if LOG.get().is_some() {
+        return false;
+    }
     match Log::open(folder, version) {
         Ok(log) => LOG.set(log).is_ok(),
         Err(_) => false,

@@ -31,6 +31,15 @@ impl Drop for Forgotten {
     }
 }
 
+/// Removes a link, never what it leads to, also when the test fails.
+struct Link(PathBuf);
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir(&self.0);
+    }
+}
+
 /// The example next to this test program.
 fn child() -> PathBuf {
     let tests = std::env::current_exe().unwrap();
@@ -246,6 +255,7 @@ fn wrong_requests_say_where() {
     let place = std::env::temp_dir().join(format!("fast-sandbox-link-{}", std::process::id()));
     let (target, link) = (place.join("target"), place.join("link"));
     std::fs::create_dir_all(&target).unwrap();
+    let _link = Link(link.clone());
     let linked = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&target).status();
     assert!(linked.unwrap().success());
     std::fs::create_dir_all(target.join("inner")).unwrap();
@@ -270,6 +280,7 @@ fn wrong_requests_say_where() {
     let used = unsafe { GetLogicalDrives() };
     let free = (b'D'..=b'Z').rev().find(|letter| used & (1 << (letter - b'A')) == 0);
     let far = place.join("far");
+    let _far = Link(far.clone());
     let drive = free.map(|letter| format!("{}:", char::from(letter))).filter(|drive| {
         Path::new(share).is_dir()
             && status(&["mklink", "/D", far.to_str().unwrap(), share])

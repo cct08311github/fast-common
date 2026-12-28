@@ -11,10 +11,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_INVALID_PARAMETER, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
-use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     THREAD_ERROR_MODE,
@@ -30,7 +35,7 @@ use windows_sys::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-use crate::limits::{self, Container};
+use crate::limits::{self, Container, Refused};
 use crate::win::{last, ok, owned, raw, wide, Code};
 
 /// How little the container may reach.
@@ -156,11 +161,12 @@ fn is_local(path: &Path) -> bool {
     unsafe { GetDriveTypeW(root.as_ptr()) != REMOTE }
 }
 
-/// The path of a folder of this computer that is not a drive, a share or a link, whose target would be opened instead.
-/// With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:` names a part of
-/// what is there, so either could be another way to write a drive. The last question finds links further up that lead
-/// away from this computer, or to a whole drive.
-fn own_folder(folder: &Path) -> Option<PathBuf> {
+/// A folder of this computer that is not a drive, a share or a link, whose target would be opened instead, open with
+/// these rights. With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:`
+/// names a part of what is there, so either could be another way to write a drive. What is there is asked of the handle,
+/// so that it is the folder that gets the right, whatever the path leads to afterwards. Its real path finds links further
+/// up that lead away from this computer, or to a whole drive.
+fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
     let odd = |part| match part {
         Component::CurDir | Component::ParentDir => true,
         Component::Normal(name) => {
@@ -171,15 +177,70 @@ fn own_folder(folder: &Path) -> Option<PathBuf> {
     };
     // First, so that nothing is asked of another computer.
     if !is_local(folder) || !folder.is_absolute() || folder.components().any(odd) {
-        return None;
+        return Err(Refused::NotOwn);
     }
-    // What is checked here is also what gets the right. Put together again from its parts, without a separator at the
-    // end: with one, Windows follows a link and the check would see its target.
-    let full: PathBuf = std::path::absolute(folder).ok()?.components().collect();
-    let own = full.parent().is_some()
-        && full.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && full.canonicalize().is_ok_and(|real| is_local(&real) && real.parent().is_some());
-    own.then_some(full)
+    // Put together again from its parts, without a separator at the end: with one, Windows follows a link.
+    let full: PathBuf = std::path::absolute(folder).map_err(|_| Refused::NotOwn)?.components().collect();
+    let path = wide(full.as_os_str()).filter(|_| full.parent().is_some()).ok_or(Refused::NotOwn)?;
+    // SAFETY: the name ends with a zero.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            // With the right to list it, the folder cannot be renamed or deleted while it is open, as that is not shared.
+            access | FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(match last() {
+            code @ (ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION) => Refused::Failed(code),
+            _ => Refused::NotOwn,
+        });
+    }
+    // SAFETY: just opened for us.
+    let handle = unsafe { owned(handle) }?;
+    // SAFETY: a structure of numbers, for which zero is a value.
+    let mut about: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+    let size = size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    // SAFETY: the handle is open, and the pointer and the size describe `about`.
+    ok(unsafe { GetFileInformationByHandleEx(raw(&handle), FileAttributeTagInfo, (&raw mut about).cast(), size) })?;
+    if !is_folder_itself(about.FileAttributes, about.ReparseTag)
+        || !real_path(&handle).is_some_and(|real| is_local(&real) && real.parent().is_some())
+    {
+        return Err(Refused::NotOwn);
+    }
+    Ok(handle)
+}
+
+/// A folder that does not stand for another place. Of the reparse points, those do whose tag says that they stand in for
+/// a name, such as junctions and symbolic links. Others, such as a folder that is kept in step with a cloud, are
+/// themselves, and a program may well lie in one.
+fn is_folder_itself(attributes: u32, tag: u32) -> bool {
+    const NAME_SURROGATE: u32 = 0x2000_0000;
+    // Without a reparse point the tag says nothing.
+    attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+        && (attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 || tag & NAME_SURROGATE == 0)
+}
+
+/// Where an open folder is, with all links on the way resolved.
+fn real_path(folder: &OwnedHandle) -> Option<PathBuf> {
+    let mut buffer = vec![0u16; 260];
+    loop {
+        // SAFETY: the handle is open, and the size is that of the buffer.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(raw(folder), buffer.as_mut_ptr(), u32::try_from(buffer.len()).ok()?, 0)
+        } as usize;
+        match length {
+            0 => return None,
+            _ if length < buffer.len() => return Some(OsString::from_wide(&buffer[..length]).into()),
+            // The room that is needed, with the zero.
+            _ => buffer.resize(length, 0),
+        }
+    }
 }
 
 /// Deletes the folder and the registry key that Windows has made for a container. For removing a tool; every start does
@@ -201,8 +262,11 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
     let container = Container::fresh(&name).at(Step::Container)?;
     if let Some(folder) = launch.folder {
-        let folder = own_folder(folder).and_then(|full| wide(full.as_os_str())).ok_or(WRONG)?;
-        container.may_read(&folder, launch.kind == Kind::Strict).at(Step::Folder)?;
+        let open = |access| own_folder(folder, access);
+        container.may_read(open, launch.kind == Kind::Strict).map_err(|refused| match refused {
+            Refused::NotOwn => WRONG,
+            Refused::Failed(code) => Failure { step: Step::Folder, code },
+        })?;
     }
     let (child_input, input) = pipe().at(Step::Pipes)?;
     let (output, child_output) = pipe().at(Step::Pipes)?;
@@ -410,6 +474,7 @@ impl Drop for Attributes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 
     #[test]
     fn only_a_drive_of_this_computer_is_local() {
@@ -421,33 +486,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_folder_that_stands_for_no_other_place_is_its_own() {
+        const LINKED: u32 = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        assert!(is_folder_itself(FILE_ATTRIBUTE_DIRECTORY, 0));
+        assert!(!is_folder_itself(LINKED, 0xA000_0003)); // A junction.
+        assert!(!is_folder_itself(LINKED, 0xA000_000C)); // A symbolic link.
+        assert!(is_folder_itself(LINKED, 0x9000_001A)); // Kept in step with a cloud.
+        assert!(!is_folder_itself(0x80, 0)); // A file.
+    }
+
+    /// Removes a link, never what it leads to, also when the test fails.
+    struct Link(PathBuf);
+
+    impl Drop for Link {
+        fn drop(&mut self) {
+            _ = std::fs::remove_dir(&self.0);
+        }
+    }
+
+    /// A folder of a test, next to the program of the tests.
+    fn place(name: &str) -> PathBuf {
+        std::env::current_exe().unwrap().with_file_name(format!("fast-sandbox-{name}-{}", std::process::id()))
+    }
+
     /// Asked directly: a start that accepts a whole drive would change its rights.
     #[test]
     fn a_link_is_refused_also_with_a_separator_at_its_end() {
-        let tests = std::env::current_exe().unwrap();
-        let place = tests.with_file_name(format!("fast-sandbox-own-{}", std::process::id()));
+        let place = place("own");
         let folder = place.join("folder");
         std::fs::create_dir_all(&folder).unwrap();
-        let (to_drive, to_folder) = (place.join("to-drive"), place.join("to-folder"));
-        let drive = tests.ancestors().last().unwrap();
-        for (link, target) in [(&to_drive, drive), (&to_folder, folder.as_path())] {
+        let (to_drive, to_folder) = (Link(place.join("to-drive")), Link(place.join("to-folder")));
+        let drive = place.ancestors().last().unwrap();
+        for (link, target) in [(&to_drive.0, drive), (&to_folder.0, folder.as_path())] {
             let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).status();
             assert!(made.unwrap().success());
         }
         let ended = |path: &Path, end: &str| PathBuf::from(format!("{}{end}", path.display()));
-        for link in [&to_drive, &to_folder] {
+        for link in [&to_drive.0, &to_folder.0] {
             for end in ["", r"\", "/", r"\\"] {
                 let path = ended(link, end);
-                assert_eq!(own_folder(&path), None, "{}", path.display());
+                assert!(matches!(own_folder(&path, READ_CONTROL), Err(Refused::NotOwn)), "{}", path.display());
             }
         }
         for end in ["", r"\"] {
-            assert_eq!(own_folder(&ended(&folder, end)), Some(folder.clone()), "{end}");
+            assert!(own_folder(&ended(&folder, end), READ_CONTROL).is_ok(), "{end}");
         }
-        // The links themselves, not what they lead to.
-        for link in [to_drive, to_folder] {
-            std::fs::remove_dir(link).unwrap();
+        drop((to_drive, to_folder));
+        std::fs::remove_dir_all(place).unwrap();
+    }
+
+    /// So no other folder can take its place between the checks and the change of its rules.
+    #[test]
+    fn an_open_folder_stays_where_it_is() {
+        let place = place("open");
+        let above = place.join("above");
+        let folder = above.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let open = own_folder(&folder, READ_CONTROL).unwrap();
+        for path in [&folder, &above] {
+            assert!(std::fs::rename(path, path.with_extension("moved")).is_err(), "{}", path.display());
         }
+        drop(open);
+        std::fs::rename(&folder, folder.with_extension("moved")).unwrap();
         std::fs::remove_dir_all(place).unwrap();
     }
 }

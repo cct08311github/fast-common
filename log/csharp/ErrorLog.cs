@@ -27,6 +27,8 @@ public sealed partial class ErrorLog
     private const int SharingViolation = unchecked((int)0x80070020);
 
     private static ErrorLog? _current;
+    /// <summary>One start at a time: a log that is opened and then not used would leave its mark, or hold a folder.</summary>
+    private static readonly Lock _starting = new();
 
     /// <summary>Two locks, so that a write that hangs holds up no count.</summary>
     private readonly Lock _counting = new(), _writing = new();
@@ -47,12 +49,16 @@ public sealed partial class ErrorLog
     /// Starts the log of the program below its own folder, such as <c>%LOCALAPPDATA%\FastRemote</c>. Until then, and if
     /// this fails, everything else here does nothing. A program raised through UAC gets no log: the folder belongs to
     /// someone with fewer rights. Accounts whose rights are not split cannot be told apart (<c>../SPEC.md</c>).
+    /// Only the first start that succeeds counts; later ones give false and touch nothing.
     /// </summary>
     public static bool Start(string folder, Version? version)
     {
-        if (_current is not null || Open(folder, version) is not { } log) return false;
-        _current = log;
-        return true;
+        lock (_starting)
+        {
+            if (_current is not null || Open(folder, version) is not { } log) return false;
+            _current = log;
+            return true;
+        }
     }
 
     /// <summary>Notes what ends the program, and tasks whose failure nobody looked at.</summary>
