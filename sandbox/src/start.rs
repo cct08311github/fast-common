@@ -159,7 +159,7 @@ fn is_local(path: &Path) -> bool {
 /// The path of a folder of this computer that is not a drive, a share or a link, whose target would be opened instead.
 /// With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:` names a part of
 /// what is there, so either could be another way to write a drive. The last question finds links further up that lead
-/// away from this computer.
+/// away from this computer, or to a whole drive.
 fn own_folder(folder: &Path) -> Option<PathBuf> {
     let odd = |part| match part {
         Component::CurDir | Component::ParentDir => true,
@@ -173,11 +173,12 @@ fn own_folder(folder: &Path) -> Option<PathBuf> {
     if !is_local(folder) || !folder.is_absolute() || folder.components().any(odd) {
         return None;
     }
-    // What is checked here is also what gets the right.
-    let full = std::path::absolute(folder).ok()?;
+    // What is checked here is also what gets the right. Put together again from its parts, without a separator at the
+    // end: with one, Windows follows a link and the check would see its target.
+    let full: PathBuf = std::path::absolute(folder).ok()?.components().collect();
     let own = full.parent().is_some()
         && full.symlink_metadata().is_ok_and(|m| m.is_dir())
-        && full.canonicalize().is_ok_and(|real| is_local(&real));
+        && full.canonicalize().is_ok_and(|real| is_local(&real) && real.parent().is_some());
     own.then_some(full)
 }
 
@@ -418,5 +419,35 @@ mod tests {
         for path in [r"\\server\share\inner", r"\\?\UNC\server\share\inner", r"\\.\UNC\server\share\inner", "inner"] {
             assert!(!is_local(Path::new(path)), "{path}");
         }
+    }
+
+    /// Asked directly: a start that accepts a whole drive would change its rights.
+    #[test]
+    fn a_link_is_refused_also_with_a_separator_at_its_end() {
+        let tests = std::env::current_exe().unwrap();
+        let place = tests.with_file_name(format!("fast-sandbox-own-{}", std::process::id()));
+        let folder = place.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (to_drive, to_folder) = (place.join("to-drive"), place.join("to-folder"));
+        let drive = tests.ancestors().last().unwrap();
+        for (link, target) in [(&to_drive, drive), (&to_folder, folder.as_path())] {
+            let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).status();
+            assert!(made.unwrap().success());
+        }
+        let ended = |path: &Path, end: &str| PathBuf::from(format!("{}{end}", path.display()));
+        for link in [&to_drive, &to_folder] {
+            for end in ["", r"\", "/", r"\\"] {
+                let path = ended(link, end);
+                assert_eq!(own_folder(&path), None, "{}", path.display());
+            }
+        }
+        for end in ["", r"\"] {
+            assert_eq!(own_folder(&ended(&folder, end)), Some(folder.clone()), "{end}");
+        }
+        // The links themselves, not what they lead to.
+        for link in [to_drive, to_folder] {
+            std::fs::remove_dir(link).unwrap();
+        }
+        std::fs::remove_dir_all(place).unwrap();
     }
 }

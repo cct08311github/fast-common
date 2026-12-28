@@ -231,10 +231,11 @@ impl Log {
         let path = folder.join("errors.log");
         let running = open_real(OpenOptions::new().read(true).write(true).create(true), &folder.join("running")).ok();
         // Whoever holds the mark looks after the files. Two that start at once could otherwise both put the file aside,
-        // the second one over what the first one had just kept. The lock lasts as long as the file is open.
-        let is_another_first = running.as_ref().is_some_and(|mark| mark.try_lock().is_err());
+        // the second one over what the first one had just kept; without a mark that opens they cannot be told apart.
+        // The lock lasts as long as the file is open.
+        let running = running.filter(|mark| mark.try_lock().is_ok());
         let is_large = || fs::symlink_metadata(&path).is_ok_and(|about| about.len() > PUT_ASIDE);
-        if !is_another_first && is_large() && is_unused(&path) {
+        if running.is_some() && is_large() && is_unused(&path) {
             // If it fails, the next start tries again.
             let _ = fs::rename(&path, folder.join("errors.previous.log"));
         }
@@ -250,7 +251,7 @@ impl Log {
         }
         let log = Log {
             file,
-            running: running.filter(|_| !is_another_first),
+            running,
             version,
             #[cfg(windows)]
             image: windows::Image::of_program(),

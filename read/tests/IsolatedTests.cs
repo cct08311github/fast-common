@@ -1,5 +1,8 @@
+using System.IO.Pipes;
+using System.Reflection;
 using System.Runtime.Versioning;
 using Fast.Sandbox;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace Fast.Read.Tests;
@@ -42,6 +45,60 @@ public sealed class IsolatedTests
     {
         var thrown = await Assert.ThrowsAsync<IOException>(() => reader.Talk<string>((_, _) => throw new IOException("mine"), Ample));
         Assert.Equal("mine", thrown.Message);
+    });
+
+    [Fact]
+    public Task A_timeout_of_the_callback_in_time_comes_through() => With(async reader =>
+        await Assert.ThrowsAsync<TimeoutException>(() => reader.Talk<string>((_, _) => throw new TimeoutException(), Ample)));
+
+    [Fact]
+    public Task An_exception_of_the_callback_after_the_output_has_ended_comes_through() => With(async reader =>
+    {
+        var thrown = await Assert.ThrowsAsync<IOException>(() => reader.Talk<string>((input, output) =>
+        {
+            input.Dispose();
+            output.CopyTo(Stream.Null);
+            throw new IOException("mine");
+        }, Ample));
+        Assert.Equal("mine", thrown.Message);
+    });
+
+    /// <summary>As a callback does that reads an answer which was cut off when the program was ended.</summary>
+    [Fact]
+    public Task What_fails_after_the_time_is_up_gives_nothing() => With(async reader =>
+        Assert.Null(await reader.Talk<string>((_, output) =>
+        {
+            output.CopyTo(Stream.Null);
+            throw new InvalidDataException();
+        }, TimeSpan.FromSeconds(3))));
+
+    [Fact]
+    public Task Disposing_while_it_talks_leaves_calling_off_working() => With(async reader =>
+    {
+        using var release = new ManualResetEventSlim();
+        using var stop = new CancellationTokenSource();
+        var talk = reader.Talk((_, _) => release.Wait(Ample) ? "made" : null, Ample, stop.Token);
+        reader.Dispose();
+        // This runs what the timer runs, but here an exception is seen.
+        stop.Cancel();
+        release.Set();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => talk);
+    });
+
+    /// <summary>The output is swapped for a pipe that stays open, as when another process holds a copy of it.</summary>
+    [Fact]
+    public Task Calling_off_counts_also_when_the_output_does_not_close() => With(async reader =>
+    {
+        using var held = new AnonymousPipeServerStream(PipeDirection.In);
+        var field = typeof(Isolated).GetField("_output", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        using var real = (FileStream)field.GetValue(reader)!;
+        field.SetValue(reader, new FileStream(new SafeFileHandle(held.SafePipeHandle.DangerousGetHandle(), false), FileAccess.Read, 0));
+        using var stop = new CancellationTokenSource();
+        var exchange = reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, TimeSpan.FromSeconds(1), stop.Token);
+        stop.Cancel();
+        try { await Assert.ThrowsAnyAsync<OperationCanceledException>(() => exchange); }
+        // The reading that still waits comes to its end.
+        finally { held.DisposeLocalCopyOfClientHandle(); }
     });
 
     [Fact]

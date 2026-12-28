@@ -477,6 +477,16 @@ public sealed class LogTests
     }
 
     [Fact]
+    public void WithoutAMarkThatOpensTheFileIsNotPutAside()
+    {
+        var logs = Directory.CreateDirectory(Path.Combine(_folder, "Logs")).FullName;
+        Directory.CreateDirectory(Path.Combine(logs, "running"));
+        File.WriteAllText(LogFile, new string('\n', ErrorLog.PutAside + 1));
+        Assert.Null(ErrorLog.Open(_folder, Version));
+        Assert.False(File.Exists(Path.Combine(logs, "errors.previous.log")));
+    }
+
+    [Fact]
     public void AMarkThatCannotBeWrittenCostsOnlyItself()
     {
         var log = Open();

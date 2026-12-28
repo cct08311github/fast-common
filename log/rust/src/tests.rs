@@ -108,6 +108,17 @@ fn only_the_holder_of_the_mark_puts_the_file_aside() {
     assert!(aside.exists());
 }
 
+#[test]
+fn without_a_mark_that_opens_the_file_is_not_put_aside() {
+    let folder = folder();
+    fs::create_dir_all(folder.join("Logs/running")).unwrap();
+    fs::write(folder.join("Logs/errors.log"), vec![b'\n'; PUT_ASIDE as usize + 1]).unwrap();
+    let log = Log::open(&folder, "1").unwrap();
+    log.error("Save", Cause::Unknown, "a.rs", 1);
+    assert!(!folder.join("Logs/errors.previous.log").exists());
+    assert!(fs::read_to_string(folder.join("Logs/errors.log")).unwrap().ends_with("stage=Save at=a.rs:1\n"));
+}
+
 /// The lines that both languages write alike, and those only Rust does (`../../cases/lines.txt`).
 #[test]
 fn lines_are_as_the_shared_sample_has_them() {

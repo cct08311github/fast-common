@@ -100,7 +100,11 @@ public sealed partial class Isolated : IDisposable
         // Even a program that Windows cannot end does not hold this one.
         // Not back on the caller's thread: time that it is busy with other things is not the program's.
         try { await both.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
-        catch (TimeoutException) { return new(Copy(output), null); }
+        catch (TimeoutException)
+        {
+            stop.ThrowIfCancellationRequested();
+            return new(Copy(output), null);
+        }
         stop.ThrowIfCancellationRequested();
         var code = !await receiving.ConfigureAwait(false) ? null : await Task.Run(ExitCode, CancellationToken.None).ConfigureAwait(false);
         stop.ThrowIfCancellationRequested();
@@ -129,7 +133,7 @@ public sealed partial class Isolated : IDisposable
     /// <summary>
     /// For a program that is asked several times: writes to its input and reads from its output, in this order or in turns.
     /// Null when that did not come to an end, in time or at all, or gave null; the program has been ended then. A callback
-    /// that fails while both pipes are whole passes its exception on.
+    /// that fails in time passes its exception on, unless a pipe failed, or ended before the callback had what it read for.
     /// </summary>
     public async Task<T?> Talk<T>(Func<Stream, Stream, T?> talk, TimeSpan limit, CancellationToken stop = default) where T : class
     {
@@ -146,13 +150,16 @@ public sealed partial class Isolated : IDisposable
                 // Ended for taking too long before this was complete, so it may be cut short.
                 return clock.IsCancellationRequested ? null : made;
             }
+            // Ended for taking too long or called off, so what failed may only have been cut short.
+            catch (Exception) when (clock.IsCancellationRequested) { return null; }
             // It ended.
-            catch (IOException) when (input.Broke || output.Broke) { return null; }
+            catch (IOException e) when (input.Failed || output.Failed || output.Ended && e is EndOfStreamException) { return null; }
         }, CancellationToken.None);
         T? answer = null;
         // Not back on the caller's thread, or the limit could end a program that has answered in time.
         try { answer = await talking.WaitAsync(limit + Grace, CancellationToken.None).ConfigureAwait(false); }
-        catch (TimeoutException) { }
+        // Only that of the wait: the callback may throw one of its own in time.
+        catch (TimeoutException) when (clock.IsCancellationRequested) { }
         // It was ended in the middle, whatever was made of that.
         catch (Exception) when (stop.IsCancellationRequested) { }
         finally
@@ -190,7 +197,12 @@ public sealed partial class Isolated : IDisposable
         lock (output) return output.ToArray();
     }
 
-    private void End() => _ = TerminateJobObject(_job, 1);
+    private void End()
+    {
+        // A timer can come after another thread has disposed of this, and nobody could catch what it throws there.
+        try { _ = TerminateJobObject(_job, 1); }
+        catch (ObjectDisposedException) { }
+    }
 
     private void Send(ReadOnlyMemory<byte> input)
     {
@@ -248,8 +260,11 @@ public sealed partial class Isolated : IDisposable
     /// <summary>A pipe as the callback gets it. It notes its own end, which tells that from what else goes wrong there.</summary>
     private sealed class Watched(Stream pipe) : Stream
     {
-        /// <summary>Reading came to the end, or reading or writing failed.</summary>
-        public bool Broke { get; private set; }
+        /// <summary>Reading came to the end.</summary>
+        public bool Ended { get; private set; }
+
+        /// <summary>Reading or writing failed.</summary>
+        public bool Failed { get; private set; }
 
         public override bool CanRead => pipe.CanRead;
         public override bool CanWrite => pipe.CanWrite;
@@ -266,22 +281,22 @@ public sealed partial class Isolated : IDisposable
             try
             {
                 var count = pipe.Read(buffer);
-                Broke |= count == 0 && !buffer.IsEmpty;
+                Ended |= count == 0 && !buffer.IsEmpty;
                 return count;
             }
-            catch (IOException) { Broke = true; throw; }
+            catch (IOException) { Failed = true; throw; }
         }
 
         public override void Write(ReadOnlySpan<byte> buffer)
         {
             try { pipe.Write(buffer); }
-            catch (IOException) { Broke = true; throw; }
+            catch (IOException) { Failed = true; throw; }
         }
 
         public override void Flush()
         {
             try { pipe.Flush(); }
-            catch (IOException) { Broke = true; throw; }
+            catch (IOException) { Failed = true; throw; }
         }
 
         protected override void Dispose(bool disposing)
