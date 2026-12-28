@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using Fast.Sandbox;
@@ -98,7 +99,8 @@ public sealed class PageTests(ITestOutputHelper log)
     private sealed record Done;
 
     /// <param name="refuse">Whether the program cannot give these bytes.</param>
-    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk, IPageFonts? fonts = null, Func<long, int, bool>? refuse = null)
+    /// <param name="length">What the reader is told, when that is not the truth.</param>
+    private async Task<bool> Talk(ContainerKind kind, byte[] document, Action<PageTalk> talk, IPageFonts? fonts = null, Func<long, int, bool>? refuse = null, long? length = null)
     {
         bool Read(long at, Span<byte> target)
         {
@@ -112,7 +114,7 @@ public sealed class PageTests(ITestOutputHelper log)
             using var program = Isolated.Start(reader, "Fast.Test.Page." + kind, kind, 1L << 30, Path.GetDirectoryName(reader));
             return await program.Talk((input, output) =>
             {
-                talk(new(input, output, document.Length, Read, fonts));
+                talk(new(input, output, length ?? document.Length, Read, fonts));
                 return new Done();
             }, Patience) is not null;
         }
@@ -120,7 +122,7 @@ public sealed class PageTests(ITestOutputHelper log)
         // There is no container here to end a reader that does not answer.
         try
         {
-            await Task.Run(() => talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, document.Length, Read, fonts))).WaitAsync(Patience);
+            await Task.Run(() => talk(new(ordinary.StandardInput.BaseStream, ordinary.StandardOutput.BaseStream, length ?? document.Length, Read, fonts))).WaitAsync(Patience);
         }
         catch (TimeoutException)
         {
@@ -188,6 +190,50 @@ public sealed class PageTests(ITestOutputHelper log)
         }));
         Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
         Assert.Equal((255, 255, 255), Color(pixels, Side, 900, 100));
+    }
+
+    [Fact]
+    public async Task A_document_with_a_protection_that_is_not_known_stays_locked()
+    {
+        var file = Encoding.Latin1.GetString(Document(0, "0 g", "/Type1 /BaseFont /Helvetica", password: "open sesame"));
+        var document = Encoding.Latin1.GetBytes(file.Replace("/Filter /Standard", "/Filter /Unheard_"));
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Locked, talk.Open(null).Failure);
+            Assert.Equal(PageFailure.Locked, talk.Open("open sesame").Failure);
+        }));
+    }
+
+    [Theory]
+    [InlineData(uint.MaxValue + 1L, PageFailure.TooLarge)]
+    [InlineData(0L, PageFailure.Damaged)]
+    public async Task A_length_that_PDFium_cannot_take_is_refused(long length, PageFailure failure)
+    {
+        var asked = false;
+        Assert.True(await Talk(ContainerKind.Strict, Document(0), talk => Assert.Equal(failure, talk.Open(null).Failure), refuse: (_, _) => asked = true, length: length));
+        Assert.False(asked);
+    }
+
+    /// <summary>The reader keeps 64 MiB of what it has read, so of a longer page it asks for some parts again.</summary>
+    [Fact]
+    public async Task A_document_longer_than_what_is_kept_is_asked_for_again()
+    {
+        var content = "%" + new string('x', 66 << 20) + "\n1 0 0 rg 0 0 100 100 re f";
+        var document = Document(0, content, "/Type1 /BaseFont /Helvetica", "0 g");
+        var asked = new List<long>();
+        var pixels = new byte[Side * Side * 4];
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.NotNull(talk.Open(null).Pages);
+            foreach (var page in (int[])[0, 1, 0]) Assert.Null(talk.Draw(Whole with { Page = page }, pixels));
+        }, refuse: (at, _) =>
+        {
+            asked.Add(at);
+            return false;
+        }));
+        Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
+        Assert.True(asked.Count > 1024, $"{asked.Count} parts asked for");
+        Assert.NotEqual(asked.Count, asked.Distinct().Count());
     }
 
     /// <summary>The square is in the lower left quarter of the page as it is.</summary>
@@ -340,6 +386,88 @@ public sealed class PageTests(ITestOutputHelper log)
         Assert.InRange(Dark(with), 2000, 40_000);
         Assert.InRange(Dark(without), 2000, 40_000);
         Assert.NotEqual(with, without);
+    }
+
+    /// <summary>The same font with its tables moved back, so that they come only with later requests.</summary>
+    private static byte[] MovedBack(byte[] font, int by)
+    {
+        var tables = BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4));
+        var head = 12 + tables * 16;
+        byte[] moved = [.. font.AsSpan(0, head), .. new byte[by], .. font.AsSpan(head)];
+        for (var i = 0; i < tables; i++)
+        {
+            var at = moved.AsSpan(12 + i * 16 + 8, 4);
+            BinaryPrimitives.WriteUInt32BigEndian(at, BinaryPrimitives.ReadUInt32BigEndian(at) + (uint)by);
+        }
+        return moved;
+    }
+
+    [Fact]
+    public async Task A_font_longer_than_one_request_comes_in_parts()
+    {
+        var path = (OperatingSystem.IsWindows() ? @"C:\Windows\Fonts\verdana.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        Assert.SkipUnless(File.Exists(path), "There is no font to try it with.");
+        var file = File.ReadAllBytes(path);
+        var longer = MovedBack(file, PageTalk.MostBytes * 3 / 2);
+        var (small, large) = (new OneFont(file, 0), new OneFont(longer, 0));
+        var (expected, pixels) = (new byte[Side * Side * 4], new byte[Side * Side * 4]);
+        var document = Document(0, "/TrueType /BaseFont /Unheard,Bold");
+        foreach (var (fonts, target) in new[] { (small, expected), (large, pixels) })
+            Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+            {
+                Assert.NotNull(talk.Open(null).Pages);
+                Assert.Null(talk.Draw(Whole, target));
+            }, fonts));
+        Assert.True(large.Taken >= longer.Length, $"{large.Taken} of {longer.Length} bytes");
+        Assert.InRange(Dark(pixels), 2000, 40_000);
+        Assert.Equal(expected, pixels);
+    }
+
+    /// <summary>Runs on a thread of its own, which has ended when this returns.</summary>
+    private static void OnAThread(Action action)
+    {
+        Exception? failed = null;
+        var thread = new Thread(() =>
+        {
+            try { action(); }
+            catch (Exception e) { failed = e; }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.Null(failed);
+    }
+
+    [Fact]
+    public void Windows_fonts_outlive_the_threads_that_use_them()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only for Windows.");
+            return;
+        }
+        UseFontsAcrossThreads();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void UseFontsAcrossThreads()
+    {
+        static WantedFont Arial() => new() { Name = "Arial"u8, Weight = 400, Italic = false, Charset = 1, Pitch = 0 };
+        using var here = new WindowsFonts();
+        var expected = here.Find(Arial());
+        Assert.NotNull(expected);
+        var bytes = new byte[expected.Value.Length];
+        Assert.True(here.Read(0, bytes));
+        WindowsFonts? fonts = null;
+        OnAThread([SupportedOSPlatform("windows")] () => fonts = new WindowsFonts());
+        using (fonts)
+        {
+            (int Length, int Start)? found = null;
+            OnAThread([SupportedOSPlatform("windows")] () => found = fonts!.Find(Arial()));
+            Assert.Equal(expected, found);
+            var read = new byte[bytes.Length];
+            Assert.True(fonts!.Read(0, read));
+            Assert.Equal(bytes, read);
+        }
     }
 
     [Fact]

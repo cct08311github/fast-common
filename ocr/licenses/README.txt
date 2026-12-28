@@ -9,7 +9,8 @@ PP-OCRv6 small, the detection and the recognition network. Copyright PaddlePaddl
 3.10.1 distributes, Copyright (c) 2021 RapidOCR Authors, https://github.com/RapidAI/RapidOCR: models-NOTICE.md.
 
 The list of simplified characters with their traditional forms was made from the dictionary data of OpenCC, Apache
-License 2.0 (Apache-2.0.txt), https://github.com/BYVoid/OpenCC. Only entries for single characters were kept.
+License 2.0 (Apache-2.0.txt), https://github.com/BYVoid/OpenCC. Only entries for single characters were kept, and forms
+that Taiwan writes differently were replaced by those of Taiwan.
 
 .NET runtime, compiled into the program, Copyright (c) .NET Foundation and Contributors, MIT license: dotnet-LICENSE.txt and
 dotnet-NOTICES.txt.

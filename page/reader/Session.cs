@@ -58,6 +58,8 @@ internal sealed unsafe class Session(Stream input, Stream output)
     private void Open()
     {
         _missing = false;
+        // What an earlier attempt did not get says nothing about the document that is loaded now.
+        _stale = false;
         _length = BinaryPrimitives.ReadInt64LittleEndian(Take(8));
         var secret = new byte[BinaryPrimitives.ReadUInt16LittleEndian(Take(2))];
         input.ReadExactly(secret);
@@ -74,8 +76,10 @@ internal sealed unsafe class Session(Stream input, Stream output)
         _document = Load();
         if (_document == 0)
         {
+            // In Windows this is the error of the thread, which any call to Windows can change.
+            var error = Pdfium.FPDF_GetLastError().Value;
             NativeMemory.Free(access);
-            Fail(_missing ? PageFailure.Damaged : Pdfium.FPDF_GetLastError().Value switch { 4 => PageFailure.Password, 5 => PageFailure.Locked, _ => PageFailure.Damaged });
+            Fail(_missing ? PageFailure.Damaged : error switch { 4 => PageFailure.Password, 5 => PageFailure.Locked, _ => PageFailure.Damaged });
             return;
         }
         var size = stackalloc float[2];

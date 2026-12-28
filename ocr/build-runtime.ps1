@@ -36,11 +36,13 @@ function Get-PinnedSource([string]$Folder, [string]$Repo, [string]$Revision) {
     if (-not (Test-Path -LiteralPath "$Folder/.git" -PathType Container)) { throw "Expected a checkout of $Repo." }
     $head = git -C $Folder rev-parse HEAD
     if ($LASTEXITCODE -ne 0 -or $head -ne $Revision) { throw "Unexpected revision of $Repo." }
-    $changes = git -C $Folder -c core.autocrlf=false status --porcelain --untracked-files=all
+    $changes = git -C $Folder -c core.autocrlf=false status --porcelain --untracked-files=all --ignored
     if ($LASTEXITCODE -ne 0 -or $changes) { throw "Need a clean source tree for $Repo." }
 }
 
 New-Item -ItemType Directory -Force -Path $root | Out-Null
+# Scripts of the build must not leave compiled files in the source trees, which have to be clean for the next build.
+$env:PYTHONDONTWRITEBYTECODE = '1'
 Get-PinnedSource $source 'microsoft/onnxruntime' 'fab30a46491a40f5e4c968b80e8a59acbbb91b53' # 1.32.0
 # Upstream's mp11 FetchContent declaration names a tag but does not check its archive hash.
 Get-PinnedSource $mp11 'boostorg/mp11' '0a0b5fb001ce0233ae3a6f99d849c0649e5a7361' # boost-1.82.0

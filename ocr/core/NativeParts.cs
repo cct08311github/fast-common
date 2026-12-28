@@ -22,7 +22,8 @@ internal static class NativeParts
             if (_ready || !OperatingSystem.IsWindows()) return;
             foreach (var name in InOrder) NativeLibrary.Load(Path.Combine(folder, name));
             var library = NativeLibrary.Load(Path.Combine(folder, Library));
-            AppContext.SetSwitch("Microsoft.ML.OnnxRuntime.DisableDllImportResolver", true);
+            // The package would register a resolver of its own, and there is room for only one.
+            OrtEnv.DisableDllImportResolver = true;
             NativeLibrary.SetDllImportResolver(typeof(InferenceSession).Assembly, (string name, Assembly _, DllImportSearchPath? _) =>
                 Path.GetFileNameWithoutExtension(name).Equals("onnxruntime", StringComparison.OrdinalIgnoreCase) ? library : 0);
             _ready = true;

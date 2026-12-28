@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
+using Microsoft.ML.OnnxRuntime;
 using Xunit;
 
 namespace Fast.Ocr.Tests;
@@ -44,6 +45,24 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.True(text.IndexOf("P037", StringComparison.Ordinal) < text.IndexOf("P085", StringComparison.Ordinal));
     }
 
+    /// <summary>Each line is where make-page.py put it, turned with the page.</summary>
+    private static void AssertPlaces(IReadOnlyList<ReadLine> lines, int turns, Picture turned)
+    {
+        foreach (var (part, left, top, size) in ((string, double?, double, double)[])[
+            ("設備清冊", 80, 40, 44), ("P037", null, 140, 28), ("P085", null, 200, 28), ("三日內", 80, 300, 28), ("Please", 80, 360, 28)])
+        {
+            var line = Assert.Single(lines, l => l.Text.Replace('O', '0').Contains(part, StringComparison.Ordinal));
+            Assert.InRange(Math.IEEERemainder(line.Angle - turns * Math.PI / 2, 2 * Math.PI), -0.03, 0.03);
+            // Back to the upright page, one quarter turn at a time.
+            var (x, y, width, height) = (line.X, line.Y, (double)turned.Width, (double)turned.Height);
+            for (var i = 0; i < turns; i++) (x, y, width, height) = (y, width - x, height, width);
+            if (left is { } expected) Assert.InRange(x, expected - 25, expected + 10);
+            Assert.InRange(y, top - 15, top + 15);
+            Assert.InRange(line.Height, size * 0.9, size * 2);
+            Assert.InRange(line.Width, size * 4, 1000 - 80);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
@@ -58,6 +77,7 @@ public sealed class OcrTests(ITestOutputHelper log)
         var lines = reader.Read(picture);
         log.WriteLine($"{clock.ElapsedMilliseconds} ms");
         AssertPage(lines);
+        AssertPlaces(lines, turns, picture);
         Assert.Equal(lines.Count, OcrFormat.Read(OcrFormat.Write(lines).AsSpan(4), picture.Width, picture.Height).Count);
     }
 
@@ -66,12 +86,27 @@ public sealed class OcrTests(ITestOutputHelper log)
     {
         using var reader = new PageReader(Parts());
         var white = Enumerable.Repeat((byte)255, 4 * 60 * 80).ToArray();
-        byte[] input = [.. OcrFormat.Head(1, 1), 0, 0, 0, 0, .. OcrFormat.Head(60, 80), .. white];
+        // The longest and thinnest pictures that are allowed are read like any other.
+        var thin = Enumerable.Repeat((byte)255, 4 * 10_000).ToArray();
+        byte[] input = [.. OcrFormat.Head(1, 1), 0, 0, 0, 0, .. OcrFormat.Head(60, 80), .. white, .. OcrFormat.Head(10_000, 1), .. thin, .. OcrFormat.Head(1, 10_000), .. thin];
         var output = new MemoryStream();
         Assert.True(Conversation.Go(reader, new MemoryStream(input), output));
-        Assert.Equal([.. OcrFormat.Write([]), .. OcrFormat.Write([]), .. OcrFormat.Write([])], output.ToArray());
+        Assert.Equal(Enumerable.Repeat(OcrFormat.Write([]), 5).SelectMany(a => a), output.ToArray());
         foreach (var bad in (byte[][])[input[..^1], [.. input, 1], new byte[8], [255, 255, 255, 255, 1, 0, 0, 0], [0x10, 0x27, 0, 0, 0x10, 0x27, 0, 0]])
             Assert.False(Conversation.Go(reader, new MemoryStream(bad), new MemoryStream()));
+    }
+
+    [Fact]
+    public void On_Windows_the_package_leaves_the_loading_to_us()
+    {
+        var parts = Parts();
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only for Windows.");
+            return;
+        }
+        using var reader = new PageReader(parts);
+        Assert.True(OrtEnv.DisableDllImportResolver);
     }
 
     [Fact]
@@ -184,6 +219,20 @@ public sealed class OcrTests(ITestOutputHelper log)
         foreach (var character in both.Replace("苧", "")) Assert.DoesNotContain(character.ToString(), only);
     }
 
+    [Fact]
+    public void A_simplified_character_becomes_the_form_that_Taiwan_writes()
+    {
+        const string simplified = "为众伪启参坝妫娴沩滟绷缰腭药赝针钵鲇麺";
+        const string taiwan = "為眾偽啟參壩媯嫻溈灩繃韁顎藥贗針缽鯰麵";
+        // Forms that other places write, which the network knows as well. 蔘 also stands for 参, and 鍼 for 针.
+        const string others = "爲衆僞啓蔘垻嬀嫺潙灧綳繮齶葯贋鍼鉢鮎麪";
+        string[] characters = ["", .. (simplified + taiwan + others).Select(c => c.ToString())];
+        var (traditional, only) = LineReader.Forms(characters);
+        for (var i = 0; i < simplified.Length; i++)
+            Assert.Equal([taiwan[i]], traditional[1 + i].Select(c => characters[c][0]).Distinct());
+        foreach (var other in others) Assert.DoesNotContain(other.ToString(), only);
+    }
+
     // Finding lines
 
     [Theory]
@@ -222,15 +271,109 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.InRange(box.Height, 28, 33);
     }
 
-    [Fact]
-    public void Columns_are_read_one_after_the_other_and_tables_row_by_row()
+    // Reading order
+
+    /// <summary>A line 10 high, with its text as its name, on a page that lies on its side by so many quarter turns.</summary>
+    private static ReadLine Placed((string Text, double X, double Y, double Width) line, int turns)
     {
-        static string Order(params (string Text, double X, double Y, double Width)[] lines) => string.Concat(ReadingOrder.Sort(
-            [.. lines.Reverse().Select(l => new ReadLine(l.X, l.Y, l.Width, 10, 0, [new ReadCharacter(l.Text, 0, l.Width)], 1))], 0).Select(l => l.Text));
-        var columns = Enumerable.Range(0, 5).SelectMany(i => new[] { ($"L{i}", 50.0, 100 + i * 15.0, 200.0), ($"R{i}", 270.0, 100 + i * 15.0, 200.0) });
-        Assert.Equal("TL0L1L2L3L4R0R1R2R3R4", Order([("T", 50, 50, 420), .. columns]));
-        var table = Enumerable.Range(0, 5).SelectMany(i => new[] { ($"L{i}", 50.0, 100 + i * 15.0, 60.0), ($"R{i}", 270.0, 102 + i * 15.0, 40.0), ($"E{i}", 430.0, 98 + i * 15.0, 40.0) });
-        Assert.Equal("L0R0E0L1R1E1L2R2E2L3R3E3L4R4E4", Order([.. table]));
+        var (x, y) = (line.X + line.Width / 2, line.Y + 5);
+        (x, y) = turns switch { 1 => (-y, x), 2 => (-x, -y), 3 => (y, -x), _ => (x, y) };
+        return new(x - line.Width / 2, y - 5, line.Width, 10, 0, [new ReadCharacter(line.Text, 0, line.Width)], 1);
+    }
+
+    private static string Order(IEnumerable<(string Text, double X, double Y, double Width)> lines, int turns = 0) =>
+        string.Concat(ReadingOrder.Sort([.. lines.Reverse().Select(l =>
+        {
+            var placed = Placed(l, turns);
+            // The box starts at the corner that is the first after turning it with the page.
+            var (sin, cos) = Math.SinCos(turns * Math.PI / 2);
+            var (middleX, middleY) = (placed.X + placed.Width / 2, placed.Y + placed.Height / 2);
+            return placed with
+            {
+                X = middleX - (placed.Width * cos - placed.Height * sin) / 2,
+                Y = middleY - (placed.Width * sin + placed.Height * cos) / 2,
+                Angle = turns * Math.PI / 2,
+            };
+        })], turns).Select(l => l.Text));
+
+    /// <summary>Lines of one column, one below the other from the row given.</summary>
+    private static IEnumerable<(string, double, double, double)> Column(string name, double x, double width, int from = 0, int rows = 5) =>
+        Enumerable.Range(from, rows).Select(i => ($"{name}{i} ", x, 100 + i * 15.0, width));
+
+    private static string Names(string name, int from = 0, int rows = 5) => string.Concat(Enumerable.Range(from, rows).Select(i => $"{name}{i} "));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Columns_are_read_one_after_the_other(int turns)
+    {
+        // Two, with a heading across the page.
+        Assert.Equal("T " + Names("L") + Names("R"), Order([("T ", 50, 50, 420), .. Column("L", 50, 200), .. Column("R", 270, 200)], turns));
+        // Three and four.
+        Assert.Equal(Names("A") + Names("B") + Names("C"), Order([.. Column("A", 50, 130), .. Column("B", 200, 130), .. Column("C", 350, 130)], turns));
+        Assert.Equal(Names("A") + Names("B") + Names("C") + Names("D"),
+            Order([.. Column("A", 50, 100), .. Column("B", 170, 100), .. Column("C", 290, 100), .. Column("D", 410, 100)], turns));
+        // A side column of 30 to 70, on either side.
+        Assert.Equal(Names("S") + Names("M"), Order([.. Column("S", 50, 115), .. Column("M", 185, 280)], turns));
+        Assert.Equal(Names("M") + Names("S"), Order([.. Column("M", 50, 280), .. Column("S", 350, 115)], turns));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_heading_parts_only_the_columns_that_it_spans(int turns)
+    {
+        // Over the second and third column, then over the first and second.
+        Assert.Equal(Names("A", 0, 11) + Names("B") + Names("C") + "T " + Names("B", 6) + Names("C", 6),
+            Order([.. Column("A", 50, 130, 0, 11), .. Column("B", 200, 130), .. Column("C", 350, 130), ("T ", 200, 175, 280),
+                .. Column("B", 200, 130, 6), .. Column("C", 350, 130, 6)], turns));
+        Assert.Equal(Names("A") + Names("B") + "T " + Names("A", 6) + Names("B", 6) + Names("C", 0, 11),
+            Order([.. Column("A", 50, 130), .. Column("B", 200, 130), .. Column("C", 350, 130, 0, 11), ("T ", 50, 175, 280),
+                .. Column("A", 50, 130, 6), .. Column("B", 200, 130, 6)], turns));
+        // Over the whole page, between parts of three columns.
+        Assert.Equal(Names("A") + Names("B") + Names("C") + "T " + Names("A", 6) + Names("B", 6) + Names("C", 6),
+            Order([.. Column("A", 50, 130), .. Column("B", 200, 130), .. Column("C", 350, 130), ("T ", 50, 175, 430),
+                .. Column("A", 50, 130, 6), .. Column("B", 200, 130, 6), .. Column("C", 350, 130, 6)], turns));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void Tables_are_read_row_by_row(int turns)
+    {
+        var table = Enumerable.Range(0, 5).SelectMany(i => new[] { ($"L{i} ", 50.0, 100 + i * 15.0, 60.0), ($"R{i} ", 270.0, 102 + i * 15.0, 40.0), ($"E{i} ", 430.0, 98 + i * 15.0, 40.0) });
+        Assert.Equal("L0 R0 E0 L1 R1 E1 L2 R2 E2 L3 R3 E3 L4 R4 E4 ", Order(table, turns));
+        // Short cells that are all of one width are no column either.
+        Assert.Equal("L0 R0 L1 R1 L2 R2 L3 R3 L4 R4 ", Order([.. Column("L", 50, 60), .. Column("R", 270, 60)], turns));
+        // A short column beside running text.
+        Assert.Equal("L0 R0 L1 R1 L2 R2 L3 R3 L4 R4 ", Order([.. Column("L", 50, 40), .. Column("R", 130, 300)], turns));
+    }
+
+    /// <summary>As many lines as the finder gives, placed so that there is much to try.</summary>
+    [Fact]
+    public void Many_lines_are_put_in_order_soon()
+    {
+        var random = new Random(1);
+        (string, double, double, double)[][] pages =
+        [
+            // Many narrow columns: every place parts them, and no side is one column.
+            [.. Enumerable.Range(0, 3000).Select(i => ("a", i % 30 * 100.0, i / 30 * 15.0, 90.0))],
+            // Every line starts and ends elsewhere.
+            [.. Enumerable.Range(0, 3000).Select(i => ("a", i * 10.0, i * 15.0, 100.0))],
+            [.. Enumerable.Range(0, 3000).Select(i => ("a", random.Next(100) * 100 + random.NextDouble() * 10, i * 3.0, 80 + random.NextDouble() * 200))],
+            // Columns whose widths halve, with a few lines across them.
+            [.. Enumerable.Range(0, 3000).Select(i => i % 10 == 0 ? ("a", 0.0, i * 2.0, 4000.0) : ("a", 4000 - (4000 >> i % 6), i * 2.0, Math.Max(75, 3900 >> (i % 6 + 1))))],
+        ];
+        foreach (var page in pages)
+        {
+            var clock = Stopwatch.StartNew();
+            Assert.Equal(page.Length, Order(page).Length);
+            log.WriteLine($"{clock.ElapsedMilliseconds} ms");
+            // Far above what it takes, so that only a search that grows out of bounds fails.
+            Assert.InRange(clock.Elapsed.TotalSeconds, 0, 0.5);
+        }
     }
 
     [Fact]
