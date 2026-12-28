@@ -1,0 +1,143 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
+
+namespace Fast.Protocol;
+
+/// <summary>What a program does when it is started with --request (section 1).</summary>
+[SupportedOSPlatform("windows")]
+public sealed partial class StandardRequest
+{
+    private readonly FileStream _output;
+
+    private StandardRequest(Request request, FileStream output) => (Request, _output) = (request, output);
+
+    /// <summary>
+    /// For the window of this program, which was not open yet. Who asked is not known here, as it did not come through the pipe.
+    /// </summary>
+    public Request Request { get; }
+
+    /// <summary>Gives the answer that the caller waits for. Then the window is shown.</summary>
+    public void Reply(Answer answer) => Write(_output, answer.ToText(Request.Id));
+
+    /// <summary>
+    /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
+    /// to do but to end with the exit code.
+    /// </summary>
+    public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
+        Read(program, offered, Take);
+
+    /// <param name="take">Takes standard input or output over, by its number.</param>
+    internal static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered, Func<int, nint> take)
+    {
+        const int notAsked = 2, inputNumber = -10, outputNumber = -11, pipe = 3;
+        var clock = Stopwatch.StartNew();
+        FileStream source, answers;
+        try
+        {
+            var (input, output) = Owners(take(inputNumber), take(outputNumber));
+            if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
+            source = new FileStream(input, FileAccess.Read, 0);
+            answers = new FileStream(output, FileAccess.Write, 0);
+        }
+        // Without a usable standard input and output, nobody has asked and nobody can be answered.
+        catch (Exception e) when (e is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException) { return (null, notAsked); }
+        var most = offered("capture") ? Format.MostWithCapture : Format.Most;
+        // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
+        // the stream under it could hang: when the time is up, both are left behind and there is only to end.
+        var reading = Task.Run(async () =>
+        {
+            using var stream = source;
+            return await stream.ReceiveAll(most, CancellationToken.None);
+        });
+        var left = PipeClient.Exchange - clock.Elapsed;
+        byte[]? text;
+        try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or TimeoutException) { return (null, notAsked); }
+        var (request, id, code) = text is null ? (null, "", Code.TooLarge) : Protocol.Request.Read(text, offered);
+        if (request is null)
+        {
+            Write(answers, new Answer(code).ToText(id));
+            return (null, 0);
+        }
+        var passed = Task.Run(() => PipeClient.PassOn(program, Environment.ProcessPath!, text!, id, PipeClient.LimitOf(request), TimeSpan.FromSeconds(2))).GetAwaiter().GetResult();
+        // A raised one has no pipe: it may run all the same, and would stay unlocked.
+        var unlocked = request.Action is LockAction && passed.Delivery == Delivery.NotRunning && AnotherOneRuns();
+        if (passed.Delivery == Delivery.NotRunning && !unlocked) return (new(request, answers), 0);
+        // Only without an answer was something sent: the caller must not take that for refused.
+        Write(answers, (passed.Answer ?? new(passed.Delivery == Delivery.NoAnswer ? Code.NoAnswer : Code.Busy)).ToText(id));
+        return (null, 0);
+    }
+
+    /// <summary>Whether another process with the file name of this program runs. True also when that cannot be told.</summary>
+    private static bool AnotherOneRuns()
+    {
+        try
+        {
+            var found = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Environment.ProcessPath!));
+            var another = found.Any(process => process.Id != Environment.ProcessId);
+            foreach (var process in found) process.Dispose();
+            return another;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return true; }
+    }
+
+    /// <summary>
+    /// Closing tells the caller that the answer is complete. A caller that does not read does not keep this program
+    /// longer than an exchange may take.
+    /// </summary>
+    private static void Write(FileStream output, byte[] text)
+    {
+        // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
+        var writing = new Thread(() =>
+        {
+            try
+            {
+                using (output) output.Write(text);
+            }
+            // A caller that is gone does not matter to the window, and nothing may end the program from this thread.
+            catch (Exception) { }
+        }) { IsBackground = true };
+        writing.Start();
+        writing.Join(PipeClient.Exchange);
+    }
+
+    /// <summary>Takes standard input or output over: nothing else in this program uses it from now on.</summary>
+    private static nint Take(int number)
+    {
+        var handle = GetStdHandle(number);
+        if (SetStdHandle(number, 0) == 0) throw new Win32Exception();
+        return handle;
+    }
+
+    /// <summary>
+    /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started
+    /// later gets either; otherwise the caller would never see the end of the answer.
+    /// </summary>
+    internal static (SafeFileHandle? Input, SafeFileHandle? Output) Owners(nint input, nint output)
+    {
+        if (output == input && output is not (0 or -1))
+        {
+            const nint thisProcess = -1;
+            const uint sameAccess = 2;
+            if (DuplicateHandle(thisProcess, input, thisProcess, out output, 0, 0, sameAccess) == 0) throw new Win32Exception();
+        }
+        return (Own(input), Own(output));
+
+        static SafeFileHandle? Own(nint handle)
+        {
+            if (handle is 0 or -1) return null;
+            const uint inherit = 1;
+            return SetHandleInformation(handle, inherit, 0) != 0 ? new SafeFileHandle(handle, true) : throw new Win32Exception();
+        }
+    }
+
+    [LibraryImport("kernel32")] private static partial nint GetStdHandle(int number);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int SetStdHandle(int number, nint handle);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
+    [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
+    [LibraryImport("kernel32", SetLastError = true)]
+    private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
+}

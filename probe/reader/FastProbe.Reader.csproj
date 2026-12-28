@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>FastProbe.Reader</AssemblyName>
+    <RootNamespace>Fast.Probe</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Attempts.cs" />
+  </ItemGroup>
+  <Import Project="../../sandbox/csharp/Fast.Sandbox.Reader.targets" />
+</Project>

@@ -1,0 +1,37 @@
+# Every third-party component must come from crates.io, have a known licence and no known flaw.
+[graph]
+# Where it is shipped, and where it is also built and tested, which runs build scripts.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = true
+[advisories]
+yanked = "deny"
+# By default an unsound crate counts only where a member depends on it directly.
+unsound = "all"
+[licenses]
+# Also what only tests and examples use.
+include-dev = true
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "Unlicense"]
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+# Every package is named, so that a new one needs a deliberate change. Together with "deny" this stops the usual network
+# packages; it is no proof, since std and calls of Windows can reach a network too. [sources] does not cover path packages.
+allow = [
+  { crate = "fast-log" }, { crate = "fast-look" }, { crate = "fast-ocr" }, { crate = "fast-protocol" },
+  { crate = "fast-read" }, { crate = "fast-sandbox" }, { crate = "fast-ui" }, { crate = "itoa" }, { crate = "memchr" },
+  { crate = "proc-macro2" }, { crate = "quote" }, { crate = "serde" }, { crate = "serde_core" },
+  { crate = "serde_derive" }, { crate = "serde_json" }, { crate = "syn" }, { crate = "unicode-ident" },
+  { crate = "windows" }, { crate = "windows-collections" }, { crate = "windows-core" }, { crate = "windows-future" },
+  { crate = "windows-implement" }, { crate = "windows-interface" }, { crate = "windows-link" },
+  { crate = "windows-numerics" }, { crate = "windows-result" }, { crate = "windows-strings" },
+  { crate = "windows-sys" }, { crate = "windows-threading" }, { crate = "without-com" }, { crate = "without-windows" },
+  { crate = "zmij" },
+]
+deny = [
+  { crate = "reqwest" }, { crate = "hyper" }, { crate = "ureq" }, { crate = "curl" }, { crate = "tokio" },
+  { crate = "socket2" }, { crate = "mio" }, { crate = "rustls" }, { crate = "native-tls" }, { crate = "openssl" },
+]
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

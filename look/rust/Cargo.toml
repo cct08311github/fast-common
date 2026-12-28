@@ -1,0 +1,10 @@
+[package]
+name = "fast-look"
+description = "How the Fast tools look and which keys they share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

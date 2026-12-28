@@ -1,0 +1,88 @@
+# fast-common：給開發代理的說明
+
+Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只改這裡，不要在 `CLAUDE.md` 另外寫規則。
+
+> **這是公開儲存庫。** 程式、提交、PR、測試輸出與文件任何人都看得到。不可出現公司名稱、個人資料、使用者電腦的細節或內部路徑，也不可寫出未修正的安全問題。
+
+全家桶共用的部分：溝通格式、外觀、對照資料、隔離啟動、讀取外來檔案的小程式。只收兩個以上工具用到的東西，不依賴任何工具。各資料夾的用途見工作分支的 README。
+
+**主責：** Claude。Codex 不直接改，需要的修改寫在自己儲存庫的 `docs/HANDOFF.md`，由 Claude 統一改
+
+**工作分支：** claude/project-thread-j934em（草稿 PR 1，目標 main）。畫面元件 `ui/` 與錯誤日誌 `log/` 都已合進這個分支
+
+**現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
+
+## 建置與測試
+
+- Rust：`cargo fmt --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo test --locked --workspace --release`。
+- 資料：`python3 look/make.py --check`、`python3 look/test_make.py`、`python3 data/check.py`、`python3 data/test_check.py`、`python3 public-check/test_check.py`、`python3 sandbox/test_flags.py`（需要 `pwsh`）、`cargo deny --locked check`。
+- C#（需要 .NET SDK 10.0.116，版本要完全相同）：先 `cargo build --locked --release -p fast-protocol --example peer`，再 `dotnet run -c Release --project protocol/csharp.tests`；`log/csharp.tests`、`read/tests`、`ocr/tests` 同樣方式。
+- 還原 C# 套件時只接受鎖定檔的內容；要更新鎖定檔，用 `dotnet restore Fast.slnx -p:RestoreLockedMode=false`。鎖定檔跟著 SDK 的修補版走，`global.json` 換版時要一起更新。SDK 固定版本，不會自己換，所以**定出要給工具用的提交前，先查 10.0.1xx 有沒有較新的安全修補**，有就先換版。
+- 隔離、FastPage 與 FastProbe 只能在 Windows 檢查，見 `.github/workflows/check.yml` 的 `readers` 與 `probe`。
+
+## 這個儲存庫要注意的事
+
+- **FastProbe 在目標電腦證實隔離可用之前，任何工具都不可啟動或內含 FastRead、FastOcr、FastPage。**
+- 隔離區載不進 `ole32`、`user32`、`gdi32`。C# 讀取程式要匯入 `sandbox/csharp/Fast.Sandbox.Reader.targets`，並用 `sandbox/check-reader.ps1` 檢查。PDFium 需要的 `gdi32`、`user32` 用 `page/without-windows` 代替。
+- `data/version-names.json` 還會改，先不要使用；`folding.txt` 可以用。
+- 必要檢查是 `rust (ubuntu-latest)`、`rust (windows-latest)`、`data-and-supply-chain`、`csharp`；改名稱前要先改主線規則。**`readers`、`probe`、`ocr-runtime` 不是必要檢查，GitHub 不會擋；定出送審提交、合併或換提交之前，要自己確認它們也通過。** 不可用 `needs` 讓必要檢查等它們，因為被略過的檢查會算通過。
+
+## 接力規則（八個儲存庫相同）
+
+Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與本機檔案對方都看不到，沒推上 GitHub 就等於沒做。
+
+使用者只說「接手」時，照「接手」的步驟做，再從 `docs/HANDOFF.md` 的下一步開始；只說「交棒」時，照「交棒」的步驟收尾。
+
+**接手**
+
+1. 先執行一次 `git config core.hooksPath .githooks`，推送前會檢查有沒有私人內容；被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
+2. `git fetch origin`，切到上面寫的工作分支。分支裡還沒有 `AGENTS.md` 時，先合併 `origin/main`。
+3. 讀工作分支上的 `docs/HANDOFF.md`。它和 `main` 上的不同時，以工作分支為準。
+4. 看最上面的「接力棒」：
+   - 「可接手」：把它改成「進行中」，寫上自己（Claude 或 Codex）與日期時間，單獨提交並立刻推送。推送被拒絕，代表對方先接了，停下來重讀。
+   - 「進行中」而且不是自己：不要在這個分支提交。請使用者確認對方已停下，才可以接手。
+5. 跑一次測試，確認起點和交接文件寫的一樣；不一樣就先查原因，並寫進文件。
+
+**進行中**
+
+- 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
+- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。GitHub 上只有 PR 與 `main` 會跑檢查。
+- 不強制推送，不改寫已推送的歷史，不刪對方的分支。
+- 每個儲存庫有一個主責方，寫在本檔開頭。另一方不主動開工；主責方額度用完並交棒後，才可以接手。
+- 需要改 `fast-common` 時，Codex 把需求寫進自己儲存庫 `docs/HANDOFF.md` 的「未解決與待確認」，由 Claude 統一改。
+- 功能完成後，Claude 與 Codex 先互看對方的程式，再依下方的規則用 ai-review 審查。任何一方都不可自行發佈。
+- 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
+
+**交棒**
+
+1. 測試通過後推送。沒通過也可以交棒，但要寫明哪一項失敗、查到哪裡，不可略過或刪除測試。
+2. 更新 `docs/HANDOFF.md`：現況、下一步、已試過不要重做的事、哪些還沒審查。只寫確認過的事，推測要標明。
+3. 把接力棒改成「可接手」，提交並推送。
+
+## 使用者的長期規則（八個儲存庫相同）
+
+第三條的審查規則，以及上面「進行中」裡用 ai-review 審查的那一條，這裡先改了，其他七個儲存庫還沒換，以這裡的為準。
+
+- 用繁體中文回覆使用者。複雜工作先給步驟計畫；交付前自我檢查並修正。
+- 安全是必要條件，做不到就不交付該功能。不說「沒有弱點」，只說通過哪些測試、還剩什麼風險。
+- 每個正式版本發佈前，要用 ai-review 技能審完全部程式碼，包括安全審查，並且通過；技能用哪一個模型審都算。屬實的問題修正並補審後才發佈。Codex 寫的程式也一樣。寫程式的那個對話自己檢查不算。審查紀錄寫明由誰審（模型的完整名稱在審查工具的收據裡）、提交與結果；還沒審完時，在交接文件標明「待審」，不可發佈。
+- 直接推進，不逐步請使用者確認。只有安全或資料損壞問題、不可復原的動作、只有使用者能做的事才打擾。
+- 功能完整、介面精緻，而且審查完成後，才請使用者測試一次，並附一份短清單。
+- 架構保持簡潔：每件功能只有一個負責的工具，共用的放 `fast-common`，不重複做，也不預先做用不到的抽象。
+- 速度要用實測數字，並附上環境；沒有同機比較前，不說比某軟體快幾倍。
+- 回報完成前要實際驗證：照本檔「建置與測試」跑過，回報寫出跑了哪些指令與各自的結果。只能在 Windows 檢查的項目還沒跑時，寫「未在 Windows 驗證」，不可寫成完成。
+- 現況要實際去查（儲存庫、PR、檢查結果、交接文件），不憑記憶。判斷失準時，先確認缺了什麼資訊，並寫出來。
+- 有量化目標時，自己量測、修改、再量測，直到達標；達不到時寫明差多少、卡在哪裡。
+- 不因為困難就縮小範圍。先做完整的版本；確實做不到時，說明卡在哪裡、缺什麼，不可默默交付縮小後的版本。
+- 發現重複出現的維護工作（不穩定的測試、沒用到的程式、過期的文件、變慢的檢查），主動向使用者提出改成定期執行。
+- 使用者的任務通常只有一句：目標、依據、徹底程度、頻率（例行工作才有）。收到後照本節的規則直接進行，不回頭問步驟。
+- PR 說明與提交訊息不寫使用者的名字或電子郵件。提交用 GitHub 的 noreply 信箱。
+- 公司名稱、個人資料、主機位址、帳號、密碼、使用者貼過的工作內容，任何儲存庫都不可放。測試資料一律自造。
+- 所有操作都在專案目錄內，不用系統的暫存目錄。工具鏈與暫存放在不提交的 `.work/` 或 `artifacts/`。
+- 下列動作要先得到使用者同意：合併到 `main`、發佈、改變儲存庫的公開狀態或規則、建立或更換金鑰。
+
+## 全家桶
+
+八個儲存庫都是公開的：fast-pdf（PDF，C#）、fast-files（檔案管理，C#）、fast-edit（文字編輯，Rust）、fast-common（共用部分，Rust 與 C#）、fast-remote（遠端桌面，C#）、fast-notes（筆記，Rust）、fast-hub（啟動中心與安裝程式，Rust）、fast-vault（密碼保險箱，Rust）。
+
+整體設計與各工具的完整計畫在 fast-hub 的 `docs/suite.md` 與 `docs/plans/`。溝通格式只以 fast-common 的 `protocol/SPEC.md` 為準。

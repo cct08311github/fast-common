@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <ProjectReference Include="../csharp/Fast.Log.csproj" />
+    <None Include="../cases/lines.txt" Link="lines.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,20 @@
+#!/bin/sh
+# Stops private things before they reach GitHub, see public-check/README.md.
+# Git calls this with the name and the address of the remote; GitHub Actions calls it with "github".
+# Nothing here may read standard input: it is Git's list for check.py.
+set -eu
+# Asked for on its own, because "set -e" does not see a failure inside another command.
+root=$(git rev-parse --show-toplevel) && [ -n "$root" ] || { echo "public-check: run this inside a Git repository" >&2; exit 1; }
+case $# in
+  1) ;;
+  2) set -- pre-push "$2" ;;
+  *) echo "public-check: the hook takes the name and address of a remote, or one word" >&2; exit 1 ;;
+esac
+# "python" may still be Python 2, and "python3" may be a stand-in that only fails.
+for python in python3 python; do
+  if "$python" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null 2>/dev/null; then
+    exec "$python" "$root/public-check/check.py" "$@"
+  fi
+done
+echo "public-check: needs Python 3" >&2
+exit 1

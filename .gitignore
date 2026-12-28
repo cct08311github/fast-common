@@ -1,0 +1,7 @@
+target/
+bin/
+obj/
+artifacts/
+*.user
+__pycache__/
+.work/

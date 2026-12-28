@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- No console: it runs in a container that has none. -->
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Fast.Ocr</RootNamespace>
+    <PublishAot>true</PublishAot>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../core/Fast.Ocr.Core.csproj" />
+  </ItemGroup>
+  <Import Project="../../sandbox/csharp/Fast.Sandbox.Reader.targets" />
+</Project>
