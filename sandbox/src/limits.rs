@@ -7,8 +7,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, GENERIC_ALL, GENERIC_EXECUTE,
-    GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BUSY, ERROR_INVALID_DATA, ERROR_NOT_SUPPORTED,
+    GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -23,14 +23,16 @@ use windows_sys::Win32::Security::{
     NO_PROPAGATE_INHERIT_ACE, OBJECT_INHERIT_ACE, PRIVILEGE_SET, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
     TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetVolumeInformationByHandleW, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC,
+};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::SystemServices::{
-    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE,
+    ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE, FILE_PERSISTENT_ACLS,
 };
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetProcessMitigationPolicy, OpenProcessToken, ProcessChildProcessPolicy,
@@ -80,6 +82,16 @@ fn code(result: i32) -> Result<(), Code> {
     }
 }
 
+/// Whether the drive of what is open keeps rules about who may read it. Asking needs no right beyond the handle.
+fn keeps_rules(folder: &OwnedHandle) -> Result<bool, Code> {
+    let mut flags = 0;
+    // SAFETY: the handle is open, and only the flags are asked for.
+    ok(unsafe {
+        GetVolumeInformationByHandleW(raw(folder), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0)
+    })?;
+    Ok(flags & FILE_PERSISTENT_ACLS != 0)
+}
+
 impl Container {
     /// Windows starts nothing in a container that it has no profile of: a folder and a registry key of the user, which
     /// only containers with this name can reach. Each start makes a new one, so that nothing of the document before is
@@ -118,24 +130,34 @@ impl Container {
     /// Lets programs in this container read a folder and what is in it, unless they already may. `open` gives the folder
     /// with these rights, after it has made sure that it may be opened to a container; its rules are read and written
     /// through that handle, so another folder that takes its place on the path gets nothing.
+    ///
+    /// Where the drive keeps no rules, as FAT32 and exFAT, none are read or written. A program in an ordinary container
+    /// reads there as it is; one in a strict container reads nothing, so it is refused with ERROR_NOT_SUPPORTED. That is
+    /// asked of every handle, as the path may lead to another drive by the next one.
     pub fn may_read(&self, open: impl Fn(u32) -> Result<OwnedHandle, Refused>, strict: bool) -> Result<(), Refused> {
         // Windows opens the folders of programs to all containers, and there this program may not change anything.
         let all = sid(if strict { "S-1-15-2-2" } else { "S-1-15-2-1" })?;
         let read = |access| {
             let folder = open(access)?;
+            if !keeps_rules(&folder)? {
+                // Nothing to read or to change, which is None.
+                return if strict { Err(Refused::Failed(ERROR_NOT_SUPPORTED)) } else { Ok(None) };
+            }
             let rules = Rules::of(&folder)?;
-            Ok::<_, Refused>((folder, rules))
+            Ok::<_, Refused>(Some((folder, rules)))
         };
         // Without a turn first: what needs no change needs no waiting for one.
-        if read(READ_CONTROL)?.1.suffice(self.0, all.0)? {
+        let Some((_, rules)) = read(READ_CONTROL)? else { return Ok(()) };
+        if rules.suffice(self.0, all.0)? {
             return Ok(());
         }
         let _turn = Turn::take()?;
         // Read again: another program may have changed them in the meantime.
-        if read(READ_CONTROL)?.1.suffice(self.0, all.0)? {
+        let Some((_, rules)) = read(READ_CONTROL)? else { return Ok(()) };
+        if rules.suffice(self.0, all.0)? {
             return Ok(());
         }
-        let (folder, rules) = read(READ_CONTROL | WRITE_DAC)?;
+        let Some((folder, rules)) = read(READ_CONTROL | WRITE_DAC)? else { return Ok(()) };
         // Whoever takes no turns may have changed them since the last look.
         if rules.suffice(self.0, all.0)? {
             return Ok(());

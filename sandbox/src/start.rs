@@ -11,15 +11,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
-    HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SHARING_VIOLATION, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::SECURITY_CAPABILITIES;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     GetErrorMode, SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
@@ -27,7 +27,6 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 use windows_sys::Win32::System::Threading::{
     CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess, InitializeProcThreadAttributeList, ResumeThread,
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
@@ -66,9 +65,10 @@ pub struct Launch<'a> {
     /// through a drive letter or through a link further up. So is a path with `..`, or with a part that ends with a dot
     /// or a space or holds a `:`.
     ///
-    /// The drive must be one that keeps rules about who may read, such as NTFS or ReFS. On one that does not, such as
-    /// FAT32 or exFAT, the right cannot be given, and the start fails at `Step::Folder` with ERROR_NOT_SUPPORTED (50):
-    /// ask the user to put the tool on an NTFS drive. A start without a folder does not ask this of the drive.
+    /// Only a drive that keeps rules about who may read, such as NTFS or ReFS, can be given the right. On one that does
+    /// not, such as FAT32 or exFAT, a `Strict` start with a folder fails at `Step::Folder` with ERROR_NOT_SUPPORTED (50):
+    /// ask the user to put the tool on an NTFS drive. An `Ordinary` one goes ahead, as its program reads there without
+    /// the right: also files on that drive that nobody has given it, which is one more reason to use `Strict`.
     pub folder: Option<&'a Path>,
 }
 
@@ -171,7 +171,7 @@ fn is_local(path: &Path) -> bool {
 /// these rights. With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:`
 /// names a part of what is there, so either could be another way to write a drive. What is there is asked of the handle,
 /// so that it is the folder that gets the right, whatever the path leads to afterwards. Its real path finds links further
-/// up that lead away from this computer, or to a whole drive. The drive must be able to keep the right.
+/// up that lead away from this computer, or to a whole drive.
 fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
     let odd = |part| match part {
         Component::CurDir | Component::ParentDir => true,
@@ -217,16 +217,6 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
         || !real_path(&handle).is_some_and(|real| is_local(&real) && real.parent().is_some())
     {
         return Err(Refused::NotOwn);
-    }
-    // Without rules, as on FAT32 and exFAT, the program would start and then find that it may read nothing. Asking needs
-    // no right beyond an open handle.
-    let mut flags = 0;
-    // SAFETY: the handle is open, and only the flags are asked for.
-    ok(unsafe {
-        GetVolumeInformationByHandleW(raw(&handle), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0)
-    })?;
-    if flags & FILE_PERSISTENT_ACLS == 0 {
-        return Err(Refused::Failed(ERROR_NOT_SUPPORTED));
     }
     Ok(handle)
 }

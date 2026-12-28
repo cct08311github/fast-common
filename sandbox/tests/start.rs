@@ -421,11 +421,11 @@ fn a_folder_can_be_opened_for_reading_only() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// FAT32 and exFAT keep no rules, so the container cannot be given a folder there: a program may run, but not read what
-/// lies beside it. FAST_SANDBOX_FAT names a folder on such a drive; the program lies there too, as that of a tool on a
-/// removable drive does.
+/// FAT32 and exFAT keep no rules, so no right can be given there. A strict container reads nothing and is refused a
+/// folder; an ordinary one reads what lies there without any right. FAST_SANDBOX_FAT names a folder on such a drive; the
+/// program lies there too, as that of a tool on a removable drive does.
 #[test]
-fn a_program_on_a_fat_drive_runs_but_gets_no_folder() {
+fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
     let Some(place) = std::env::var_os("FAST_SANDBOX_FAT") else {
         // Written past the capture of the tests, so that it is seen when they pass.
         writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_FAT names no folder on a FAT drive").unwrap();
@@ -458,8 +458,8 @@ fn a_program_on_a_fat_drive_runs_but_gets_no_folder() {
         [
             "Strict, folder false: ran, 0, nothing",
             "Strict, folder true: Folder, 50",
-            "Ordinary, folder false: ran, 0, nothing",
-            "Ordinary, folder true: Folder, 50",
+            "Ordinary, folder false: ran, 0, content",
+            "Ordinary, folder true: ran, 0, content",
         ]
     );
     std::fs::remove_dir_all(&folder).unwrap();

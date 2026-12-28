@@ -53,7 +53,7 @@ jobs:
               Invoke-DiskPart "create vdisk file=`"$disk`" maximum=256 type=expandable", 'attach vdisk',
                 'create partition primary', "format fs=$format quick", "assign letter=$letter"
               $env:FAST_SANDBOX_FAT = [IO.Directory]::CreateDirectory("${letter}:\work").FullName
-              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_runs_but_gets_no_folder --show-output
+              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container --show-output
               if ($LASTEXITCODE -ne 0) { $failed += $format }
             } catch {
               Write-Host "${format}: $_"
