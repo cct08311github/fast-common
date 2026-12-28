@@ -182,19 +182,32 @@ ESCAPE = re.compile(
 # A line end, a tab or a return written as an escape, also one escaped again. Read from its first backslash only,
 # so that a long row of them takes no longer.
 SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
+
+
 # The control codes of a terminal, with the escape as it is or written out: the sequences that begin `ESC [`, with
 # colours among them, the choice of a character set and `ESC ]` up to what ends it. No part may be the `\`, `%` or
 # `&` that begins another way of writing a character.
-ESC = r"(?:\x1b|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e))"
-CODE = (
-    ESC + r"(?:\[[0-?]{0,40}[ -$'-/]{0,4}[@-\[\]-~]|[()][AB0]"
-    r"|\][^\x07\x1b\\\n]{0,2000}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007)"
-    # No backslash may follow what ends it, as that one could no longer begin a code.
-    r"|(?:\x1b\\|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e)\\\\)(?!\\)))"
-)
-CONTROL_CODE = re.compile(CODE)
+def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+"):
+    """The pattern, for an escape that stands as one of `bare` or as backslashes and one of `written`."""
+    return (
+        rf"(?:{bare}|{before}{written})(?:\[[0-?]{{0,40}}[ -$'-/]{{0,4}}[@-\[\]-~]|[()][AB0]"
+        rf"|\]{inside}{{0,2000}}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007)"
+        # No backslash may follow what ends it, as that one could no longer begin a code.
+        rf"|(?:(?:{bare})\\|(?<!\\)\\+{written}\\\\)(?!\\)))"
+    )
+
+
+USUAL_ESCAPE = (r"\x1b", r"(?:x1[bB]|u001[bB]|033|e)")
+# As other tools write it: `cat -v`, pytest, printf and the shell among them.
+OTHER_ESCAPE = (r"\x1b|\^\[|#x1[bB]", r"(?:x1[bB]|u001[bB]|0?33|[eE])")
+OTHER_SIGN = re.compile(r"\^\[|#x1[bB]|\\(?:33|E)")
+CODE = control_code(*USUAL_ESCAPE)
 # A written code that takes only the last backslash before it. Those before may be the slashes of a path.
-LAST_CODE = CODE.replace(ESC, ESC.replace(r"(?<!\\)\\+", r"\\"), 1)
+LAST_CODE = control_code(*USUAL_ESCAPE, before=r"\\")
+# Text within `ESC ]` ends where the next one begins, so that openings without an end take no longer.
+OTHER_INSIDE = r"(?:(?!\^\[\]|#x1[bB]\])[^\x07\x1b\\\n])"
+OTHER_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE)
+OTHER_LAST_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE, before=r"\\")
 # One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
 TRAIL = "%[89ABab][0-9A-Fa-f]"
 PERCENT = (
@@ -202,10 +215,22 @@ PERCENT = (
 )
 # Everything that may hide a thing or join what stands before it. The second one takes out written line ends and tabs
 # as well, which also cuts a path written with backslashes, so both are searched.
-HIDDEN = re.compile(rf"(?P<code>{CODE})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
-HIDDEN_AND_SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})|{HIDDEN.pattern}")
-HIDDEN_BUT_BACKSLASHES = re.compile(rf"(?P<code>{LAST_CODE})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
 SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})")
+
+
+class Codes:
+    """What finds the control codes of one kind, alone and along with everything else that may hide a thing."""
+
+    def __init__(self, code, last):
+        self.alone = re.compile(rf"(?P<code>{code})")
+        self.hidden = re.compile(rf"(?P<code>{code})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
+        self.and_spaces = re.compile(rf"{SPACES.pattern}|{self.hidden.pattern}")
+        self.but_backslashes = re.compile(rf"(?P<code>{last})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
+
+
+USUAL = Codes(CODE, LAST_CODE)
+# Read besides the usual ones, never instead: `^[` is common in expressions, where it begins no code.
+OTHER = Codes(OTHER_CODE, OTHER_LAST_CODE)
 # Without the control codes, as what looks like one may be the beginning of a thing.
 NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
 
@@ -382,7 +407,7 @@ class Check:
 
         self.search(text, binary, lines_of(text), allowed)
         # A control code, a percent sign or an escape hides a word, or its letter joins what follows.
-        if not binary and any(sign in text for sign in ("\\", "&#", "%", "\x1b")):
+        if not binary and any(sign in text for sign in ("\\", "&#", "%", "\x1b", "^[", "#x1")):
             # Found once and only when asked for, as one address may hold very many paths.
             done, webs, percents, escapes = {text}, None, None, None
             for form, where in restored_forms(text):
@@ -812,26 +837,39 @@ def unhidden(text, hidden, code=" "):
 
 def restored_forms(text):
     """Every way in which the text is read besides as it stands, each with its `where`, one at a time."""
-    ways = [(HIDDEN, " "), (HIDDEN_AND_SPACES, " ")]
-    coded = CONTROL_CODE.search(text)
-    if coded:
-        # A colour code may also stand in the middle of a word, as where a search marks what it found.
-        ways += [(HIDDEN, ""), (HIDDEN_AND_SPACES, "")]
-        if "\\" in text:
-            ways += [(HIDDEN_BUT_BACKSLASHES, "")]
+    ways, spacing, coded = [], [], False
+    for codes in (USUAL, OTHER) if OTHER_SIGN.search(text) else (USUAL,):
+        ways += [(codes.hidden, " "), (codes.and_spaces, " ")]
+        spacing.append(codes.and_spaces)
+        if codes.alone.search(text):
+            coded = True
+            # A colour code may also stand in the middle of a word, as where a search marks what it found.
+            ways += [(codes.hidden, ""), (codes.and_spaces, "")]
+            if "\\" in text:
+                ways.append((codes.but_backslashes, ""))
     if coded or "%" in text:
         ways += [(hidden, " ") for hidden in NO_CODES]
     for hidden, code in ways:
         form, where = unhidden(text, hidden, code)
         yield form, where
         # A backslash may itself have been written another way, so the line ends are taken out once more.
-        if hidden is not HIDDEN_AND_SPACES and "\\" in form:
-            yield spaced(form, where)
+        if hidden not in spacing and "\\" in form:
+            yield composed(form, where, SPACES)
+    # An escape may itself have been written with percent signs or as a character of markup or program code. Its
+    # control code is seen only after that. A real escape elsewhere in the text says nothing about these.
+    form, where = unhidden(text, NO_CODES[0])
+    if form.count("\x1b") > text.count("\x1b"):
+        for codes in (USUAL, OTHER) if OTHER_SIGN.search(form) else (USUAL,):
+            for code in (" ", ""):
+                again, within = composed(form, where, codes.alone, code)
+                yield again, within
+                if "\\" in again:
+                    yield composed(again, within, SPACES)
 
 
-def spaced(form, where):
-    """A restored text with its written line ends and tabs taken out, and where its characters were at first."""
-    again, within = unhidden(form, SPACES)
+def composed(form, where, hidden, code=" "):
+    """What `unhidden` makes of an already restored text, and where its characters were at first."""
+    again, within = unhidden(form, hidden, code)
 
     def first(index):
         start, end = within(index)

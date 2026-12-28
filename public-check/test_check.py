@@ -1544,11 +1544,53 @@ class Hidden(unittest.TestCase):
         folder = f"{HOMES[0][:3]}\x1b[m{HOMES[0][3:]}wang"
         self.assertEqual(self.text(f"https://a.test/{folder}"), {("home-folder", "a.txt:1")})
 
+    def test_an_escape_as_tools_write_it(self):
+        # bash, `cat -v`, `encodeURI`, Rust, XML twice, pytest and printf.
+        escapes = ("\\E[31m", "^[[31m", "%1B[31m", "%1b%5B31m", "\\u{1b}[31m", "&#x1B;[31m", "&#27;[31m", "#x1B[31m")
+        escapes += ("\\33[31m",)
+        for code in escapes:
+            for rule, thing in (("secret", SAMPLE), ("home-folder", self.FOLDER), ("private-term 1", "zorblax")):
+                for before, line in (("", 1), ("\x1b[0m\n", 2)):
+                    with self.subTest(rule, code=code, before=before):
+                        found = self.text(f"{before}x{code}{thing}", terms=["zorblax"])
+                        self.assertEqual(found, {(rule, f"a.txt:{line}")})
+            with self.subTest("inside", code=code):
+                self.assertIn(("secret", "a.txt:1"), self.text(f"{SAMPLE[:5]}{code}{SAMPLE[5:]}"))
+            with self.subTest("behind a written line end", code=code):
+                self.assertEqual(self.text(f"a\\n{code}{SAMPLE[:5]}{code}{SAMPLE[5:]}"), {("secret", "a.txt:1")})
+
+    def test_the_codes_that_take_one_backslash_differ(self):
+        self.assertNotEqual(check.LAST_CODE, check.CODE)
+        self.assertNotEqual(check.OTHER_LAST_CODE, check.OTHER_CODE)
+
+    def test_what_looks_like_an_escape_of_another_tool_is_read_as_well(self):
+        # The first letter would end a code that `^[[` begins, and a real code stands inside the thing.
+        for rule, thing in (("secret", SAMPLE), ("home-folder", self.FOLDER), ("private-term 1", "zorblax")):
+            with self.subTest(rule):
+                text = f"^[[{thing[:3]}\x1b[31m{thing[3:]}"
+                self.assertEqual(self.text(text, terms=["zorblax"]), {(rule, "a.txt:1")})
+
+    def test_the_edges_of_what_belongs_to_a_web_address(self):
+        page = (HOMES[0] + "wang").replace("/", "%2F")
+        # An escape that ends where the address begins is not a part of it.
+        self.assertEqual(self.text(f"\\u0041https://a.test/{page}"), set())
+        # One that ends where the folder ends is.
+        self.assertEqual(self.text(f"https://a.test/{page[:-1]}&#103;"), {("home-folder", "a.txt:1")})
+        # A percent sign right behind the folder is not a part of what was found.
+        folder = f"{HOMES[0][:3]}\x1b[m{HOMES[0][3:]}wang"
+        self.assertEqual(self.text(f"https://a.test/{folder}%20"), {("home-folder", "a.txt:1")})
+
+    def test_very_many_escapes_of_every_kind_take_no_longer(self):
+        start = time.monotonic()
+        for form in ("^[", "^[[", "^[]", "#x1B]", "%1B", "%1B%5B", "%1B%5D", "&#27;]", "\\E]"):
+            self.text(form * (400_000 // len(form)), terms=["zorblax"])
+        self.assertLess(time.monotonic() - start, 30)
+
     def test_very_many_replacements_take_little_memory(self):
         text = "%41" * 200_000
         tracemalloc.start()
         try:
-            form, where = check.unhidden(text, check.HIDDEN)
+            form, where = check.unhidden(text, check.USUAL.hidden)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
