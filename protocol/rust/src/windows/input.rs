@@ -11,10 +11,13 @@ use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 
 use super::client::{limit, pass_on, Failed};
 use super::{ok, owned, raw, EXCHANGE};
-use crate::{Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
+use crate::{Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// What came through standard input.
 // Made once in the life of a program, so the room that the request takes does not matter.
@@ -40,12 +43,14 @@ impl Reply {
         let (mut output, text) = (self.output, answer.to_text(&self.id));
         // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
         let (done, written) = mpsc::channel();
-        let writing = std::thread::spawn(move || {
+        let writing = std::thread::Builder::new().spawn(move || {
             // A caller that is gone does not matter to the window.
             _ = output.write_all(&text);
             drop(output);
             _ = done.send(());
         });
+        // Without a thread there is no answer.
+        let Ok(writing) = writing else { return };
         if written.recv_timeout(EXCHANGE).is_ok() {
             _ = writing.join();
         }
@@ -70,11 +75,14 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     // A caller that does not close its end must not keep this program. The read cannot be called off, so it gets a
     // thread, which is left behind when the time is up: then there is only to end.
     let (done, read) = mpsc::channel();
-    let reading = std::thread::spawn(move || {
+    let reading = std::thread::Builder::new().spawn(move || {
         let mut text = Vec::new();
         let read = File::from(input).take(most as u64 + 1).read_to_end(&mut text);
         _ = done.send(read.map(|_| text));
     });
+    let Ok(reading) = reading else {
+        return Incoming::Done(2);
+    };
     let Ok(Ok(text)) = read.recv_timeout(EXCHANGE.saturating_sub(start.elapsed())) else {
         return Incoming::Done(2);
     };
@@ -91,6 +99,11 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
         .map_err(Failed::NotSent)
         .and_then(|file| pass_on(program, &file, &text, &request.id, limit(&request), Duration::from_secs(2)));
     match passed {
+        // A raised one has no pipe: it may run all the same, and would stay unlocked.
+        Err(Failed::NotRunning) if matches!(request.action, Action::Lock {}) && another_one_runs().unwrap_or(true) => {
+            reply(request.id).send(&Code::BUSY.into());
+            Incoming::Done(0)
+        }
         Err(Failed::NotRunning) => {
             let reply = reply(request.id.clone());
             Incoming::Mine(request, reply)
@@ -107,6 +120,30 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
         Err(_) => {
             reply(request.id).send(&Code::BUSY.into());
             Incoming::Done(0)
+        }
+    }
+}
+
+/// Whether another process with the file name of this program runs.
+fn another_one_runs() -> io::Result<bool> {
+    let file = std::env::current_exe()?;
+    let name = file.file_name().ok_or(io::ErrorKind::NotFound)?.to_string_lossy().to_lowercase();
+    // SAFETY: a new handle that only this function closes.
+    let processes = unsafe { owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) }?;
+    // SAFETY: a structure of numbers, for which zero is a value.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: the handle is open, and the size is set.
+    ok(unsafe { Process32FirstW(raw(&processes), &mut entry) })?;
+    loop {
+        let length = entry.szExeFile.iter().position(|&unit| unit == 0).unwrap_or(entry.szExeFile.len());
+        let found = String::from_utf16_lossy(&entry.szExeFile[..length]).to_lowercase();
+        if entry.th32ProcessID != std::process::id() && found == name {
+            return Ok(true);
+        }
+        // SAFETY: as above.
+        if unsafe { Process32NextW(raw(&processes), &mut entry) } == 0 {
+            return Ok(false);
         }
     }
 }

@@ -29,14 +29,19 @@ public sealed class Cases
 
     private static string Name(JsonElement one) => one.GetProperty("name").GetString()!;
 
+    /// <summary>Fields of the samples that no action has; they are ignored.</summary>
+    private static readonly string[] Unknown = ["x", "Action", "reason"];
+
     /// <summary>
     /// What was read has the values of the text: each field that is written again is the one of the text, or false, which
-    /// is what a field that was left out means.
+    /// is what a field that was left out means. And each field of the text that is known is written again.
     /// </summary>
     private static void AssertFrom(JsonNode? again, JsonNode? original, string name)
     {
         if (again is JsonObject fields && original is JsonObject from)
         {
+            foreach (var (field, _) in from)
+                Assert.True(fields.ContainsKey(field) || Unknown.Contains(field), $"{name}: {field} is lost");
             foreach (var (field, value) in fields)
             {
                 if (from.TryGetPropertyValue(field, out var expected)) AssertFrom(value, expected, name);

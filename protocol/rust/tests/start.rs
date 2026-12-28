@@ -76,6 +76,24 @@ impl Drop for Window {
     }
 }
 
+fn lock_is_not_taken_while_another_one_runs() {
+    // A name of its own, so that no other test counts.
+    let copy = Removed(peer().with_file_name(format!("locking-{}.exe", std::process::id())));
+    std::fs::copy(peer(), &copy.0).unwrap();
+    let locking = Request { id: "l1".into(), action: Action::Lock {} };
+    {
+        // It has no pipe, as one raised by User Account Control has none.
+        let _other = Running(Command::new(&copy.0).arg("--wait").stdin(Stdio::piped()).spawn().unwrap());
+        assert_eq!(start_with(&copy.0, &locking).unwrap().code, Code::BUSY);
+    }
+    // The one that has answered may still be ending.
+    let start = Instant::now();
+    while start_with(&copy.0, &locking).unwrap().code != Code::TAKEN {
+        assert!(start.elapsed() < Duration::from_secs(10), "alone, it does not lock");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 fn ending() -> Request {
     Request { id: "end".into(), ..request(r"C:\a.pdf") }
 }
@@ -113,7 +131,9 @@ fn an_answer_that_is_not_read_does_not_keep_the_program() {
 
 #[test]
 fn a_program_is_started_once_and_then_asked() {
-    // Here, because only one test at a time can have the program as the window.
+    // Here, because only one test at a time can have the program as the window: a pipe of another program file would
+    // keep `lock` from being taken.
+    lock_is_not_taken_while_another_one_runs();
     an_answer_that_is_not_read_does_not_keep_the_program();
     let request = request(r"C:\報告\一.pdf");
     let under = |id: &str| Request { id: id.into(), ..request.clone() };

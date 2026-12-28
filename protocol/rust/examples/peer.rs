@@ -1,6 +1,7 @@
 //! What tests/start.rs starts: a program without a window that takes `word` and, slowly, `status`. It says which way
 //! the request came, under which id and, through the pipe, from which process, and ends by itself: after 60 s, or once
 //! it has answered a request with the id "end" that came through the pipe, so that a test leaves none behind.
+//! It takes `lock` as well, and with `--wait` it only runs until its input ends.
 //! With `--ask` and the program file of the peer in C#, it asks that one and prints which process that one saw.
 #[cfg(not(windows))]
 fn main() {}
@@ -28,7 +29,7 @@ fn main() {
 
     impl Receiver for Peer {
         fn offers(&self, action: &str) -> bool {
-            matches!(action, "word" | "status")
+            matches!(action, "word" | "status" | "lock")
         }
 
         fn take(&self, request: Request, caller: u32) -> Answer {
@@ -49,6 +50,10 @@ fn main() {
         Some("--capabilities") => println!("{}", capabilities(Program::FastVault, "1.0.0", &["word", "status"])),
         Some("--request") => match from_input(Program::FastVault, |action| peer.offers(action)) {
             Incoming::Done(code) => std::process::exit(code),
+            // No window after `lock`.
+            Incoming::Mine(request, reply) if matches!(request.action, Action::Lock {}) => {
+                reply.send(&came_by("start", &request, None));
+            }
             Incoming::Mine(request, reply) => {
                 let server = Server::start(Program::FastVault, peer.clone());
                 reply.send(&came_by("start", &request, None));
@@ -59,6 +64,8 @@ fn main() {
                 drop(server);
             }
         },
+        // Only runs until its input ends.
+        Some("--wait") => _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink()),
         Some("--ask") => {
             let file = std::path::PathBuf::from(std::env::args_os().nth(2).unwrap_or_default());
             let files = vec![FileRef::new(r"C:\a.pdf")];

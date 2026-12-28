@@ -217,18 +217,23 @@ fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) 
         .stderr(Stdio::null())
         .spawn()?;
     let (sending, mut printing) = (child.stdin.take(), child.stdout.take());
-    std::thread::spawn(move || {
+    // Not waited for: a program may answer without having read everything.
+    let sent = std::thread::Builder::new().spawn(move || {
         if let (Some(mut pipe), Some(input)) = (sending, input) {
             // A program that does not read says so by not answering.
             _ = pipe.write_all(&input);
         }
     });
     let (done, answer) = mpsc::channel();
-    std::thread::spawn(move || {
+    let read = std::thread::Builder::new().spawn(move || {
         let mut text = Vec::new();
         let read = printing.as_mut().map(|p| p.take(MOST as u64 + 1).read_to_end(&mut text));
         _ = done.send(matches!(read, Some(Ok(length)) if length <= MOST).then_some(text));
     });
+    // The program has started: without the threads there is no answer, which is not the same as nothing sent.
+    if sent.is_err() || read.is_err() {
+        return Ok(None);
+    }
     Ok(answer.recv_timeout(limit).ok().flatten())
 }
 

@@ -12,8 +12,9 @@ using FileIdInformation = Fast.Protocol.PipeClient.FileIdInformation;
 namespace Fast.Protocol.Tests;
 
 /// <summary>
-/// The pipe on Windows, also with the implementation in Rust at the other end. Each test uses the name of another
-/// program, so that they can run at the same time.
+/// The pipe on Windows, also with the implementation in Rust at the other end. The tests of one class run one after
+/// another, so a name of a program can be used again. Not tried, as it needs a second account or raised rights: a program
+/// raised by User Account Control, and a caller of another integrity level.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class PipeTests
@@ -319,7 +320,7 @@ public sealed class PipeTests
             var asked = await PipeClient.Ask(program, file, Word with { Id = "pipe-2" });
             Assert.Equal(("pipe", "pipe-2"), Came(asked));
             Assert.Equal(Environment.ProcessId, asked.Answer!.Result!["caller"]!.GetValue<int>());
-            if (variable == "FAST_PEER_CSHARP") await ACallerInRustIsKnown(file);
+            if (variable == "FAST_PEER_CSHARP" && RustPeer is not null) await ACallerInRustIsKnown(file, RustPeer);
             // Started again although it is open: the second process passes the request on.
             Assert.Equal(("pipe", "again-3"), Came(await PipeClient.StartWith(file, Word with { Id = "again-3" })));
             // A copy does not take the open program for its own, so nothing is sent. It needs the files beside the program.
@@ -351,13 +352,145 @@ public sealed class PipeTests
             }
         }
         finally { _ = await PipeClient.Ask(program, file, ending); }
+        // Said last, so that everything else is tried without it.
+        Assert.SkipWhen(variable == "FAST_PEER_CSHARP" && RustPeer is null, "All tried but a caller in Rust: FAST_PEER_RUST names it.");
+    }
+
+    private static string? RustPeer => Environment.GetEnvironmentVariable("FAST_PEER_RUST");
+
+    [Theory]
+    [InlineData("FAST_PEER_CSHARP")]
+    [InlineData("FAST_PEER_RUST")]
+    public async Task LockIsNotTakenWhileAnotherOneRuns(string variable)
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
+        var stop = TestContext.Current.CancellationToken;
+        // A name of its own, so that no other test counts. It needs the files beside the program.
+        var copy = Path.Combine(Path.GetDirectoryName(file)!, Path.GetRandomFileName() + ".exe");
+        File.Copy(file, copy);
+        var locking = new Request("l1", new LockAction());
+        try
+        {
+            // It has no pipe, as one raised by User Account Control has none.
+            using (var other = Process.Start(new ProcessStartInfo(copy, "--wait") { RedirectStandardInput = true })!)
+            {
+                try { Assert.Equal(Code.Busy, (await PipeClient.StartWith(copy, locking)).Answer!.Code); }
+                finally
+                {
+                    other.Kill();
+                    await other.WaitForExitAsync(stop);
+                }
+            }
+            // The one that has answered may still be ending.
+            var waited = Stopwatch.StartNew();
+            while ((await PipeClient.StartWith(copy, locking)).Answer!.Code != Code.Taken)
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(10), "Alone, it does not lock.");
+                await Task.Delay(200, stop);
+            }
+        }
+        finally
+        {
+            try { File.Delete(copy); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// A peer that does not read what it is sent, more than a pipe holds, and stays. Its standard error is given a pipe of
+    /// this process, whose end shows that the peer neither writes to it nor holds it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerCountsAndTheStandardErrorStaysHere()
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable("FAST_PEER_CSHARP");
+        Assert.SkipWhen(file is null, "FAST_PEER_CSHARP names the program to start.");
+        var stop = TestContext.Current.CancellationToken;
+        const int errorNumber = -12;
+        using var error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        var mine = GetStdHandle(errorNumber);
+        var request = new Request("deaf", new WordAction([.. Enumerable.Repeat(Files[0], 10_000)]));
+        Environment.SetEnvironmentVariable("FAST_PEER_DEAF", "1");
+        var clock = Stopwatch.StartNew();
+        try
+        {
+            Assert.NotEqual(0, SetStdHandle(errorNumber, error.ClientSafePipeHandle.DangerousGetHandle()));
+            var reply = await PipeClient.StartWith(file, request);
+            Assert.Equal((Delivery.Answered, Code.Taken), (reply.Delivery, reply.Answer!.Code));
+            Assert.InRange(clock.ElapsedMilliseconds, 0, 12_000);
+        }
+        finally
+        {
+            _ = SetStdHandle(errorNumber, mine);
+            Environment.SetEnvironmentVariable("FAST_PEER_DEAF", null);
+        }
+        error.DisposeLocalCopyOfClientHandle();
+        var said = new StreamReader(error).ReadToEndAsync(stop);
+        Assert.Equal("", await said.WaitAsync(TimeSpan.FromSeconds(5), stop));
+    }
+
+    [DllImport("kernel32")]
+    private static extern nint GetStdHandle(int number);
+    [DllImport("kernel32")]
+    private static extern int SetStdHandle(int number, nint handle);
+
+    [Fact]
+    public async Task AnAnswerCutOffIsNoAnswer()
+    {
+        OnlyOnWindows();
+        var stop = TestContext.Current.CancellationToken;
+        await using var place = PipeServer.MakePlace(Identity.OfThisProgram(), FastProgram.FastNotes, first: true);
+        var serving = Task.Run(async () =>
+        {
+            await place.WaitForConnectionAsync(stop);
+            await place.Receive(Format.Most, stop);
+            // The length says 100 bytes, and one comes.
+            await place.WriteAsync(new byte[] { 100, 0, 0, 0, (byte)'{' }, stop);
+            place.WaitForPipeDrain();
+            place.Disconnect();
+        }, stop);
+        Assert.Equal(Delivery.NoAnswer, (await PipeClient.Ask(FastProgram.FastNotes, ThisFile, Word)).Delivery);
+        await serving;
+    }
+
+    /// <summary>Takes a request and does not answer it until told to.</summary>
+    private sealed class Held : IReceiver
+    {
+        public readonly TaskCompletionSource Entered = new(), Release = new();
+
+        public bool Offers(string action) => true;
+
+        public async ValueTask<Answer> Take(Request request, int caller)
+        {
+            Entered.SetResult();
+            await Release.Task;
+            return new(Code.Taken);
+        }
+    }
+
+    [Fact]
+    public async Task StoppingWhileARequestIsHandledLeavesItWithoutAnAnswer()
+    {
+        OnlyOnWindows();
+        var stop = TestContext.Current.CancellationToken;
+        var receiver = new Held();
+        var server = new PipeServer(FastProgram.FastVault, receiver);
+        var asked = PipeClient.Ask(FastProgram.FastVault, ThisFile, Word);
+        await receiver.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), stop);
+        // The receiver keeps its place; stopping does not wait for it for good.
+        var clock = Stopwatch.StartNew();
+        server.Dispose();
+        Assert.InRange(clock.ElapsedMilliseconds, 0, 4000);
+        receiver.Release.SetResult();
+        Assert.Equal(Delivery.NoAnswer, (await asked).Delivery);
     }
 
     /// <summary>The other direction between the two languages: the peer in Rust asks the open one in C#.</summary>
-    private static async Task ACallerInRustIsKnown(string file)
+    private static async Task ACallerInRustIsKnown(string file, string rust)
     {
-        var rust = Environment.GetEnvironmentVariable("FAST_PEER_RUST");
-        if (rust is null) return;
         var stop = TestContext.Current.CancellationToken;
         using var process = Process.Start(new ProcessStartInfo(rust, ["--ask", file]) { RedirectStandardOutput = true })!;
         try

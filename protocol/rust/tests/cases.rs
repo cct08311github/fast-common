@@ -11,11 +11,17 @@ fn cases(file: &str) -> Vec<Value> {
     cases
 }
 
+/// Fields of the samples that no action has; they are ignored.
+const UNKNOWN: [&str; 3] = ["x", "Action", "reason"];
+
 /// What was read has the values of the text: each field that is written again is the one of the text, or false, which is
-/// what a field that was left out means.
+/// what a field that was left out means. And each field of the text that is known is written again.
 fn assert_from(again: &Value, original: &Value, name: &Value) {
     match (again, original) {
         (Value::Object(again), Value::Object(original)) => {
+            for field in original.keys() {
+                assert!(again.contains_key(field) || UNKNOWN.contains(&field.as_str()), "{name}: {field} is lost");
+            }
             for (field, value) in again {
                 match original.get(field) {
                     Some(original) => assert_from(value, original, name),

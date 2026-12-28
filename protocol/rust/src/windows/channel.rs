@@ -124,7 +124,7 @@ impl Channel {
         Ok(())
     }
 
-    fn write(&self, mut text: &[u8], until: Until) -> io::Result<()> {
+    pub(super) fn write(&self, mut text: &[u8], until: Until) -> io::Result<()> {
         while !text.is_empty() {
             let (start, length) = (text.as_ptr(), text.len() as u32);
             // SAFETY: the text does not change until the wait is over.

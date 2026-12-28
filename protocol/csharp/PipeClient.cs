@@ -188,6 +188,7 @@ public static partial class PipeClient
     /// <summary>
     /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
     /// --request it goes on as the window, and so it starts in its own folder and does not hold on to the one of this program.
+    /// The output counts once it is complete, also when the program has not read all of its input.
     /// No output when it takes too long or prints too much; two threads and the pipes stay until it closes them.
     /// </summary>
     private static async Task<(bool Started, byte[]? Output)> Run(string file, string argument, byte[] input)
@@ -195,15 +196,17 @@ public static partial class PipeClient
         if (!Path.IsPathFullyQualified(file)) return (false, null);
         using var process = new Process();
         process.StartInfo = new(file, [argument]) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(file) };
-        try { process.Start(); }
+        try { StartWithoutError(process); }
         catch (Win32Exception) { return (false, null); }
         using var clock = new CancellationTokenSource(Starting);
-        // A program that does not read says so by not answering.
-        var sending = Task.Run(async () =>
+        // Not waited for: a program may answer without having read everything. Taken here, as the process is disposed of
+        // on return while the writing may go on.
+        var writing = process.StandardInput.BaseStream;
+        _ = Task.Run(async () =>
         {
             try
             {
-                await using var pipe = process.StandardInput.BaseStream;
+                await using var pipe = writing;
                 await pipe.WriteAsync(input, clock.Token);
             }
             catch (Exception e) when (e is IOException or OperationCanceledException) { }
@@ -212,11 +215,35 @@ public static partial class PipeClient
         try
         {
             // The streams of a process cannot be called off, so waiting for them is.
-            var output = await collecting.WaitAsync(clock.Token);
-            await sending.WaitAsync(clock.Token);
-            return (true, output);
+            return (true, await collecting.WaitAsync(clock.Token));
         }
         catch (Exception e) when (e is IOException or OperationCanceledException) { return (true, null); }
+    }
+
+    private static readonly Lock OneStart = new();
+
+    /// <summary>
+    /// The started program gets no standard error, as from the implementation in Rust, and does not hold on to that of
+    /// this program, which whoever reads it would otherwise never see end. Both are set back at once; only a process
+    /// that another thread starts in between sees them.
+    /// </summary>
+    private static void StartWithoutError(Process process)
+    {
+        const int errorNumber = -12;
+        const uint inherit = 1;
+        lock (OneStart)
+        {
+            var mine = GetStdHandle(errorNumber);
+            var inherited = mine is not (0 or -1) && GetHandleInformation(mine, out var flags) != 0 && (flags & inherit) != 0;
+            if (inherited) _ = SetHandleInformation(mine, inherit, 0);
+            _ = SetStdHandle(errorNumber, 0);
+            try { process.Start(); }
+            finally
+            {
+                _ = SetStdHandle(errorNumber, mine);
+                if (inherited) _ = SetHandleInformation(mine, inherit, inherit);
+            }
+        }
     }
 
     /// <summary>FILE_ID_INFO. The 16 bytes of the id are held as two numbers.</summary>
@@ -237,4 +264,8 @@ public static partial class PipeClient
     [LibraryImport("kernel32", SetLastError = true)]
     private static unsafe partial uint GetFinalPathNameByHandleW(SafeFileHandle file, char* path, uint length, uint flags);
     [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(uint process);
+    [LibraryImport("kernel32")] private static partial nint GetStdHandle(int number);
+    [LibraryImport("kernel32")] private static partial int SetStdHandle(int number, nint handle);
+    [LibraryImport("kernel32")] private static partial int GetHandleInformation(nint handle, out uint flags);
+    [LibraryImport("kernel32")] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
 }

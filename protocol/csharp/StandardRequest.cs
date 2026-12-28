@@ -63,10 +63,25 @@ public sealed partial class StandardRequest
             return (null, 0);
         }
         var passed = Task.Run(() => PipeClient.PassOn(program, Environment.ProcessPath!, text!, id, PipeClient.LimitOf(request), TimeSpan.FromSeconds(2))).GetAwaiter().GetResult();
-        if (passed.Delivery == Delivery.NotRunning) return (new(request, answers), 0);
+        // A raised one has no pipe: it may run all the same, and would stay unlocked.
+        var unlocked = request.Action is LockAction && passed.Delivery == Delivery.NotRunning && AnotherOneRuns();
+        if (passed.Delivery == Delivery.NotRunning && !unlocked) return (new(request, answers), 0);
         // Only without an answer was something sent: the caller must not take that for refused.
         Write(answers, (passed.Answer ?? new(passed.Delivery == Delivery.NoAnswer ? Code.NoAnswer : Code.Busy)).ToText(id));
         return (null, 0);
+    }
+
+    /// <summary>Whether another process with the file name of this program runs. True also when that cannot be told.</summary>
+    private static bool AnotherOneRuns()
+    {
+        try
+        {
+            var found = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(Environment.ProcessPath!));
+            var another = found.Any(process => process.Id != Environment.ProcessId);
+            foreach (var process in found) process.Dispose();
+            return another;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { return true; }
     }
 
     /// <summary>

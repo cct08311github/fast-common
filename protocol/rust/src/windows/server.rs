@@ -34,7 +34,8 @@ const PLACES: u32 = 4;
 pub trait Receiver: Send + Sync + 'static {
     /// Whether this action is taken at the moment.
     fn offers(&self, action: &str) -> bool;
-    /// Hands the action to the window and answers at once; questions to the user come afterwards. The whole request
+    /// Hands the action to the window and answers at once; questions to the user come afterwards. Only `capture` is
+    /// answered with code 0 once it is saved, and with code 7 when it cannot be saved. The whole request
     /// is given, so that one that comes again can be told from another with the same id. The answer gets its id here.
     ///
     /// `caller` is the process id of who sent it, only to compare with the window in front. It proves nothing and
@@ -62,11 +63,14 @@ impl Server {
         let stop = Arc::new(Event::new()?);
         // All places are made here, so that the name is ours from now until the end.
         let places: Vec<Channel> = (0..PLACES).map(|i| place(&me, program, i == 0)).collect::<io::Result<_>>()?;
-        let threads = places.into_iter().map(|channel| {
-            let (stop, receiver) = (stop.clone(), receiver.clone());
-            std::thread::spawn(move || serve(&channel, me.integrity, receiver.as_ref(), &stop))
-        });
-        Ok(Self { threads: threads.collect(), stop })
+        // Should a thread not start, dropping this ends the ones that have.
+        let mut server = Self { stop, threads: Vec::new() };
+        for channel in places {
+            let (stop, receiver) = (server.stop.clone(), receiver.clone());
+            let serving = move || serve(&channel, me.integrity, receiver.as_ref(), &stop);
+            server.threads.push(std::thread::Builder::new().spawn(serving)?);
+        }
+        Ok(server)
     }
 }
 

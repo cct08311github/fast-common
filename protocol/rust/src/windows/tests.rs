@@ -1,12 +1,13 @@
 //! The pipe with callers and receivers that do not keep to the rules. Each test uses the name of another program, so
-//! that they can run at the same time.
+//! that they can run at the same time. Not tried, as it needs a second account or raised rights: a program raised by
+//! User Account Control, and a caller of another integrity level that gets as far as being read.
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{mpsc, Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY};
@@ -162,6 +163,7 @@ fn a_request_arrives_and_is_answered() {
         drop(server);
         assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
     }
+    stopping_while_a_request_is_handled(Program::FastPdf);
 }
 
 /// A second name of the program file, removed when dropped.
@@ -294,6 +296,20 @@ fn a_receiver_with_a_strange_answer_is_not_believed() {
             assert!(matches!(ask(Program::FastRemote, &this_file(), &request()), Err(Failed::NoAnswer)));
         });
     }
+    // Cut off in the middle: the length says 100 bytes, and one comes.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            server.connect(until).unwrap();
+            server.receive(MOST, until).unwrap().unwrap();
+            server.write(&[100, 0, 0, 0, b'{'], until).unwrap();
+            // SAFETY: the handle is open.
+            unsafe {
+                windows_sys::Win32::Storage::FileSystem::FlushFileBuffers(server.handle());
+                windows_sys::Win32::System::Pipes::DisconnectNamedPipe(server.handle())
+            };
+        });
+        assert!(matches!(ask(Program::FastRemote, &this_file(), &request()), Err(Failed::NoAnswer)));
+    });
 }
 
 #[test]
@@ -319,6 +335,33 @@ fn an_end_that_never_stops_sending_is_given_up_in_time() {
     assert!((Duration::from_millis(150)..Duration::from_secs(2)).contains(&waited), "{waited:?}");
     drop(server);
     writing.join().unwrap();
+}
+
+/// Run by the tests that need a name of their own after the others of that name are done with it.
+fn stopping_while_a_request_is_handled(program: Program) {
+    struct Slow(mpsc::Sender<()>);
+    impl Receiver for Slow {
+        fn offers(&self, action: &str) -> bool {
+            Echo.offers(action)
+        }
+
+        fn take(&self, request: Request, caller: u32) -> Answer {
+            _ = self.0.send(());
+            std::thread::sleep(Duration::from_millis(500));
+            Echo.take(request, caller)
+        }
+    }
+
+    let (entered, enter) = mpsc::channel();
+    let server = Server::start(program, Arc::new(Slow(entered))).unwrap();
+    let asking = std::thread::spawn(move || ask(program, &this_file(), &request()));
+    enter.recv_timeout(Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
+    drop(server);
+    // It has waited for the receiver, whose answer is not sent any more.
+    assert!(start.elapsed() >= Duration::from_millis(300), "{:?}", start.elapsed());
+    let asked = asking.join().unwrap();
+    assert!(matches!(asked, Err(Failed::NoAnswer)), "{asked:?}");
 }
 
 /// For the rest of this thread.
