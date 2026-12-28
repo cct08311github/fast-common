@@ -16,6 +16,7 @@ import json
 import lzma
 import os
 import re
+import string
 import subprocess
 import sys
 import zipfile
@@ -55,6 +56,12 @@ KEY_FORMS = "|".join(
     )
 )
 
+# What may stand before a path from the root: no letter of a longer path or of a web address. A compiler's option
+# of one letter and the name of this machine are not part of one.
+BEFORE_A_ROOT = (
+    r"(?:(?<![A-Za-z0-9_.])|(?<=-[A-Za-z])(?<![^\s\"'`=,]-[A-Za-z])|(?<=file://localhost))"
+)
+
 RULES = {
     "secret": re.compile(KEY_FORMS),
     "private-address": re.compile(
@@ -68,8 +75,8 @@ RULES = {
     # A user name may be in any language. The \b after the names that are fine stays Unicode, so a longer one is not,
     # and neither is one that goes on after a dot or a hyphen.
     "home-folder": re.compile(
-        r"(?<![A-Za-z0-9_.])/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
-        r"|(?<![A-Za-z0-9_.])(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
+        BEFORE_A_ROOT + r"/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
+        r"|" + BEFORE_A_ROOT + r"(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
         # As macOS writes it, it may follow anything, as a linker's option does. Check.text leaves out web addresses.
         r"|(?-i:/Volumes/)[^\W_][\w.-]*"
         # In other letters, the boundary leaves the path of a web address alone.
@@ -82,6 +89,8 @@ RULES = {
 
 # A web address ends at a space, a quote or an angle bracket, and here also at a backslash and at Chinese punctuation.
 WEB_ADDRESS = re.compile(r"""https?://[^\s"'`<>\\\u3000-\u303f\uff00-\uffef]*""", re.I)
+# Only behind one of these is a `/Volumes/` in a web address taken for its path, and not for one written after it.
+OF_A_PATH = frozenset(string.ascii_letters + string.digits + "_.-")
 FORBIDDEN_NAME = re.compile(
     r"(?:^|/)(?:\.env(?:\.(?!example$|sample$)[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)|private-terms\.txt|[^/]+\.(?:pfx|p12|ppk|kdbx?|rdp|rdg|pst|ost|msg|eml|dmp))$",
     re.I,
@@ -142,6 +151,9 @@ ESCAPE = re.compile(
     r"|(?:\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})|&#[xX]([0-9a-fA-F]{1,8});)"
     r"|&#([0-9]{1,8});"
 )
+# A line end, a tab or a return written as an escape, also one escaped again. Read from its first backslash only,
+# so that a long row of them takes no longer.
+SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
 
 
 class Git:
@@ -297,34 +309,43 @@ class Check:
 
             return found
 
-        found = lines_of(text)
+        def allowed(rule, what):
+            return self.allowed(rule, path, what)
+
+        self.search(text, binary, lines_of(text), allowed)
+        # Escapes hide a word, or their letter joins what follows. Restoring them keeps every line in its place.
+        if not binary and ("\\" in text or "&#" in text):
+            plain = ESCAPE.sub(restored, text)
+
+            def allowed_restored(rule, what):
+                # An exception may have been written for what the escape's letter is read as a part of.
+                return allowed(rule, what) or any(allowed(rule, c + what) and f"\\{c}{what}" in text for c in "ntr")
+
+            for form in dict.fromkeys((plain, SPACE_ESCAPE.sub(" ", plain))):
+                if form != text:
+                    self.search(form, binary, lines_of(form), allowed_restored)
+        return hit
+
+    def search(self, text, binary, found, allowed):
         webs = None
         for rule, pattern in RULES.items():
             for match in pattern.finditer(text):
-                if match[0].startswith("/Volumes/"):
+                if match[0].startswith("/Volumes/") and text[match.start() - 1 : match.start()] in OF_A_PATH:
                     webs = [web.span() for web in WEB_ADDRESS.finditer(text)] if webs is None else webs
                     before = bisect.bisect_right(webs, (match.start(),)) - 1
                     if before >= 0 and match.start() < webs[before][1]:
                         continue
-                if not self.allowed(rule, path, match[0]):
+                if not allowed(rule, match[0]):
                     found(rule, match.start())
         # Compressed bytes look like short words and addresses now and then.
         if not binary:
-            self.addresses(text, path, found)
+            self.addresses(text, found, allowed)
         self.words(text, binary, found)
-        # A word or an address may be written with escapes. Restoring them keeps every line in its place.
-        if not binary and ("\\u" in text or "\\U" in text or "&#" in text):
-            plain = ESCAPE.sub(restored, text)
-            if plain != text:
-                found = lines_of(plain)
-                self.addresses(plain, path, found)
-                self.words(plain, binary, found)
-        return hit
 
-    def addresses(self, text, path, found):
+    def addresses(self, text, found, allowed):
         for match in EMAIL.finditer(text):
             fine = RESERVED_HOST.search(match[1]) or NOT_A_PERSON.search(match[0]) or COMMIT_EMAIL.fullmatch(match[0])
-            if not fine and not self.allowed("email", path, match[0]):
+            if not fine and not allowed("email", match[0]):
                 found("email", match.start())
 
     def words(self, text, binary, found):

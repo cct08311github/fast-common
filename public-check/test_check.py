@@ -875,8 +875,71 @@ class Push(Repository):
             with self.subTest(before=before), self.undone():
                 self.commit({f"{number}.txt": before + volume})
                 self.refused(f"home-folder: {number}.txt:1")
-        addresses = ("http://host.example", "https://host.example/api", "HTTPS://host.example/?at=")
+        addresses = ("http://host.example", "https://host.example/api", "HTTPS://host.example:8080", "http://host.example/v1.")
         self.commit({"web.txt": "".join(f"see <{address}{volume}>\n" for address in addresses)})
+        self.passes()
+
+    def test_a_volume_right_after_a_web_address(self):
+        volume = "/Vol" + "umes/disk/x"
+        for number, between in enumerate((":", ",", ";", ")", "]", "|", "?at=", "/")):
+            with self.subTest(between=between), self.undone():
+                self.commit({f"{number}.txt": "https://host.example" + between + volume})
+                self.refused(f"home-folder: {number}.txt:1")
+
+    def test_a_folder_behind_an_option_or_this_machine(self):
+        home, users, drive = "/ho" + "me/wang", "/Us" + "ers/wang", "/c/Us" + "ers/wang"
+        forms = (f"-I{home}/include", f"cc -L{users}/lib", f'"-I{drive}"', f"flags=-L{home}", f"a,-I{home}",
+                 f"`-I{home}`", f"file://localhost{home}/x", f"FILE://LOCALHOST{users}")
+        for number, form in enumerate(forms):
+            with self.subTest(number), self.undone():
+                self.commit({f"{number}.txt": form})
+                self.refused(f"home-folder: {number}.txt:1")
+        fine = ("https://host.example/home/about", "http://localhost/home/about", "https://host.example/a-b/home/about",
+                "see docs/x-y/home/about", "-I/home/user/include")
+        self.commit({"fine.txt": "\n".join(fine)})
+        self.passes()
+
+    def test_what_follows_an_escaped_line_end(self):
+        samples = {
+            "secret": KEYS[0],
+            "private-address": ADDRESS,
+            "private-host": HOST,
+            "home-folder": "/ho" + "me/wang",
+            "email": PERSON,
+            "private-term 1": "zorblax",
+        }
+        homes = {"mac": "/Us" + "ers/wang", "windows": "C:\\Us" + "ers\\wang", "bash": "/c/Us" + "ers/wang"}
+        cases = [(rule, rule, sample) for rule, sample in samples.items()]
+        cases += [(name, "home-folder", sample) for name, sample in homes.items()]
+        # As a log kept as JSON writes them, once and twice.
+        escapes = ("\\n", "\\t", "\\r", "\\\\n", "\\u0022")
+        files = {}
+        for number, (_, _, sample) in enumerate(cases):
+            files |= {f"{number}-{at}.json": f"one\ntwo{escape}{sample} end\n" for at, escape in enumerate(escapes)}
+        self.commit(files)
+        code, said = self.run_check("tree", FAST_PRIVATE_TERMS="zorblax")
+        self.assertEqual(code, 1, said)
+        for number, (case, rule, _) in enumerate(cases):
+            for at, escape in enumerate(escapes):
+                with self.subTest(case, escape=escape):
+                    # An address has its name before the @, which the letter of the escape only makes longer.
+                    self.assertIn(f"public-check: {rule}: {number}-{at}.json:2\n", said)
+                    self.assertEqual(said.count(f"{rule}: {number}-{at}.json:"), 1)
+
+    def test_what_an_escape_does_not_make_private(self):
+        lines = (
+            "C:\\temp\\new\\report.txt",
+            "C:\\Us" + "ers\\Public\\results",
+            "C:\\\\Us" + "ers\\\\runneradmin\\\\temp",
+            "https://host.example\\t/home/user\\n",
+            "https:\\u002f\\u002fhost.example\\u002fVol" + "umes\\u002f12",
+        )
+        self.commit({"a.txt": "\n".join(lines) + "\n"})
+        self.passes(FAST_PRIVATE_TERMS="zorblax")
+        # An exception for a name after a backslash still holds, though the letter looks like an escape's.
+        name = "thing." + "bank.inter" + "nal"
+        allow = "private-host b.txt " + name.replace(".", "\\.") + "\n"
+        self.commit({"b.txt": "share\\" + name + "\n", ".public-check-allow": allow})
         self.passes()
 
     def test_what_opens_first_holds_what_follows(self):
@@ -1143,6 +1206,13 @@ class Push(Repository):
         self.commit({name: text * 400_000 for name, text in (("a.txt", "a"), ("b.txt", "a."), ("c.xml", "<"), ("d.txt", "a@"))})
         start = time.monotonic()
         self.passes()
+        self.assertLess(time.monotonic() - start, 30)
+
+    def test_many_backslashes_take_no_longer(self):
+        forms = ("\\" * 400_000, "\\n" * 200_000, ("\\" * 1_000 + "x") * 400, "\\u" * 200_000)
+        self.commit({f"{number}.txt": form for number, form in enumerate(forms)})
+        start = time.monotonic()
+        self.passes(FAST_PRIVATE_TERMS="zorblax")
         self.assertLess(time.monotonic() - start, 30)
 
     def test_a_picture_is_named_for_a_person_to_look_at(self):

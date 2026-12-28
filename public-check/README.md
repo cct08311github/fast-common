@@ -35,7 +35,7 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 | `commit-email` | 提交者不是 GitHub 的 noreply 信箱 |
 | `email` | 信箱，`example.com`、`.test` 等保留名稱除外 |
 | `private-address`、`private-host` | 內網位址（10、172.16 到 172.31、192.168）與 `.corp`、`.lan`、`.internal`、`.intranet` 主機名稱 |
-| `home-folder` | 含使用者名稱的資料夾、外接硬碟路徑（照這個寫法的 `/Volumes/` 只放過 `http`、`https` 網址裡的；其他大小寫緊接在英數字、`_`、`.`、`-` 之後的視為網址路徑） |
+| `home-folder` | 含使用者名稱的資料夾、外接硬碟路徑（照這個寫法的 `/Volumes/` 只放過 `http`、`https` 網址裡緊接在英數字、`_`、`.`、`-` 之後的；其他大小寫緊接在英數字、`_`、`.`、`-` 之後的視為網址路徑） |
 | `project-link` | 私人對話與專案的連結 |
 | `file-name` | 憑證、密碼庫、遠端桌面設定、郵件、記憶體傾印等檔案 |
 | `author`、`unreadable` | Office 與 PDF 的作者；打不開、某部分超過 64 MiB 或用了 stored、deflate 以外壓縮法的 Office 檔 |
@@ -51,7 +51,7 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 
 超過三個字元的字詞，在程式名稱裡也找得到：大小寫換段處（`someAcmeClient`、`ACMEClient`）與字母和數字相接處（`2acme`、`ACME2`、`Acme1Client`）都算分開。前後直接接同樣大小寫字母的不算。
 
-文字裡的 `\uXXXX`、`\u{...}`、`\UXXXXXXXX` 與 `&#...;` 會先還原，再找一次私人字詞與信箱。
+文字裡的 `\uXXXX`、`\u{...}`、`\UXXXXXXXX`、`&#...;` 與寫成反斜線接 `n`、`t`、`r` 的換行、Tab、歸位，會先還原，再用全部規則找一次；原文照樣查。二進位檔不做還原。其他寫法的跳脫不還原。
 
 ## 誤報
 
