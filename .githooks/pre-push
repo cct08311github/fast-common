@@ -12,7 +12,7 @@ case $# in
 esac
 # "python" may still be Python 2, and "python3" may be a stand-in that only fails.
 for python in python3 python; do
-  if "$python" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null 2>/dev/null; then
+  if "$python" -c 'import sys; sys.exit(sys.version_info[0] != 3)' </dev/null >/dev/null 2>&1; then
     exec "$python" "$root/public-check/check.py" "$@"
   fi
 done

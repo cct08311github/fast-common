@@ -71,7 +71,9 @@ class Repository(unittest.TestCase):
     def environment(self, email=MINE, **more):
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "FAST_"))}
         names = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (("NAME", "someone"), ("EMAIL", email))}
-        return clean | names | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull} | more
+        # A check that nothing private is printed must not pass because the system's encoding wrote it another way.
+        fixed = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+        return clean | names | fixed | more
 
     def git(self, *arguments, email=MINE, good=True, **more):
         done = subprocess.run(["git", *arguments], cwd=self.repo, capture_output=True, env=self.environment(email, **more))
@@ -95,7 +97,7 @@ class Repository(unittest.TestCase):
     def run_check(self, *arguments, **more):
         """Without the hook. Returns the exit code and what it said."""
         line = [sys.executable, str(HERE / "check.py"), *arguments]
-        done = subprocess.run(line, cwd=self.repo, capture_output=True, text=True, env=self.environment(**more))
+        done = subprocess.run(line, cwd=self.repo, capture_output=True, text=True, encoding="utf-8", env=self.environment(**more))
         return done.returncode, done.stderr
 
     def back(self):
@@ -332,7 +334,7 @@ class Push(Repository):
         def asked(there):
             line = [sys.executable, str(HERE / "check.py"), "pre-push", str(self.place / "none.git")]
             given = f"refs/heads/main {new} refs/heads/main {there}\n"
-            return subprocess.run(line, cwd=self.repo, input=given, capture_output=True, text=True, env=self.environment()).returncode
+            return subprocess.run(line, cwd=self.repo, input=given, capture_output=True, text=True, encoding="utf-8", env=self.environment()).returncode
 
         self.assertEqual(asked("0" * 40), 1)
         self.assertEqual(asked(old), 0)
@@ -340,7 +342,7 @@ class Push(Repository):
     def test_the_hook_takes_one_or_two_arguments(self):
         def hook(*arguments, cwd=self.repo, given="", **more):
             line = ["sh", str(self.hook), *arguments]
-            done = subprocess.run(line, cwd=cwd, input=given, capture_output=True, text=True, env=self.environment(**more))
+            done = subprocess.run(line, cwd=cwd, input=given, capture_output=True, text=True, encoding="utf-8", env=self.environment(**more))
             return done.returncode, done.stderr
 
         for arguments in ((), ("a", "b", "c")):
@@ -377,10 +379,16 @@ class Push(Repository):
         self.commit({"a.txt": SAMPLE})
         self.refused("secret: a.txt:1", **path)
 
+    def test_the_hook_prints_nothing_while_it_looks_for_python(self):
+        path = self.stand_ins(python3="echo noise; exit 9", python=f'exec \'{Path(sys.executable).as_posix()}\' "$@"')
+        line = ["sh", str(self.hook), "tree"]
+        done = subprocess.run(line, cwd=self.repo, capture_output=True, text=True, encoding="utf-8", env=self.environment(**path))
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+
     def test_the_hook_refuses_without_python_3(self):
         # Python 2 answers the question about its version with 1.
         path = self.stand_ins(python3="exit 1", python="exit 1")
-        done = subprocess.run(["sh", str(self.hook), "tree"], cwd=self.repo, capture_output=True, text=True, env=self.environment(**path))
+        done = subprocess.run(["sh", str(self.hook), "tree"], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", env=self.environment(**path))
         self.assertEqual(done.returncode, 1, done.stderr)
         self.assertIn("public-check: needs Python 3", done.stderr)
 
@@ -403,7 +411,7 @@ class Push(Repository):
                     self.commit({".public-check-allow": allow})
 
     def test_the_shipped_hook_can_run(self):
-        listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True)
+        listed = subprocess.run(["git", "-C", str(HERE.parent), "ls-files", "-s", ".githooks/pre-push"], capture_output=True, text=True, encoding="utf-8")
         self.assertTrue(listed.stdout.startswith("100755 "), listed.stdout)
 
     def test_what_a_merge_changes_is_read(self):
@@ -493,7 +501,7 @@ class Push(Repository):
     def tree_of(self, folder, *arguments, term="Zorblax"):
         """The check of one commit, run in another folder. It never says the word it looked for."""
         line = [sys.executable, str(HERE / "check.py"), "tree", *arguments]
-        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, env=self.environment())
+        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, encoding="utf-8", env=self.environment())
         self.assertNotIn(term, done.stdout + done.stderr)
         return done.returncode, done.stderr
 
@@ -506,7 +514,7 @@ class Push(Repository):
             done = subprocess.run(["git", *arguments], cwd=folder, capture_output=True, env=self.environment())
             self.assertEqual(done.returncode, 0, done.stderr.decode())
         line = ["git", *more.get("options", ()), "push", "origin", "HEAD:from-there"]
-        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, env=self.environment())
+        done = subprocess.run(line, cwd=folder, capture_output=True, text=True, encoding="utf-8", env=self.environment())
         self.assertNotEqual(done.returncode, 0, done.stderr)
         self.assertIn("public-check: private-term 1: a.txt:1", done.stderr)
         self.assertNotIn("Zorblax", done.stderr)
@@ -1324,6 +1332,167 @@ class Boundaries(unittest.TestCase):
         self.assertEqual(found[0], "/Vol" + "umes/Backup-2.old")
 
 
+def looked_at(terms=(), allow=""):
+    """A check without a repository."""
+    with mock.patch.object(check, "read_terms", return_value=list(terms)):
+        looked = check.Check(None)
+    looked.allowed = check.Allowed(allow)
+    return looked
+
+
+class Hidden(unittest.TestCase):
+    """What stands right behind a colour code or a percent sign, or is written with them."""
+
+    FOLDER = HOMES[0] + "wang"
+
+    def text(self, text, allow="", terms=(), binary=False):
+        looked = looked_at(terms, allow)
+        looked.text(text, "a.txt", "a.txt", binary)
+        return set(looked.found)
+
+    def test_behind_a_colour_code_or_a_percent_sign(self):
+        escape = "\x1b"
+        colours = [escape + "[31m", *("\\" + written + "[0;1m" for written in ("x1b", "u001b", "033", "e"))]
+        for before in (*colours, "a%3D", "a%2F", "a%E4%B8%AD"):
+            for rule, thing in (("secret", SAMPLE), ("home-folder", self.FOLDER), ("private-term 1", "zorblax")):
+                with self.subTest(rule, before=before):
+                    self.assertEqual(self.text(f"x\n{before}{thing}", terms=["zorblax"]), {(rule, "a.txt:2")})
+
+    def test_written_with_percent_signs(self):
+        folder = self.FOLDER.replace("/", "%2F")
+        self.assertEqual(self.text(f"a%0A%0D\n{folder}"), {("home-folder", "a.txt:2")})
+        self.assertEqual(self.text("to=" + PERSON.replace("@", "%40")), {("email", "a.txt:1")})
+        # Bytes that are no UTF-8 stay as they are, also beside some that are.
+        self.assertEqual(self.text(f"%DA%E4%B8 {folder}"), {("home-folder", "a.txt:1")})
+
+    def test_a_web_address_keeps_its_path(self):
+        page = (HOMES[0] + "about").replace("/", "%2F")
+        for address in (f"https://a.test/{page}", f"https://a.test/x%20y/{page}", f"<a href=\"http://a.test/b{page}\">"):
+            with self.subTest(address):
+                self.assertEqual(self.text(address), set())
+        # What it asks for is read like any text, as it is when written plainly.
+        self.assertEqual(self.text(f"https://a.test/?at={page}"), {("home-folder", "a.txt:1")})
+        self.assertEqual(self.text(f"https://a.test/a%20{SAMPLE}"), {("secret", "a.txt:1")})
+
+    def test_a_binary_file_is_taken_as_it_is(self):
+        self.assertEqual(self.text("a%3D" + SAMPLE, binary=True), set())
+
+    def test_an_exception_holds_only_at_its_place(self):
+        allow = f"email a.txt n{check.re.escape(PERSON)}\n"
+        written = "\\n" + PERSON
+        self.assertEqual(self.text(written, allow), set())
+        elsewhere = PERSON.replace("@", "&#64;")
+        self.assertEqual(self.text(f"{written}\n{elsewhere}", allow), {("email", "a.txt:2")})
+        # Written the same way elsewhere it is the same thing, and reviewed by the same line.
+        self.assertEqual(self.text(f"{written}\n{written}", allow), set())
+        self.assertEqual(self.text("%20" + PERSON, f"email a.txt %20{check.re.escape(PERSON)}\n"), set())
+
+    def test_very_many_exceptions_take_no_longer(self):
+        start = time.monotonic()
+        host = PERSON.partition("@")[2]
+        text = "".join(f"\\nu{number}@{host}\n" for number in range(80_000))
+        self.assertEqual(self.text(text, f"email a.txt nu[0-9]+@{check.re.escape(host)}\n"), set())
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_many_percent_signs_and_colour_codes_take_no_longer(self):
+        start = time.monotonic()
+        for form in ("%" * 400_000, "%E4" * 100_000, "\\" * 400_000 + "e", "\x1b[" * 100_000, "https://a.test/%41" * 20_000):
+            self.text(form, terms=["zorblax"])
+        self.assertLess(time.monotonic() - start, 30)
+
+    def test_more_ways_to_write_a_home_folder(self):
+        users, home = "Us" + "ers", "ho" + "me"
+        forms = [f"-isystem{self.FOLDER}", f"(-I{self.FOLDER}", f"-IC:\\{users}\\wang", f"-isystemC:/{users}/wang"]
+        for slash in ("\\/", "\\\\\\/"):
+            forms += [slash.join(("", folder, "wang")) for folder in (home, users)]
+            forms += [slash.join(("", "mnt", "c", users, "wang")), "C:" + slash.join(("", users, "wang"))]
+        forms.append("C:" + ("\\" * 4).join(("", users, "wang")))
+        for form in forms:
+            with self.subTest(form):
+                self.assertEqual(self.text(f'"{form}"'), {("home-folder", "a.txt:1")})
+        for fine in (f"https:\\/\\/a.test\\/{home}\\/about", f"a\\/{home}\\/about", f"\\/{home}\\/user\\/x"):
+            with self.subTest(fine):
+                self.assertEqual(self.text(f'"{fine}"'), set())
+
+    def test_digits_alone_are_not_found_beside_letters(self):
+        self.assertEqual(self.text("ab123456cd 9f123456 123456e", terms=["123456"]), set())
+        for text in ("no. 123456.", "(123456)", "id_123456", "編號123456號"):
+            with self.subTest(text):
+                self.assertEqual(self.text(text, terms=["123456"]), {("private-term 1", "a.txt:1")})
+
+
+class Files(unittest.TestCase):
+    """Authors, exceptions and what a person has to look at."""
+
+    def file(self, content, path="a.pdf", allow=""):
+        looked = looked_at(allow=allow)
+        looked.file(content if isinstance(content, bytes) else content.encode(), path, path)
+        return looked
+
+    def package(self, parts, allow=""):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as out:
+            for part, text in parts.items():
+                out.writestr(part, text)
+        return set(self.file(data.getvalue(), "a.docx", allow).found)
+
+    def test_an_author_beside_a_comment(self):
+        for text in (
+            "<!-- <dc:creator><![CDATA[Wang]]></dc:creator> -->",
+            "<dc:creator><!--x-->Wang</dc:creator>",
+            "<dc:creator><?x?>Wang</dc:creator>",
+            "<Company> <!--x--> <![CDATA[Wang]]></Company>",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.package({"docProps/core.xml": text}), {("author", "a.docx")})
+
+    def test_the_people_of_views_and_of_visio(self):
+        for part, text in (
+            ("xl/workbook.xml", '<customWorkbookView name="王小明" guid="{1}"/>'),
+            ("visio/comments.xml", '<AuthorEntry ID="1" Name="王小明"/>'),
+        ):
+            with self.subTest(part):
+                self.assertEqual(self.package({part: text}), {("author", "a.docx")})
+
+    def test_the_printed_place_of_an_author_can_be_allowed(self):
+        parts = {"word/a.bin": "<dc:creator>Wang</dc:creator>"}
+        self.assertEqual(self.package(parts), {("author", "a.docx!word/a.bin")})
+        self.assertEqual(self.package(parts, "author a.docx!word/a.bin Wang"), set())
+
+    def test_every_creator_that_xmp_lists(self):
+        listed = "%PDF-1.7\n<dc:creator><rdf:Seq><rdf:li>unknown</rdf:li><rdf:li>王小明</rdf:li></rdf:Seq></dc:creator>"
+        self.assertEqual(set(self.file(listed).found), {("author", "a.pdf")})
+        allowed = listed.replace("unknown", "Wang")
+        self.assertEqual(set(self.file(allowed, allow="author a.pdf Wang").found), {("author", "a.pdf")})
+        self.assertEqual(set(self.file(allowed, allow="author a.pdf Wang|王小明").found), set())
+        # Other lists are not of creators.
+        other = "%PDF-1.7\n<dc:creator/><dc:subject><rdf:Bag><rdf:li>words</rdf:li></rdf:Bag></dc:subject>"
+        other += "<dc:creator></dc:creator><rdf:li>words</rdf:li>"
+        self.assertEqual(set(self.file(other).found), set())
+
+    def test_a_tool_in_escaped_parentheses(self):
+        self.assertEqual(set(self.file("%PDF-1.7\n/Author (\\(anonymous\\))").found), set())
+        self.assertEqual(set(self.file("%PDF-1.7\n/Author (\\(Wang\\))").found), {("author", "a.pdf")})
+
+    def test_a_text_about_pdf_is_none(self):
+        looked = self.file("A file begins with %PDF and a version.\n/Author (Wang)\n", "a.txt")
+        self.assertEqual((set(looked.found), looked.unseen), (set(), []))
+
+    def test_a_small_picture_is_to_be_looked_at(self):
+        for content in (b"\x89PNG\r\n\x1a\nabc", b"GIF89a-small", b"\xff\xd8\xff\xe0ab", b"PK\x05\x06 packed"):
+            with self.subTest(content=content):
+                self.assertEqual(self.file(content, "a.bin").unseen, ["a.bin"])
+        chance = codecs.BOM_UTF16_LE + b"\x01\x00\x00\x00" * 8
+        self.assertEqual(self.file(chance, "a.bin").unseen, ["a.bin"])
+        for text in (codecs.BOM_UTF16_LE + "text\r\n".encode("utf-16-le"), b"BM is a text.\n"):
+            self.assertEqual(self.file(text, "a.txt").unseen, [])
+
+    def test_exceptions_with_a_mark_or_a_broken_expression(self):
+        self.assertTrue(check.Allowed("\ufeffemail a.txt x\n")("email", "a.txt", "x"))
+        with self.assertRaisesRegex(SystemExit, "line 2 is not understood"):
+            check.Allowed("# x\nemail a.txt (\n")
+
+
 class Output(Repository):
     """A file name that is found is not printed anywhere."""
 
@@ -1610,7 +1779,7 @@ class Actions(Repository):
         file = self.place / "event.json"
         file.write_text(json.dumps(event), "utf-8")
         more |= {"GITHUB_EVENT_NAME": name, "GITHUB_EVENT_PATH": str(file)}
-        return subprocess.run([sys.executable, str(HERE / "check.py"), "github"], cwd=self.repo, capture_output=True, text=True, env=self.environment(**more))
+        return subprocess.run([sys.executable, str(HERE / "check.py"), "github"], cwd=self.repo, capture_output=True, text=True, encoding="utf-8", env=self.environment(**more))
 
     def pull(self, title="t", body="b"):
         base, head = (self.git("rev-parse", name).stdout.decode().strip() for name in ("origin/main", "HEAD"))

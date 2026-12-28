@@ -51,11 +51,15 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 
 超過三個字元的字詞，在程式名稱裡也找得到：大小寫換段處（`someAcmeClient`、`ACMEClient`）與字母和數字相接處（`2acme`、`ACME2`、`Acme1Client`）都算分開。前後直接接同樣大小寫字母的不算。
 
-文字裡的 `\uXXXX`、`\u{...}`、`\UXXXXXXXX`、`&#...;` 與寫成反斜線接 `n`、`t`、`r` 的換行、Tab、歸位，會先還原，再用全部規則找一次；原文照樣查。二進位檔不做還原。其他寫法的跳脫不還原。
+文字裡的 `\uXXXX`、`\u{...}`、`\UXXXXXXXX`、`&#...;`、寫成反斜線接 `n`、`t`、`r` 的換行、Tab、歸位、終端機顏色碼（真正的 ESC 字元，或寫成 `\x1b`、`\u001b`、`\033`、`\e`），以及網址的百分號編碼（只還原一次，只認有效的 UTF-8），會先還原，再用全部規則找一次；原文照樣查。網址路徑部分（`?`、`#` 之前）還原出來的斜線視為網址自己的，不當成使用者資料夾。二進位檔不做還原。其他寫法的跳脫不還原。
+
+全是數字的私人字詞只找前後不接英文字母或數字的，免得在雜湊裡誤報。
+
+除了二進位檔與 PDF，開頭是常見圖片或壓縮檔格式的檔案，以及開頭有 UTF-16、UTF-32 標記但控制字元很多的檔案，也會列出檔名請人查看。
 
 ## 誤報
 
-確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。可以寫例外的規則只有 `secret`、`email`、`private-address`、`private-host`、`home-folder`、`project-link`、`file-name`、`author`。`commit-email`、`unreadable`、`private-term` 沒有例外，寫進檔案會讓檢查以錯誤中止。
+確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。例外只對找到它的地方有效：同一段內容在別處用還原才看得出的寫法出現時，仍會擋下。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。可以寫例外的規則只有 `secret`、`email`、`private-address`、`private-host`、`home-folder`、`project-link`、`file-name`、`author`。`commit-email`、`unreadable`、`private-term` 沒有例外，寫進檔案會讓檢查以錯誤中止。
 
 工作階段連結（`claude.ai/code/session_…`）刻意不擋：開啟需要該帳號，而且是提交訊息的固定標示。
 
@@ -64,9 +68,11 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 ## 擋不住的
 
 - 這個檢查防的是不小心推出去。刻意改寫、拆開或特別構造來躲過檢查的內容不在範圍內，仍要人看。
+- Git LFS 只檢查儲存庫裡的指標檔，LFS 的內容不查。
+- 設定 `core.hooksPath` 之後，原本放在 `.git/hooks` 的 hook（包括 Git LFS 的 `pre-push`）不再執行。
 - 圖片與 PDF 裡的字、加密 PDF 的作者、壓縮檔裡的檔案。會列出檔名，要自己看過。
 - `.xlsb` 裡的二進位部分與舊式的 `.xls`、`.doc`、`.ppt` 不查信箱，也不查註解等作者；舊式檔案的文件作者同樣不查。
-- Office 檔的人名欄位只認列出的元素與屬性。屬性檔（`docProps/`、`meta.xml`、`.psmdcp`）以外的位置，要用慣用的命名空間前綴才認得出。
+- Office 檔的人名欄位只認列出的元素與屬性。屬性檔（`docProps/`、`meta.xml`、`.psmdcp`）以外的位置，要用慣用的命名空間前綴才認得出。自訂屬性（`docProps/custom.xml`）裡的人名不當作作者。
 - Office 檔的 ZIP 註解，以及 ZIP 前後附加的資料，不檢查。
 - PDF 的作者只看直接寫出的；用間接參照或寫在壓縮串流裡的看不到。每個新的 PDF 都會列出檔名，請人查看。
 - 二進位檔裡很短的私人字詞（UTF-8 不超過 4 個位元組，例如一個中文字或四個英文字母）刻意不報，因為壓縮資料常碰巧拼出來。
