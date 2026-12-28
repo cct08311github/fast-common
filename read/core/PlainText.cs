@@ -122,11 +122,17 @@ internal static class PlainText
 
     private static int Unit(ReadOnlySpan<byte> text, TextEncoding encoding) => encoding == TextEncoding.Utf16 ? text[0] | text[1] << 8 : text[0] << 8 | text[1];
 
-    /// <summary>The text of one line. Bytes that do not fit are given as digits.</summary>
+    /// <summary>So many bytes of text are more characters than a text may have, as each takes at most four.</summary>
+    private const int TooLong = 4 * Limits.TextLength + 4;
+
+    /// <summary>
+    /// The text of one line. Bytes that do not fit are given as digits. Nothing more of a line is read after a piece that
+    /// is too long for a text: the answer is incomplete then, and a line without an end could take all the memory.
+    /// </summary>
     private static List<Run> Decode(ReadOnlySpan<byte> line, Decoding decoding)
     {
         if (line.IsEmpty) return [];
-        if (decoding.Text(line) is { } all) return [new(RunMarks.None, all)];
+        if (line.Length <= TooLong && decoding.Text(line) is { } all) return [new(RunMarks.None, all)];
         // Character by character: how many bytes of a wrong one are left out is different in every decoder.
         var runs = new Runs();
         var (start, bad) = (0, false);
@@ -139,6 +145,12 @@ internal static class PlainText
                 start = at;
             }
             bad = length == 0;
+            // Two digits a byte, so fewer bytes that are no text are too long already.
+            if (at - start >= (bad ? Limits.TextLength : TooLong))
+            {
+                Add(line[start..at]);
+                return runs.Take();
+            }
             // UTF-16 goes on at the next pair of bytes, everything else at the next byte.
             at += bad ? Math.Min(decoding.Unit, line.Length - at) : length;
         }

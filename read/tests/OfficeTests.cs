@@ -56,6 +56,34 @@ public sealed class OfficeTests
     public void Content_of_a_table_outside_its_cells_is_refused(string body) =>
         Assert.Contains("refused Damaged", Blocks.Of(Make.Word(string.Format(body, "<w:p><w:r><w:t>a</w:t></w:r></w:p>"))));
 
+    [Theory]
+    [InlineData("<w:tbl><w:tr><w:tc>{0}</w:tc><w:tr><w:tc>{0}</w:tc></w:tr></w:tr></w:tbl>")]
+    [InlineData("<w:tbl><w:tr><w:tc><w:tr/></w:tc></w:tr></w:tbl>")]
+    [InlineData("<w:tbl><w:tc>{0}</w:tc></w:tbl>")]
+    [InlineData("<w:tbl><w:tr/><w:tc>{0}</w:tc></w:tbl>")]
+    public void A_row_or_cell_out_of_its_place_is_refused(string body) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Word(string.Format(body, "<w:p><w:r><w:t>a</w:t></w:r></w:p>"))));
+
+    [Theory]
+    [InlineData("<a:tbl><a:tr><a:tc>{0}</a:tc><a:tr/></a:tr></a:tbl>")]
+    [InlineData("<a:tbl><a:tr><a:tc><a:tbl/></a:tc></a:tr></a:tbl>")]
+    [InlineData("<a:tbl><a:tc>{0}</a:tc></a:tbl>")]
+    [InlineData("<a:tc>{0}</a:tc>")]
+    [InlineData("<a:tr><a:tc>{0}</a:tc></a:tr>")]
+    [InlineData("<a:tbl><a:tr><a:tc><a:tc>{0}</a:tc></a:tc></a:tr></a:tbl>")]
+    [InlineData("<a:tbl><a:tr><a:tc/>{0}</a:tr></a:tbl>")]
+    public void A_table_of_a_slide_that_is_out_of_order_is_refused(string content) => Assert.Contains("refused Damaged",
+        Blocks.Of(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", string.Format(content, "<a:p><a:r><a:t>a</a:t></a:r></a:p>"))));
+
+    [Fact]
+    public void Rows_with_something_around_them_are_read()
+    {
+        static string Row(string text) => $"<w:tr><w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>";
+        var body = $"<w:tbl><w:sdt><w:sdtContent>{Row("a")}</w:sdtContent></w:sdt><w:customXml>{Row("b")}</w:customXml><w:ins w:id='1'>{Row("c")}</w:ins>"
+            + $"<mc:AlternateContent><mc:Choice Requires='new'/><mc:Fallback>{Row("d")}</mc:Fallback></mc:AlternateContent></w:tbl>";
+        Assert.Equal(["tr1 a", "tr0 b", "tr0 <Inserted:c>", "tr0 d"], Blocks.Of(Make.Word(body)).Where(l => l.StartsWith("tr")));
+    }
+
     [Fact]
     public void Cells_with_something_around_them_are_read()
     {
@@ -681,6 +709,16 @@ public sealed class OfficeTests
     [Fact]
     public void A_name_with_other_spaces_than_those_of_XML_is_read() => Assert.Contains("Name 甲\u3000乙\u00A0丙 = A1",
         Blocks.Of(Make.Workbook("<sheetData/>", names: "<definedName name='甲\u3000乙\u00A0丙'>A1</definedName>")));
+
+    [Fact]
+    public void A_shared_text_without_a_value_is_an_empty_cell()
+    {
+        var lines = Blocks.Of(Make.Workbook("<sheetData><row><c t='s'><f>A2</f></c></row></sheetData>"));
+        Assert.Contains("row 1 0 1:Empty0 f0 '' =A2 ~", lines);
+        Assert.StartsWith("end 1 ", lines[^1]);
+        // With a value that points to no text it stays refused.
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData><row><c t='s'><f>A2</f><v></v></c></row></sheetData>")));
+    }
 
     [Theory]
     [InlineData("name='n&#9;x'")]

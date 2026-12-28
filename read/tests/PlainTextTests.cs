@@ -145,6 +145,17 @@ public sealed class PlainTextTests
         Assert.Equal(["p0.0.0 " + plain, "end 0 Text"], lines[^2..]);
     }
 
+    /// <summary>The broken byte far behind is not reached, so such a line takes no more memory than a text may.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(5)]
+    public void Nothing_more_of_a_line_is_read_once_a_text_is_full(byte encoding)
+    {
+        byte[] file = [.. Enumerable.Repeat((byte)'a', 5 * Limits.TextLength), 0xFF, (byte)'\n', (byte)'b'];
+        var lines = Of(file, encoding);
+        Assert.Equal(["p0.0.1 " + new string('a', Limits.TextLength), "p0.0.0 b", "end 0 Text"], lines[^3..]);
+    }
+
     [Fact]
     public void Not_a_text()
     {

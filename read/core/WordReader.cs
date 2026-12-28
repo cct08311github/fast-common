@@ -262,10 +262,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         /// <summary>Whether the cell has had a paragraph or a row of a table in it, also an empty one.</summary>
         public bool Lines;
         /// <summary>
-        /// Text and tables belong to a cell. Elsewhere in a table they would be added to a cell that is already done, and
-        /// to a table around it more than once.
+        /// Rows belong to the table, cells to a row, text and tables to a cell. Elsewhere they would be lost, or added to
+        /// a cell that is already done, and to a table around it more than once.
         /// </summary>
-        public bool InCell;
+        public bool InRow, InCell;
         /// <summary>What the row takes when written.</summary>
         public long Held;
         /// <summary>Whether the row is hidden, and whether a row around the table is, which hides all of its rows.</summary>
@@ -378,14 +378,15 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
                 break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var row)) break;
+                if (row.InRow) throw RefusedException.Damaged;
                 Release(row);
-                (row.Cells, row.Hidden) = ([], row.HiddenAround);
+                (row.Cells, row.Hidden, row.InRow) = ([], row.HiddenAround, true);
                 break;
             // In the properties of a row.
             case "hidden": if (_box.Tables.TryPeek(out var hidden)) hidden.Hidden |= reader.IsOn(W); break;
             case "tc":
                 if (!_box.Tables.TryPeek(out var cell)) break;
-                if (cell.InCell) throw RefusedException.Damaged;
+                if (!cell.InRow || cell.InCell) throw RefusedException.Damaged;
                 (cell.Cell, cell.Lines, cell.InCell) = ([], false, true);
                 break;
             case "txbxContent":
@@ -420,6 +421,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             case "tr":
                 if (!_box.Tables.TryPeek(out var table)) break;
                 EndRow(table);
+                table.InRow = false;
                 break;
             case "footnote" or "endnote" or "comment":
                 // One without content has no paragraph that would take its number along.

@@ -249,7 +249,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             var taken = marks.HasFlag(CellMarks.SharedFormula);
             if (!hasValue && text.Length == 0 && !taken) return;
             if (++_cells > limits.Answer.Cells) throw new ReachedException(Reached.Cells);
-            var cell = MakeCell(column, taken && !hasValue ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column };
+            // Without a value there is none to read in another way, and no shared text is pointed to: an empty cell.
+            var cell = MakeCell(column, !hasValue && (taken || kind == "s") ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column };
             if ((held += 22 + cell.Value.Length + cell.Formula.Length + cell.Shown.Length) > Answer.Longest) throw new ReachedException(Reached.Answer);
             row.Add(cell);
         }

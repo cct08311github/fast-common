@@ -205,6 +205,8 @@ public static partial class PipeClient
         try { StartWithoutError(process); }
         catch (Win32Exception) { return (false, null); }
         using var clock = new CancellationTokenSource(Starting);
+        // Taken now: the tasks below may first run after the clock is disposed of, which can then not be asked for it.
+        var time = clock.Token;
         // Not waited for: a program may answer without having read everything. Taken here, as the process is disposed of
         // on return while the writing may go on.
         var writing = process.StandardInput.BaseStream;
@@ -213,15 +215,15 @@ public static partial class PipeClient
             try
             {
                 await using var pipe = writing;
-                await pipe.WriteAsync(input, clock.Token);
+                await pipe.WriteAsync(input, time);
             }
             catch (Exception e) when (e is IOException or OperationCanceledException) { }
         });
-        var collecting = Task.Run(() => process.StandardOutput.BaseStream.ReceiveAll(Format.Most, clock.Token));
+        var collecting = Task.Run(() => process.StandardOutput.BaseStream.ReceiveAll(Format.Most, time));
         try
         {
             // The streams of a process cannot be called off, so waiting for them is.
-            return (true, await collecting.WaitAsync(clock.Token));
+            return (true, await collecting.WaitAsync(time));
         }
         catch (Exception e) when (e is IOException or OperationCanceledException) { return (true, null); }
     }

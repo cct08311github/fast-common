@@ -66,6 +66,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         List<Run>? cell = null;
         // Whether the cell has had a paragraph, and what the row takes when written.
         var (lines, held) = (false, 0L);
+        // A row is read in a table, cells and their paragraphs in a row. Elsewhere in a table they would be lost or moved.
+        var inTable = false;
 
         void Hold(long more)
         {
@@ -113,15 +115,25 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                     target = null;
                     inRun = false;
                     break;
-                case "tbl": first = start; break;
-                case "tr" when start: (cells, held) = ([], 0); break;
-                case "tc" when start: (cell, lines) = ([], false); break;
+                case "tbl":
+                    if (start && inTable) throw RefusedException.Damaged;
+                    (first, inTable) = (start, !ends);
+                    break;
+                case "tr" when start:
+                    if (!inTable || cells is not null) throw RefusedException.Damaged;
+                    (cells, held) = ([], 0);
+                    break;
+                case "tc" when start:
+                    if (cells is null || cell is not null) throw RefusedException.Damaged;
+                    (cell, lines) = ([], false);
+                    break;
             }
             if (!ends) return;
             switch (reader.LocalName)
             {
                 case "p":
                     var done = runs.Take();
+                    if (cell is null && inTable) throw RefusedException.Damaged;
                     if (cell is null) { if (done.Count > 0) answer.Paragraph(done, title ? (byte)1 : (byte)0, depth); }
                     else
                     {
@@ -132,13 +144,10 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                     }
                     depth = 0;
                     break;
-                case "tc" when cell is not null:
-                    if (cells is not null)
-                    {
-                        if (cells.Count >= AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
-                        Hold(4);
-                        cells.Add(cell);
-                    }
+                case "tc" when cell is not null && cells is not null:
+                    if (cells.Count >= AnswerLimits.Columns) throw new ReachedException(Reached.Cells);
+                    Hold(4);
+                    cells.Add(cell);
                     cell = null;
                     break;
                 case "tr" when cells is not null:
