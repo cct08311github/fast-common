@@ -1,4 +1,5 @@
 //! The one way to start a program with few rights.
+use std::cell::Cell;
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -150,6 +151,9 @@ impl Child {
     }
 }
 
+/// How long one start waits, all together, for a folder that someone holds.
+const PATIENCE: Duration = Duration::from_secs(1);
+
 const WRONG: Failure = Failure { step: Step::Arguments, code: ERROR_INVALID_PARAMETER };
 
 /// The name becomes part of the name of the job as well, where a `\` has a meaning, and of a folder, where dots and spaces
@@ -176,8 +180,9 @@ fn is_local(path: &Path) -> bool {
 /// these rights. With `..` it could be a drive as well. Windows drops dots and spaces at the ends of parts, and a `:`
 /// names a part of what is there, so either could be another way to write a drive. What is there is asked of the handle,
 /// so that it is the folder that gets the right, whatever the path leads to afterwards. Its real path finds links further
-/// up that lead away from this computer, or to a whole drive.
-fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
+/// up that lead away from this computer, or to a whole drive. `patience` is how long all calls of one start together may
+/// wait for a folder that someone holds; what this one waits is taken from it.
+fn own_folder(folder: &Path, access: u32, patience: &Cell<Duration>) -> Result<OwnedHandle, Refused> {
     let odd = |part| match part {
         Component::CurDir | Component::ParentDir => true,
         Component::Normal(name) => {
@@ -214,12 +219,13 @@ fn own_folder(folder: &Path, access: u32) -> Result<OwnedHandle, Refused> {
         }
         match last() {
             // Someone is renaming or deleting it, or looks whether that could be done; mostly only for a moment.
-            ERROR_SHARING_VIOLATION if begin.elapsed() < Duration::from_secs(1) => {
+            ERROR_SHARING_VIOLATION if begin.elapsed() < patience.get() => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             code => return Err(refusal(code)),
         }
     };
+    patience.set(patience.get().saturating_sub(begin.elapsed()));
     // SAFETY: just opened for us.
     let handle = unsafe { owned(handle) }?;
     // SAFETY: a structure of numbers, for which zero is a value.
@@ -302,7 +308,8 @@ pub fn start(launch: &Launch) -> Result<Child, Failure> {
     let job = limits::job(launch.container, launch.memory).at(Step::Job)?;
     let container = Container::fresh(&name).at(Step::Container)?;
     if let Some(folder) = launch.folder {
-        let open = |access| own_folder(folder, access);
+        let patience = Cell::new(PATIENCE);
+        let open = |access| own_folder(folder, access, &patience);
         container.may_read(open, launch.kind == Kind::Strict).map_err(|refused| match refused {
             Refused::NotOwn => WRONG,
             Refused::Failed(code) => Failure { step: Step::Folder, code },
@@ -568,15 +575,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             drop(held);
         });
-        let opened = own_folder(&place, READ_CONTROL);
+        let opened = own_folder(&place, READ_CONTROL, &Cell::new(PATIENCE));
         release.join().unwrap();
         assert!(opened.is_ok(), "{opened:?}");
         drop(opened);
         // One that is not let go is told with its number.
         let held = hold();
-        let opened = own_folder(&place, READ_CONTROL);
+        let opened = own_folder(&place, READ_CONTROL, &Cell::new(PATIENCE));
         assert!(matches!(opened, Err(Refused::Failed(ERROR_SHARING_VIOLATION))), "{opened:?}");
         drop(held);
+        // What one call has waited, the next one of the same start does not wait again.
+        let patience = Cell::new(PATIENCE);
+        let held = hold();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(own_folder(&place, READ_CONTROL, &patience).is_ok());
+        release.join().unwrap();
+        assert!(patience.get() < PATIENCE, "{patience:?}");
         std::fs::remove_dir_all(place).unwrap();
     }
 
@@ -610,11 +627,15 @@ mod tests {
         for link in [&to_drive.0, &to_folder.0] {
             for end in ["", r"\", "/", r"\\"] {
                 let path = ended(link, end);
-                assert!(matches!(own_folder(&path, READ_CONTROL), Err(Refused::NotOwn)), "{}", path.display());
+                assert!(
+                    matches!(own_folder(&path, READ_CONTROL, &Cell::new(PATIENCE)), Err(Refused::NotOwn)),
+                    "{}",
+                    path.display()
+                );
             }
         }
         for end in ["", r"\"] {
-            assert!(own_folder(&ended(&folder, end), READ_CONTROL).is_ok(), "{end}");
+            assert!(own_folder(&ended(&folder, end), READ_CONTROL, &Cell::new(PATIENCE)).is_ok(), "{end}");
         }
         drop((to_drive, to_folder));
         std::fs::remove_dir_all(place).unwrap();
@@ -627,7 +648,7 @@ mod tests {
         let above = place.join("above");
         let folder = above.join("folder");
         std::fs::create_dir_all(&folder).unwrap();
-        let open = own_folder(&folder, READ_CONTROL).unwrap();
+        let open = own_folder(&folder, READ_CONTROL, &Cell::new(PATIENCE)).unwrap();
         for path in [&folder, &above] {
             assert!(std::fs::rename(path, path.with_extension("moved")).is_err(), "{}", path.display());
         }

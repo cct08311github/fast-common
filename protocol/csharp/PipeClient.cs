@@ -236,9 +236,10 @@ public static partial class PipeClient
     private static readonly Lock OneStart = new();
 
     /// <summary>
-    /// The started program gets no standard error, as from the implementation in Rust, and does not hold on to that of
-    /// this program, which whoever reads it would otherwise never see end. Both are set back at once; only a process
-    /// that another thread starts in between sees them.
+    /// The started program gets no standard error, as from the implementation in Rust. Unlike there, it is also kept from
+    /// holding on to that of this program, which whoever reads it would otherwise never see end: Rust does not take the
+    /// inheritance away from its own standard error. Both are set back at once; only a process that another thread starts
+    /// in between sees them.
     /// </summary>
     private static void StartWithoutError(Process process)
     {

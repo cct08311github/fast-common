@@ -67,7 +67,7 @@ if (-not $runtime) { throw 'Visual Studio does not have the C++ runtime to distr
 foreach ($name in 'vcruntime140', 'vcruntime140_1', 'msvcp140', 'msvcp140_1') { Copy-Item -LiteralPath "$(Split-Path $runtime)/$name.dll" -Destination $part }
 
 New-Item "$part/licenses" -ItemType Directory -Force | Out-Null
-Get-ChildItem -LiteralPath "$PSScriptRoot/licenses" | Copy-Item -Destination "$part/licenses" -Force
+Get-ChildItem -LiteralPath "$PSScriptRoot/licenses" | Where-Object Name -notlike '.*' | Copy-Item -Destination "$part/licenses" -Force
 Rename-Item -LiteralPath $part -NewName FastOcr
 # It is finished now, and stays whatever fails from here on.
 $discard = @($unpacked)

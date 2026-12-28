@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
-use windows_sys::Win32::Foundation::{GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{
+    GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, ERROR_WRITE_PROTECT, HANDLE_FLAG_INHERIT,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -486,7 +488,7 @@ fn a_folder_on_a_drive_that_cannot_be_written_says_so() {
     };
     let failure = start(&launch).err().expect("started");
     println!("{failure}");
-    assert_eq!(failure.step, Step::Folder, "{}", failure.code);
+    assert_eq!((failure.step, failure.code), (Step::Folder, ERROR_WRITE_PROTECT));
 }
 
 fn closed_mutex(name: &[u16]) -> OwnedHandle {

@@ -1,5 +1,5 @@
 //! The samples that every implementation must pass.
-use fast_protocol::{is_path_accepted, Answer, Code, Request};
+use fast_protocol::{is_path_accepted, Action, Answer, Code, Find, Replace, Request, Reveal};
 use serde_json::Value;
 
 fn cases(file: &str) -> Vec<Value> {
@@ -159,4 +159,24 @@ fn what_the_caller_would_refuse_is_not_sent() {
     let text = Answer { message: "😀".repeat(300_000), ..Code::BUSY.into() }.to_text("q1");
     let sent: Value = serde_json::from_slice(&text).unwrap();
     assert_eq!(sent["message"], "😀".repeat(1000));
+}
+
+/// As the implementation in C# does it: too much is told before a wrong field or path, as in what is read.
+#[test]
+fn too_much_is_told_before_what_else_is_wrong() {
+    let much = "a".repeat(1 << 20);
+    for action in [
+        Action::Reveal(Reveal { path: format!(r"C:\a{much}.") }),
+        Action::Find(Find { text: Some(much.clone()), folder: None }),
+        Action::Replace(Replace {
+            files: Vec::new(),
+            search: much.clone(),
+            replacement: String::new(),
+            regex: false,
+            match_case: false,
+            whole_word: false,
+        }),
+    ] {
+        assert_eq!(Request { id: "q1".into(), action }.to_text(), Err(Code::TOO_LARGE));
+    }
 }

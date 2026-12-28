@@ -34,7 +34,8 @@ pub struct CommandList {
     rect: Rect,
     list: List,
     /// Whether a press has come here and picked nothing since: a double click after it
-    /// is not swallowed. [`CommandList::reset`] leaves it: it is about the clicks.
+    /// is not swallowed. [`CommandList::reset`] leaves it: it is about the clicks. Escape
+    /// and [`CommandList::appear`] end them.
     unpicked: bool,
 }
 
@@ -101,6 +102,13 @@ impl CommandList {
         self.list.wheel = step;
     }
 
+    /// Call this when the panel comes on screen, also again after it was closed by any
+    /// other means than Escape: a press from before does not count for a double click
+    /// that opens it. Not for new results while it stays, which is [`CommandList::reset`].
+    pub fn appear(&mut self) {
+        self.unpicked = false;
+    }
+
     /// See [`List::reset`].
     pub fn reset(&mut self) {
         self.list.reset();
@@ -140,7 +148,10 @@ impl CommandList {
             }
         }
         let action = match *event {
-            Event::Key(Key::Escape) => return Some(CommandAction::Dismissed),
+            Event::Key(Key::Escape) => {
+                self.unpicked = false;
+                return Some(CommandAction::Dismissed);
+            }
             Event::Key(Key::Tab) => self.list.event(&Event::Key(Key::Enter), items),
             // On the scrollbar it is one more press.
             Event::DoubleClick(x, y) if !self.list.on_bar(x, y) => {
@@ -291,6 +302,32 @@ mod tests {
         l.paint(&mut p, &items);
         assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
         assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+    }
+
+    #[test]
+    fn a_press_from_before_the_panel_was_closed_does_not_count() {
+        let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+        let items = ids(10);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        l.update(&items);
+        l.paint(&mut p, &items);
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        let close: [fn(&mut CommandList, &dyn Items); 2] = [
+            |l, items| assert_eq!(l.event(&Event::Key(Key::Escape), items), Some(CommandAction::Dismissed)),
+            |l, _| l.appear(),
+        ];
+        for close in close {
+            // A press that picks nothing, and then the panel is closed.
+            assert_eq!(l.event(&Event::Down(x, y), &items), None);
+            assert_eq!(l.event(&Event::Up(-10.0, y), &items), None);
+            close(&mut l, &items);
+            l.reset();
+            l.update(&items);
+            l.paint(&mut p, &items);
+            assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+            assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        }
     }
 
     #[test]

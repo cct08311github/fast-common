@@ -197,8 +197,9 @@ fn short(path: &str) -> (&str, &str) {
     (whole.rsplit(is_slash).next().unwrap_or_default(), "")
 }
 
-/// Whether these folders of a full path are ones that Cargo keeps packages of others in, or that the compiler names
-/// its own library by. Below them, the last `src` of a path is that of a package.
+/// Whether these folders of a full path are ones of a package that Cargo keeps for others, or ones that the compiler names
+/// its own library by. Below them, the last `src` of a path is that of a package. Cargo has at least two folders between
+/// its own and that `src`.
 fn is_of_cargo(folders: &str) -> bool {
     let mut names = folders.split(['/', '\\']).filter(|name| !name.is_empty());
     if folders.starts_with('/') && names.clone().next() == Some("rustc") {
@@ -206,6 +207,7 @@ fn is_of_cargo(folders: &str) -> bool {
     }
     let mut above = "";
     names.any(|name| matches!((std::mem::replace(&mut above, name), name), ("registry", "src") | ("git", "checkouts")))
+        && names.nth(1).is_some()
 }
 
 #[cfg(test)]
@@ -269,6 +271,10 @@ mod tests {
         assert_eq!(place("/work/src/someone/tool/made.rs"), " at=made.rs:12\n");
         assert_eq!(place(r"D:\x\src\someone\tool\lib\made.rs"), " at=made.rs:12\n");
         assert_eq!(place("/x/src/someone/registry/made.rs"), " at=made.rs:12\n");
+        // Folders named as those of Cargo, without the two that it has below them.
+        assert_eq!(place(r"D:\git\checkouts\src\someone\tool\made.rs"), " at=made.rs:12\n");
+        assert_eq!(place("/d/git/checkouts/src/someone/tool/made.rs"), " at=made.rs:12\n");
+        assert_eq!(place("/d/registry/src/one/src/someone/tool/made.rs"), " at=made.rs:12\n");
         // Modules of a package of others keep their place.
         assert_eq!(place(r"D:\c\registry\src\index-1\aes-0.9.4\src\a\b.rs"), " at=aes-0.9.4/a/b.rs:12\n");
         assert_eq!(place("/c/git/checkouts/common-1f/e4/ui/src/a/b.rs"), " at=ui/a/b.rs:12\n");

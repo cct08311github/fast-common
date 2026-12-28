@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using Fast.Sandbox;
 using Microsoft.Win32.SafeHandles;
@@ -188,6 +189,23 @@ public sealed class IsolatedTests
         // The output of the reader itself ends only when it is gone.
         await output.CopyToAsync(Stream.Null).WaitAsync(Ample);
     });
+
+    /// <summary>Needs no program: the first call fails for the lack of one, and the second before it gets that far.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_second_Exchange_fails(bool firstTaken, bool secondTaken)
+    {
+        var reader = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        Task Exchange(bool taken) => taken
+            ? reader.Exchange<string>(ReadOnlyMemory<byte>.Empty, (_, _) => throw new IOException(), Ample)
+            : reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample);
+        var first = await Record.ExceptionAsync(() => Exchange(firstTaken));
+        Assert.IsNotType<InvalidOperationException>(first);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Exchange(secondTaken));
+    }
 
     [Fact]
     public Task A_negative_amount_is_refused() => With(async reader =>

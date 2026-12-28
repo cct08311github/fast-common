@@ -53,8 +53,10 @@ jobs:
               Invoke-DiskPart "create vdisk file=`"$disk`" maximum=256 type=expandable", 'attach vdisk',
                 'create partition primary', "format fs=$format quick", "assign letter=$letter"
               $env:FAST_SANDBOX_FAT = [IO.Directory]::CreateDirectory("${letter}:\work").FullName
-              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container --show-output
-              if ($LASTEXITCODE -ne 0) { $failed += $format }
+              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container --show-output |
+                Tee-Object -Variable said
+              # A name that matches no test passes as well, so one of the test files has to say that it ran one.
+              if ($LASTEXITCODE -ne 0 -or -not (@($said) -match 'test result: ok\. 1 passed;')) { $failed += $format }
             } catch {
               Write-Host "${format}: $_"
               $failed += $format
@@ -90,8 +92,9 @@ jobs:
               Invoke-DiskPart "select vdisk file=`"$disk`"", 'select partition 1', "assign letter=$letter"
             }
             $env:FAST_SANDBOX_READONLY = "${letter}:\work"
-            cargo test --locked --release -p fast-sandbox -- --exact a_folder_on_a_drive_that_cannot_be_written_says_so --show-output
-            if ($LASTEXITCODE -ne 0) { throw 'The test failed.' }
+            cargo test --locked --release -p fast-sandbox -- --exact a_folder_on_a_drive_that_cannot_be_written_says_so --show-output |
+              Tee-Object -Variable said
+            if ($LASTEXITCODE -ne 0 -or -not (@($said) -match 'test result: ok\. 1 passed;')) { throw 'The test failed or did not run.' }
           } finally {
             try { Invoke-DiskPart "select vdisk file=`"$disk`"", 'detach vdisk' }
             catch { Write-Host "$_" }

@@ -101,6 +101,32 @@ public sealed class OfficeTests
     }
 
     [Fact]
+    public void Text_stays_hidden_to_the_end_of_what_is_hidden()
+    {
+        static string Shape(string content, string hidden = "") => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'{hidden}/></p:nvSpPr><p:txBody><a:p>{content}</a:p></p:txBody></p:sp>";
+        static string Text(string text) => $"<a:r><a:t>{text}</a:t></a:r>";
+        static string Group(string content) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g' hidden='1'/></p:nvGrpSpPr>{content}</p:grpSp>";
+        // The hidden group comes first, so that no shape before it stands for it.
+        var link = "<a:r><a:rPr><a:hlinkClick r:id='l1'/></a:rPr><a:t>link</a:t></a:r>";
+        var slide = "<p:cSld><p:spTree>" + Group(Shape(Text("inner"), " hidden='1'") + Shape(Text("after") + "<a:br/>" + link)) + Shape(Text("seen")) + "</p:spTree></p:cSld>";
+        var links = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='l1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink' Target='https://example.org/' TargetMode='External'/></Relationships>";
+        Assert.Equal(["p0.0.0 <Hidden:inner>", "p0.0.0 <Hidden:after\nlink><Hidden, LinkTarget:https://example.org/>", "p0.0.0 seen"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide, links), "Slides").Where(l => l.StartsWith('p')));
+    }
+
+    [Fact]
+    public void Text_of_hidden_shapes_of_a_locked_canvas_is_marked()
+    {
+        static string Shape(string text, string hidden = "") => $"<a:sp><a:nvSpPr><a:cNvPr id='1' name='s'{hidden}/></a:nvSpPr><a:txSp><a:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>";
+        static string Frame(string content, string hidden = "") => $"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='3' name='c'{hidden}/></p:nvGraphicFramePr><a:graphic><a:graphicData>"
+            + $"<lc:lockedCanvas xmlns:lc='http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas'>{content}</lc:lockedCanvas></a:graphicData></a:graphic></p:graphicFrame>";
+        var group = "<a:grpSp><a:nvGrpSpPr><a:cNvPr id='2' name='g' hidden='1'/></a:nvGrpSpPr>" + Shape("grouped") + "</a:grpSp>";
+        var slide = "<p:cSld><p:spTree>" + Frame(group + Shape("own", " hidden='1'") + Shape("seen")) + Frame(Shape("all"), " hidden='1'") + Frame(Shape("last")) + "</p:spTree></p:cSld>";
+        Assert.Equal(["p0.0.0 <Hidden:grouped>", "p0.0.0 <Hidden:own>", "p0.0.0 seen", "p0.0.0 <Hidden:all>", "p0.0.0 last"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide), "Slides").Where(l => l.StartsWith('p')));
+    }
+
+    [Fact]
     public void Rows_with_something_around_them_are_read()
     {
         static string Row(string text) => $"<w:tr><w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc></w:tr>";

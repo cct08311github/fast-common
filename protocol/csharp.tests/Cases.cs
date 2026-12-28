@@ -188,6 +188,11 @@ public sealed class Cases
         Assert.Equal(Code.Malformed, new Request("a b", new LockAction()).ToText().Code);
         // The id is looked at before the fields and the paths, as in what is read.
         Assert.Equal(Code.Malformed, new Request("a b", new RevealAction(@"C:\a.")).ToText().Code);
+        // Its size too: too much is told before a wrong field or path, as Rust tells it.
+        var much = new string('a', Format.Most);
+        Assert.Equal(Code.TooLarge, Send(new RevealAction(@"C:\a" + much + ".")));
+        Assert.Equal(Code.TooLarge, Send(new FindAction(much)));
+        Assert.Equal(Code.TooLarge, Send(new ReplaceAction([], much, "")));
         // What only this program can put there is refused like any wrong field.
         Assert.Equal(Code.Malformed, Send(new OpenAction([null!])));
         Assert.Equal(Code.Malformed, Send(new MergeAction([null!])));

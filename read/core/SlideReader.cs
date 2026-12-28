@@ -95,12 +95,16 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 if (inText) runs.Add(reader.Value, Hidden());
                 return;
             }
-            if (reader.NamespaceURI == P)
+            // A locked canvas has shapes of its own, under the same names in DrawingML.
+            if (reader.NamespaceURI is P or A)
             {
                 // What a shape is called and whether it is hidden comes first in it, before a shape inside of it.
                 if (start && !reader.IsEmptyElement && reader.LocalName is "spTree" or "grpSp" or "sp" or "graphicFrame" or "cxnSp" or "pic" or "contentPart") shape = reader.Depth;
                 else if (start && reader.LocalName == "cNvPr" && hidden < 0 && Xml.IsTrue(reader.GetAttribute("hidden"))) hidden = shape;
                 else if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == hidden) hidden = -1;
+            }
+            if (reader.NamespaceURI == P)
+            {
                 if (start && reader.LocalName == "sp") title = false;
                 else if (start && reader.LocalName == "ph") title = reader.GetAttribute("type") is "title" or "ctrTitle";
                 return;

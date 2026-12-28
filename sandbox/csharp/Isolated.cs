@@ -52,6 +52,8 @@ public sealed partial class Isolated : IDisposable
     private readonly SafeWaitHandle _process;
     private readonly SafeFileHandle _job;
     private readonly FileStream _input, _output;
+    // The first Exchange closes the input, so there is nothing that another one could send.
+    private int _exchanged;
 
     private Isolated(in Started started)
     {
@@ -86,11 +88,13 @@ public sealed partial class Isolated : IDisposable
     /// Sends the input and collects the output at the same time; one after the other, both programs could wait for each
     /// other for ever. The program is ended when it takes too long, puts out more than <paramref name="most"/> bytes or
     /// its output cannot be read, and the outcome has no exit code then, also when the program was already at its end.
+    /// It closes the input: a second call of either Exchange fails with <see cref="InvalidOperationException"/>.
     /// </summary>
     public async Task<Outcome> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(most);
         Check(limit);
+        Once();
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
@@ -118,10 +122,12 @@ public sealed partial class Isolated : IDisposable
     /// Sends the input while <paramref name="take"/> reads the output, for an output that is too large to be kept. The second
     /// argument gives the exit code, or null when the program still runs, and is to be asked after the end of the output. When
     /// it takes too long the program is ended, so the output stops early, and the result is null whatever was made of it.
+    /// Like the other Exchange it works once.
     /// </summary>
     public async Task<T?> Exchange<T>(ReadOnlyMemory<byte> input, Func<Stream, Func<uint?>, T?> take, TimeSpan limit, CancellationToken stop = default) where T : class
     {
         Check(limit);
+        Once();
         var sending = Task.Run(() => Send(input), CancellationToken.None);
         try { return await Talk((_, output) => take(output, ExitCode), limit, stop).ConfigureAwait(false); }
         finally
@@ -202,6 +208,11 @@ public sealed partial class Isolated : IDisposable
         if (await Task.WhenAny(work, Task.Delay(Timeout.InfiniteTimeSpan, clock)).ConfigureAwait(false) != work)
             await Task.WhenAny(work, Task.Delay(Grace, CancellationToken.None)).ConfigureAwait(false);
         return work.IsCompleted;
+    }
+
+    private void Once()
+    {
+        if (Interlocked.Exchange(ref _exchanged, 1) != 0) throw new InvalidOperationException("The input has been sent already.");
     }
 
     /// <summary>A time that the timers cannot take would be read as another one, or as no limit at all.</summary>

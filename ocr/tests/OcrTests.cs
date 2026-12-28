@@ -201,9 +201,9 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.Throws<ArgumentException>(() => OcrFormat.Write([Some with { Characters = [new(new string('é', 128), 0, 1)] }]));
     }
 
-    /// <summary>The line of pack.ps1 that fills the licences of the reader, run on a folder that has a hidden file.</summary>
+    /// <summary>The line of pack.ps1 that fills the licences of the reader, run on a folder that has files that stay out.</summary>
     [Fact]
-    public void A_hidden_file_is_not_packed_with_the_licences()
+    public void Hidden_and_dot_files_are_not_packed_with_the_licences()
     {
         var line = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "pack.ps1")).Single(l => l.StartsWith("Get-ChildItem -LiteralPath \"$PSScriptRoot/licenses\"", StringComparison.Ordinal));
         var folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "packing-" + Path.GetRandomFileName())).FullName;
@@ -215,7 +215,15 @@ public sealed class OcrTests(ITestOutputHelper log)
             var hidden = Path.Combine(folder, "licenses", ".hidden");
             File.WriteAllText(hidden, "b");
             // Elsewhere the point in front of the name hides it.
-            if (OperatingSystem.IsWindows()) File.SetAttributes(hidden, FileAttributes.Hidden);
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(hidden, FileAttributes.Hidden);
+                // There a point hides nothing, and a hidden file needs no point.
+                File.WriteAllText(Path.Combine(folder, "licenses", ".DS_Store"), "c");
+                var marked = Path.Combine(folder, "licenses", "marked.txt");
+                File.WriteAllText(marked, "d");
+                File.SetAttributes(marked, FileAttributes.Hidden);
+            }
             var script = Path.Combine(folder, "try.ps1");
             File.WriteAllText(script, $"$ErrorActionPreference = 'Stop'\n$part = \"$PSScriptRoot/part\"\n{line}\n");
             using var run = Process.Start(new ProcessStartInfo("pwsh", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]))!;

@@ -67,16 +67,20 @@ public sealed record Request(string Id, RequestAction Action)
     {
         // The id first, as it is read first.
         if (!Id.IsId(64)) return (null, Code.Malformed);
-        if (Check(Action) is not Code.Taken and var wrong) return (null, wrong);
+        var wrong = Check(Action);
         var (name, type) = Actions.First(a => a.Value.Type == Action.GetType());
         JsonObject fields;
         try { fields = JsonSerializer.SerializeToNode(Action, type)!.AsObject(); }
-        catch (EncoderFallbackException) { return (null, Code.Malformed); }
+        // What is wrong may also be what cannot be written, such as a comparison that has no name.
+        catch (Exception e) when (wrong is not Code.Taken || e is EncoderFallbackException) { return (null, wrong is Code.Taken ? Code.Malformed : wrong); }
         fields["version"] = 1;
         fields["request_id"] = Id;
         fields["action"] = name;
         var text = Format.ToText(fields);
-        return Read(text, _ => true).Code is not Code.Taken and var code ? (null, code) : (text, Code.Taken);
+        var code = Read(text, _ => true).Code;
+        // Its size is looked at before the fields and the paths, as in what is read.
+        if (wrong is not Code.Taken && code is not Code.TooLarge) code = wrong;
+        return code is Code.Taken ? (text, code) : (null, code);
     }
 
     private static Code Check(RequestAction action) =>

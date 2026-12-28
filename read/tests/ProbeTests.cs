@@ -22,6 +22,25 @@ public sealed class ProbeTests
     }
 
     [Fact]
+    public void What_worked_before_a_reader_failed_counts()
+    {
+        // Names of its own, as those of Attempts.All are there only on Windows.
+        static IsolationResult Judged(ContainerKind kind, string output) =>
+            Findings.Judge(Result(kind, "讀取程式結束"), ["讀檔", "寫檔", Attempts.ReadSettings], Findings.Answered(output.Split('\n')), []);
+        var breached = Judged(ContainerKind.Strict, "ready\n0\n1\n");
+        Assert.True(breached.Breached);
+        Assert.False(breached.RefusedAll);
+        Assert.Equal(Mark.Bad, Findings.Overall([breached, Result(ContainerKind.Ordinary)]));
+        // A line without its end does not count, nor does one that says refused.
+        Assert.False(Judged(ContainerKind.Strict, "ready\n0\n1").Breached);
+        Assert.False(Judged(ContainerKind.Strict, "ready\n0\n0\n").Breached);
+        Assert.False(Judged(ContainerKind.Strict, "").Breached);
+        // The third attempt is reading the settings, which Windows lets an ordinary container do.
+        Assert.False(Judged(ContainerKind.Ordinary, "ready\n0\n0\n1\n").Breached);
+        Assert.True(Judged(ContainerKind.Strict, "ready\n0\n0\n1\n").Breached);
+    }
+
+    [Fact]
     public void A_drive_without_rules_says_where_to_move()
     {
         Assert.Equal("無法啟動：步驟 11（Folder），代碼 50。請移到 NTFS 磁碟", Findings.NotStarted(StartStep.Folder, 50));
