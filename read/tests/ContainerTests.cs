@@ -90,9 +90,9 @@ public sealed class ContainerTests(ITestOutputHelper log)
                 log.WriteLine($"{cells} cells: first block after {first.TotalMilliseconds:0} ms, all after {clock.ElapsedMilliseconds} ms");
                 Assert.Equal((new EndBlock(true, Reached.None), (long)rows * columns), (end, cells));
             }
-            // Too little time: it ends, and there is nothing that could be taken for an answer.
+            // Too little time: the program is ended, and the result is null whatever was made of the output.
             using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
-                await Assert.ThrowsAsync<WrongAnswerException>(() => reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, Purpose.OnlyCells, code).Last(), TimeSpan.FromMilliseconds(100)));
+                Assert.Null(await reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, Purpose.OnlyCells, code).Last(), TimeSpan.FromMilliseconds(100)));
         }
         finally { Forget(name); }
     }
