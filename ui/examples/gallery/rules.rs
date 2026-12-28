@@ -1,4 +1,5 @@
 //! The parts of the gallery that need no window, so that they are tested anywhere.
+use fast_ui::input::Event;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -17,12 +18,13 @@ pub enum Scheme {
 pub struct Options {
     pub png: Option<PathBuf>,
     pub scheme: Scheme,
-    pub scale: f32,
+    /// `None` for the window's own, and 1 for a picture.
+    pub scale: Option<f32>,
 }
 
 /// `None` for an argument that is not known, or a value that is missing or cannot be used.
 pub fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
-    let mut o = Options { png: None, scheme: Scheme::Light, scale: 1.0 };
+    let mut o = Options { png: None, scheme: Scheme::Light, scale: None };
     while let Some(a) = args.next() {
         // Another option is not a value.
         let value = args.next().filter(|v| !v.is_empty() && !v.to_str().is_some_and(|v| v.starts_with("--")))?;
@@ -31,7 +33,7 @@ pub fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
             ("--theme", Some("light")) => o.scheme = Scheme::Light,
             ("--theme", Some("dark")) => o.scheme = Scheme::Dark,
             ("--theme", Some("contrast")) => o.scheme = Scheme::Contrast,
-            ("--scale", Some(s)) => o.scale = s.parse().ok().filter(|s| (0.5..=4.0).contains(s))?,
+            ("--scale", Some(s)) => o.scale = Some(s.parse().ok().filter(|s| (0.5..=4.0).contains(s))?),
             _ => return None,
         }
     }
@@ -41,4 +43,53 @@ pub fn options(mut args: impl Iterator<Item = OsString>) -> Option<Options> {
 /// Whether a `WM_KEYDOWN` with this `lParam` comes from a key that is being held.
 pub fn repeated(lparam: isize) -> bool {
     lparam & (1 << 30) != 0
+}
+
+/// Where the press of the mouse button that is still down started.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Press {
+    /// The button is up.
+    #[default]
+    None,
+    /// On the message, which lies on top.
+    OnTop,
+    /// On what lies under it.
+    Below,
+}
+
+/// What the widgets under the message get of an event; `over` says whether the pointer is
+/// on the message. Nothing done there reaches them, and they let go of what they hold
+/// when the button is released there.
+pub fn under(event: Event, over: bool, press: &mut Press) -> [Option<Event>; 2] {
+    let hidden = [Some(Event::Leave), None];
+    let cancelled = [Some(Event::CaptureLost), Some(Event::Leave)];
+    match event {
+        Event::Down(..) | Event::DoubleClick(..) => {
+            *press = if over { Press::OnTop } else { Press::Below };
+            if over {
+                return hidden;
+            }
+        }
+        Event::Move(..) if *press == Press::OnTop || (*press == Press::None && over) => return hidden,
+        Event::Up(..) => {
+            if std::mem::take(press) == Press::OnTop || over {
+                return cancelled;
+            }
+        }
+        Event::CaptureLost => *press = Press::None,
+        _ => {}
+    }
+    [Some(event), None]
+}
+
+/// What lies under an open list gets of an event the list takes for itself: the pointer
+/// is not on it, wherever it goes.
+pub fn past_list(event: Event) -> Option<Event> {
+    matches!(event, Event::Move(..) | Event::Leave).then_some(Event::Leave)
+}
+
+/// Whether to draw again at once after a frame failed: once for a lost device, never for
+/// another failure, which would only come again. Clear `tried` after a good frame.
+pub fn try_again(lost: bool, tried: &mut bool) -> bool {
+    lost && !std::mem::replace(tried, true)
 }

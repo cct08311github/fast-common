@@ -14,22 +14,23 @@ impl Measure for Guess {
     }
 }
 
-struct Notes(Vec<String>);
+/// Each note with its own id, which it keeps wherever it goes.
+struct Notes(Vec<(u64, String)>);
 
 impl Items for Notes {
     fn count(&self) -> usize {
         self.0.len()
     }
     fn id(&self, index: usize) -> u64 {
-        index as u64
+        self.0[index].0
     }
     fn row(&self, index: usize) -> Row {
-        Row::new(self.0[index].clone())
+        Row::new(self.0[index].1.clone())
     }
 }
 
 fn main() {
-    let notes = Notes(vec!["First".into(), "Second".into()]);
+    let notes = Notes(vec![(1, "First".into()), (2, "Second".into())]);
     let mut list = List::new("No notes");
     list.set_rect(Rect::new(0.0, 40.0, 240.0, 200.0));
     list.update(&notes);

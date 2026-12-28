@@ -66,7 +66,10 @@ impl CommandList {
         self.rect = rect;
         let head = self.head();
         if let Some(input) = &mut self.input {
-            input.place_box(Rect::new(rect.x + 2.0 * GAP, rect.y + 2.0 * GAP, rect.w - 4.0 * GAP, CONTROL));
+            // No larger than the panel, outside which nothing is drawn.
+            let (x, y) = (rect.x + 2.0 * GAP, rect.y + 2.0 * GAP);
+            let (w, h) = (rect.w - 4.0 * GAP, CONTROL.min(rect.bottom() - y));
+            input.place_box(Rect::new(x, y, w, h));
         }
         let rows = Rect::new(rect.x + PAD, rect.y + head + PAD, rect.w - 2.0 * PAD, rect.h - head - 2.0 * PAD);
         self.list.set_rect(rows);
@@ -220,6 +223,17 @@ mod tests {
         let r = l.input.as_ref().and_then(|i| i.button.as_ref()).unwrap().rect;
         assert_eq!(l.event(&Event::Down(r.x + 1.0, r.y + 1.0), &ids(3)), None);
         assert_eq!(l.event(&Event::Up(r.x + 1.0, r.y + 1.0), &ids(3)), Some(CommandAction::InputButton));
+    }
+
+    #[test]
+    fn the_input_box_stays_inside_a_small_panel() {
+        let mut l = CommandList::with_input("", "");
+        for (w, h) in [(400.0, 0.0), (400.0, 20.0), (10.0, 100.0)] {
+            l.set_rect(Rect::new(0.0, 0.0, w, h));
+            let (inside, frame) = (l.rect(), l.input.as_ref().unwrap().box_rect());
+            assert!(frame.w == 0.0 || frame.right() <= inside.right(), "{frame:?} in {w} by {h}");
+            assert!(frame.h == 0.0 || frame.bottom() <= inside.bottom(), "{frame:?} in {w} by {h}");
+        }
     }
 
     #[test]

@@ -147,11 +147,14 @@ pub struct List {
     press: Press<u64>,
     /// The item the button last went down on.
     pressed: Option<u64>,
-    /// Changed data put another item under the selection, and it has been neither
-    /// drawn nor chosen since.
+    /// What Enter would act on has changed (another item under the selection, or the
+    /// empty list or its button come in), and it has been neither drawn nor chosen since.
     unseen: bool,
     /// Whether it has been painted, so that there is a picture to be behind.
     painted: bool,
+    /// While there is no room for a row: whether the selected one is to show once
+    /// there is.
+    show_later: bool,
     /// Where the mouse was last seen over the window.
     pointer: Option<(f32, f32)>,
     bar: Scrollbar,
@@ -181,6 +184,7 @@ impl List {
             pressed: None,
             unseen: false,
             painted: false,
+            show_later: true,
             pointer: None,
             bar: Scrollbar::default(),
         }
@@ -201,6 +205,8 @@ impl List {
     /// Changes the words of the empty list and its button, as for an empty folder, no
     /// results, or still loading.
     pub fn set_empty(&mut self, words: &str, action: Option<&str>) {
+        let same = self.empty == words && self.action.as_ref().map(|b| b.label.as_str()) == action;
+        self.unseen |= self.painted && self.count == 0 && !same;
         self.empty = words.into();
         self.action = action.map(|a| Button::new(a, ButtonKind::Normal));
         self.layout();
@@ -212,15 +218,17 @@ impl List {
     }
 
     /// Places the list. A selected row that showed still shows afterwards; scrolled
-    /// away from, it stays away.
+    /// away from, it stays away. While there is no room for a row the position is kept.
     pub fn set_rect(&mut self, rect: Rect) {
         if !rect.is_finite() {
             return;
         }
-        let shown = self.selected.filter(|s| self.in_view(s.0));
+        let show = self.selected.is_none_or(|s| self.shows(s.0));
         self.rect = rect;
         self.layout();
-        if let Some((i, _)) = shown {
+        if !self.has_room() {
+            self.show_later = show;
+        } else if let Some((i, _)) = self.selected.filter(|_| show) {
             self.reveal(i);
         }
     }
@@ -238,7 +246,8 @@ impl List {
         if let Some(b) = &mut self.action {
             let width = ACTION.min(r.w);
             let y = r.y + 2.0 * GAP + ROW;
-            b.rect = Rect::new(r.x + ((r.w - width) / 2.0).floor(), y, width, CONTROL);
+            // Only what shows can be clicked.
+            b.rect = Rect::new(r.x + ((r.w - width) / 2.0).floor(), y, width, CONTROL.min(r.bottom() - y));
         }
     }
 
@@ -250,9 +259,19 @@ impl List {
         self.bar.offset().max(top + h - self.bar.view()).min(top)
     }
 
-    /// Whether a row shows whole. Before the list has a size, every row counts as shown.
-    fn in_view(&self, index: usize) -> bool {
-        self.bar.view() <= 0.0 || self.revealing(index) == self.bar.offset()
+    fn has_room(&self) -> bool {
+        self.bar.view() >= f64::from(self.row_height)
+    }
+
+    /// Whether the selected row, at `index`, is to be kept in sight: it shows whole, or,
+    /// without room for a row, it did before or has been chosen since. Before the list
+    /// has a size, it counts as shown.
+    fn shows(&self, index: usize) -> bool {
+        if self.has_room() {
+            self.revealing(index) == self.bar.offset()
+        } else {
+            self.show_later
+        }
     }
 
     /// Scrolls a row into sight. Before the list has a size, there is nowhere to.
@@ -265,6 +284,7 @@ impl List {
     /// The same, and with the first item of a section its title, as far as both fit.
     /// Not for the mouse: a row must not move from under it.
     fn reveal_titled(&mut self, index: usize, items: &dyn Items) {
+        self.show_later = true;
         let mut from = index;
         while from > 0 && !items.enabled(from - 1) && items.row(from - 1).heading {
             from -= 1;
@@ -284,6 +304,7 @@ impl List {
 
     /// Scrolls, as to restore a position; kept within the data of the last update.
     pub fn scroll_to(&mut self, offset: f64) {
+        self.show_later = false;
         self.bar.scroll_to(offset);
         self.press.hover = None;
     }
@@ -291,6 +312,7 @@ impl List {
     /// Forgets selection and scrolling: for a list opened again or given other data.
     pub fn reset(&mut self) {
         (self.count, self.selected) = (0, None);
+        (self.unseen, self.show_later) = (self.painted, true);
         self.release();
         self.bar = Scrollbar::default();
         self.layout();
@@ -302,12 +324,13 @@ impl List {
     pub fn update(&mut self, items: &dyn Items) {
         let was = self.selected;
         // With nothing selected yet, choose by what is at the top now.
-        let shown = was.is_none_or(|s| self.in_view(s.0));
+        let shown = was.is_none_or(|s| self.shows(s.0));
         let top = (self.bar.offset() / f64::from(self.row_height)) as usize;
         let count = items.count();
         // What was held belonged to the other of the two faces of the list.
         if (count == 0) != (self.count == 0) {
             self.release();
+            self.unseen |= self.painted;
         }
         debug_assert!(unique(items, count), "Items::id must be unique");
         self.count = count;
@@ -318,10 +341,24 @@ impl List {
         let changed = self.selected_id() != was.map(|s| s.1);
         // Without a painting yet, a first selection replaces nothing anyone saw.
         self.unseen |= changed && (was.is_some() || self.painted);
-        if let Some(i) = found.filter(|_| shown) {
+        self.let_go_of_disabled(items);
+        // Without room for a row, the position stays for when there is.
+        if let Some(i) = found.filter(|_| shown && self.has_room()) {
             self.reveal(i);
         }
         self.rehover(items);
+    }
+
+    /// A press on an item that cannot be chosen any more is over, also if it can be
+    /// again before the button is released.
+    fn let_go_of_disabled(&mut self, items: &dyn Items) {
+        let off = |id| items.position(id).is_some_and(|i| i < self.count && !items.enabled(i));
+        if self.press.held.is_some_and(off) {
+            self.press.held = None;
+        }
+        if self.pressed.is_some_and(off) {
+            self.pressed = None;
+        }
     }
 
     fn release(&mut self) {
@@ -354,9 +391,13 @@ impl List {
     }
 
     /// Selects an item and scrolls it into sight; one that is not there is ignored.
+    /// Once the list has been painted, Enter waits for another item chosen this way to
+    /// be drawn.
     pub fn select(&mut self, index: usize, items: &dyn Items) {
         self.follow(items);
+        let was = self.selected_id();
         if self.choose(index, items) {
+            self.unseen |= self.painted && self.selected_id() != was;
             self.reveal_titled(index, items);
         }
     }
@@ -373,7 +414,7 @@ impl List {
     /// Selects what the mouse is on.
     fn pick(&mut self, index: usize, items: &dyn Items) {
         if self.choose(index, items) {
-            self.unseen = false;
+            (self.unseen, self.show_later) = (false, true);
             self.reveal(index);
         }
     }
@@ -467,6 +508,7 @@ impl List {
             Key::End => self.bar.max(),
             _ => return,
         };
+        self.show_later = false;
         self.bar.scroll_to(to);
     }
 
@@ -516,6 +558,10 @@ impl List {
             _ => {}
         }
         if self.count == 0 {
+            // Nor press a button that has not been shown.
+            if self.unseen && matches!(event, Event::Key(Key::Enter | Key::Space)) {
+                return None;
+            }
             let button = self.action.as_mut()?;
             button.focus = self.focus;
             let pressed = button.event(event);
@@ -527,7 +573,8 @@ impl List {
                 if self.focus == Focus::Pointer {
                     self.focus = Focus::Keyboard;
                 }
-                // Never open an item that has not been shown as the selected one.
+                // Never open an item that has not been shown as the selected one. The
+                // press is dropped, not kept for later.
                 if self.unseen && key == Key::Enter {
                     return None;
                 }
@@ -541,6 +588,7 @@ impl List {
                     WheelStep::Page => self.page() as f64,
                 };
                 let by = f64::from(notches) * rows * f64::from(self.row_height);
+                self.show_later = false;
                 self.bar.scroll_to(self.bar.offset() - by);
                 self.rehover(items);
                 return None;
@@ -559,7 +607,9 @@ impl List {
             self.pressed = self.item_at(x, y, items).map(|i| items.id(i));
         }
         let was_dragging = self.bar.dragging();
-        self.bar.event(event);
+        if self.bar.event(event) {
+            self.show_later = false;
+        }
         if was_dragging || self.bar.dragging() {
             self.press = Press::default();
             return None;
@@ -583,7 +633,16 @@ impl List {
     /// Draws the rows on screen, or the guidance of an empty list.
     pub fn paint(&mut self, p: &mut Painter, items: &dyn Items) {
         self.follow(items);
-        (self.unseen, self.painted) = (false, true);
+        // Rows may have moved under a resting pointer, as after a new size or selection.
+        self.rehover(items);
+        // What has no height has not been seen.
+        let seen = match &self.action {
+            Some(b) if self.count == 0 => b.rect.h > 0.0,
+            _ => self.rect.h > 0.0,
+        };
+        if seen {
+            (self.unseen, self.painted) = (false, true);
+        }
         let t = p.theme;
         p.fill(self.rect, 0.0, t.surface);
         p.clip(self.rect, |p| {

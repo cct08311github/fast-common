@@ -13,7 +13,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
 
 - Minimal: [`examples/minimal.rs`](examples/minimal.rs) (`cargo run -p fast-ui --example minimal`, any platform).
 - Complete window: [`examples/gallery/window.rs`](examples/gallery/window.rs) (`--example gallery`, Windows).
-  `--png out.png --theme light|dark|contrast --scale 1.5` draws every state to a picture.
+  `--png out.png --theme light|dark|contrast --scale 1.5` draws every state to a picture. Without `--png`,
+  `--theme` and `--scale` apply to the window; the system's high contrast comes before `--theme`.
 
 ## The caller's part
 
@@ -26,18 +27,27 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
 - Focus: keep one focus order (`next_focus`) and set each widget's `focus`. Buttons take Enter and Space only while
   focused. Offer a shortcut for a toast's action and call `take_action`.
 - Timers: none inside. Wake at `wake(now)`, call `Toast::tick`, repaint. `d2d::notification_time()` feeds `set_stay`.
+  After a new window size, call `Toast::place` and then `wake` again.
 - Lists: call `update` when the data changes; `reset` first when the query changed. A list also notices stale data by
-  itself, so `paint` takes `&mut self`. Where new data put another item under the selection, Enter waits until it has
-  been drawn or the person has moved or clicked.
+  itself, so `paint` takes `&mut self`. Once painted, a list acts on Enter (and Space on the button of an empty list)
+  only for what has been drawn or what the person has moved to or clicked: after new data put another item under the
+  selection, after `select`, or when the empty list or a new button comes in, a press before the next painting does
+  nothing and is not kept. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed. If you close the panel on a
   click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field
   never needs the content: set `filled`, and optionally `shown` or `masked`.
+- On top: what happens over a toast or an open command list is for nothing below it; give what is below
+  `Event::Leave` instead, and `Event::CaptureLost` if a button held below is released there.
+- Disabling: use `set_disabled` on a `Button` or `Field`, which lets go of a press held.
 - High contrast: `d2d::system_theme()`, again on `WM_SETTINGCHANGE` and `WM_SYSCOLORCHANGE`.
 - Locale: `Renderer::new` takes the user's; `Renderer::with_locale` sets one.
 
-- Rows: `Items::id` must be unique. Build a `Row` with `Row::new(..)` and its methods.
-- Drawing: call `EndDraw` even when `renderer.draw` returns an error.
+- Rows: `Items::id` must be unique and stay with its item when others come and go, so not the index. Build a
+  `Row` with `Row::new(..)` and its methods.
+- Drawing: call `EndDraw` even when `renderer.draw` returns an error. When `EndDraw` returns
+  `D2DERR_RECREATE_TARGET`, make a new target and draw once more; after another failure do not ask for a new frame
+  at once, which would fail again and keep the processor busy.
 
 ## Sensitive content
 

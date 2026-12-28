@@ -30,11 +30,15 @@ pub struct Button {
     pub kind: ButtonKind,
     /// Where it is, set by the caller.
     pub rect: Rect,
-    /// Whether it can be used.
+    /// Whether it can be used. Change it with [`Button::set_disabled`], which also lets
+    /// go of a press.
     pub disabled: bool,
     /// Keyboard focus, set by the caller.
     pub focus: Focus,
     press: Press<()>,
+    /// Where the mouse was last seen, so that a button placed anew knows whether it is
+    /// under it.
+    pointer: Option<(f32, f32)>,
 }
 
 /// The words stay out: they may be someone's.
@@ -57,6 +61,7 @@ impl Button {
             disabled: false,
             focus: Focus::None,
             press: Press::default(),
+            pointer: None,
         }
     }
 
@@ -86,6 +91,14 @@ impl Button {
         ((w / GAP).ceil() * GAP).max(18.0 * GAP)
     }
 
+    /// Makes it usable or not. A press held when it is disabled never fires.
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        if disabled {
+            self.press.held = None;
+        }
+    }
+
     /// Returns true when the button is activated: clicked, or Enter or Space while it
     /// has the focus.
     pub fn event(&mut self, event: &Event) -> bool {
@@ -98,6 +111,13 @@ impl Button {
         let pressed = matches!(*event, Event::Down(x, y) | Event::DoubleClick(x, y) if rect.contains(x, y));
         if pressed && self.focus == Focus::Keyboard {
             self.focus = Focus::Pointer;
+        }
+        match *event {
+            Event::Move(x, y) | Event::Down(x, y) | Event::DoubleClick(x, y) | Event::Up(x, y) => {
+                self.pointer = Some((x, y));
+            }
+            Event::Leave => self.pointer = None,
+            _ => {}
         }
         let clicked = self.press.pointer(event, hit).is_some();
         // Nothing gets held while disabled, to fire once enabled again.
@@ -113,13 +133,14 @@ impl Button {
 
     /// Forgets the pointer.
     pub(crate) fn release(&mut self) {
-        self.press = Press::default();
+        (self.press, self.pointer) = (Press::default(), None);
     }
 
     /// Draws it.
     pub fn paint(&self, p: &mut Painter) {
         let t = p.theme;
-        let visual = self.press.visual((), self.disabled);
+        let over = self.pointer.filter(|&(x, y)| self.rect.contains(x, y));
+        let visual = Press { hover: over.map(drop), ..self.press }.visual((), self.disabled);
         let (rest, hover, pressed, ink) = match self.kind {
             ButtonKind::Primary => (t.accent, t.accent_hover, t.accent_pressed, t.on_accent),
             ButtonKind::Danger => (t.danger, t.danger_hover, t.danger_pressed, t.on_danger),
@@ -241,6 +262,25 @@ mod tests {
         assert!(framed(&b));
         b.disabled = true;
         assert!(!framed(&b));
+    }
+
+    #[test]
+    fn a_button_moved_under_or_from_the_pointer_shows_it() {
+        let mut b = button();
+        b.event(&Event::Move(5.0, 5.0));
+        let moved = Rect::new(200.0, 0.0, 80.0, CONTROL);
+        let drawn = |b: &Button| {
+            let mut p = Painter::new(LIGHT, 1.0, &Fake);
+            b.paint(&mut p);
+            p.finish()
+        };
+        let mut rest = button();
+        rest.rect = moved;
+        b.rect = moved;
+        assert_eq!(drawn(&b), drawn(&rest));
+        b.event(&Event::Move(205.0, 5.0));
+        b.rect = button().rect;
+        assert_eq!(drawn(&b), drawn(&button()));
     }
 
     #[test]

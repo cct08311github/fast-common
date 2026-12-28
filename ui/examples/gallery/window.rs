@@ -3,7 +3,7 @@
 //! delete button removes, both scrollbars, tooltips and messages, and a text area that
 //! takes input methods. Tab goes round everything, also out of the edit control; Ctrl+Z
 //! takes back a deletion, Escape closes the message.
-use crate::rules::repeated;
+use crate::rules::{past_list, repeated, try_again, under, Press};
 use crate::scene::{commands, notes, people, Sample};
 use crate::typing::Typing;
 use fast_ui::d2d::{notification_time, system_theme, wheel_step, EditStyle, Renderer};
@@ -13,9 +13,9 @@ use fast_ui::input::{Event, Key};
 use fast_ui::paint::{Font, Painter, Rect, Text};
 use fast_ui::theme::{Theme, CONTROL, DARK, LIGHT};
 use fast_ui::widgets::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Error, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U;
 use windows::Win32::Graphics::Direct2D::*;
@@ -38,6 +38,10 @@ struct App {
     target: Option<ID2D1HwndRenderTarget>,
     theme: Theme,
     dark: bool,
+    /// The theme and the scale the command line asked for, in place of light or dark
+    /// and of the monitor's.
+    forced: Option<Theme>,
+    fixed_scale: Option<f32>,
     scale: f32,
     style: EditStyle,
     /// The field one can type `@` in, its edit control and the command bar's.
@@ -63,6 +67,10 @@ struct App {
     /// A click closed a list: what is left of the same clicks is for nothing else.
     closed_by_click: bool,
     typing: Typing,
+    /// Where the press of the mouse button started, the message or what is under it.
+    press: Press,
+    /// A frame for a new device has been asked for and none has been drawn since.
+    retried: bool,
 }
 
 thread_local! {
@@ -72,6 +80,8 @@ thread_local! {
     /// What input methods said and the app has not taken yet, as they may say it while
     /// the app is busy.
     static PENDING: RefCell<Vec<Composed>> = const { RefCell::new(Vec::new()) };
+    /// Why drawing gave up, to end the program with.
+    static FAILED: Cell<Option<Error>> = const { Cell::new(None) };
 }
 
 /// Runs `f` unless the app is already busy, which it is when a call it made sends the
@@ -169,7 +179,9 @@ impl App {
     }
 
     fn open_palette(&mut self) {
-        (self.palette_open, self.mention_open, self.focus) = (true, false, None);
+        (self.palette_open, self.mention_open) = (true, false);
+        // No ring stays on what no longer has the keyboard.
+        self.mark_focus(None, Focus::None);
         self.palette.reset();
         self.found = filtered(&self.all, "");
         self.palette.update(&self.found);
@@ -228,6 +240,7 @@ impl App {
         match button {
             PALETTE => self.open_palette(),
             THEME => {
+                self.forced = None;
                 self.dark = !self.dark;
                 self.retheme();
             }
@@ -276,10 +289,13 @@ impl App {
     }
 
     fn retheme(&mut self) {
-        self.theme = system_theme().unwrap_or(if self.dark { DARK } else { LIGHT });
-        self.style = self.renderer.edit_style(&self.theme, self.scale, Font::Body);
-        self.style.apply(self.note, "");
-        self.style.apply(self.query, "輸入檔名或指令");
+        let own = self.forced.unwrap_or(if self.dark { DARK } else { LIGHT });
+        self.theme = system_theme().unwrap_or(own);
+        let style = self.renderer.edit_style(&self.theme, self.scale, Font::Body);
+        style.apply(self.note, "");
+        style.apply(self.query, "輸入檔名或指令");
+        // The old font goes only now that no control uses it.
+        self.style = style;
         let wheel = wheel_step();
         self.list.wheel = wheel;
         self.palette.set_wheel(wheel);
@@ -311,9 +327,15 @@ impl App {
         }
     }
 
-    /// Whether a point is on the open list, which takes no focus from the edit control.
-    fn over_list(&self, x: f32, y: f32) -> bool {
-        (self.palette_open && self.palette.rect().contains(x, y))
+    fn on_toast(&self, x: f32, y: f32) -> bool {
+        self.toast.is_open() && self.toast.rect().contains(x, y)
+    }
+
+    /// Whether a point is on the open list or the message, which take no focus from the
+    /// edit control.
+    fn on_top(&self, x: f32, y: f32) -> bool {
+        self.on_toast(x, y)
+            || (self.palette_open && self.palette.rect().contains(x, y))
             || (self.mention_open && self.mention.rect().contains(x, y))
     }
 
@@ -343,6 +365,10 @@ impl App {
             }
             self.closed_by_click = !matches!(event, Event::Down(..));
         }
+        let over = match event {
+            Event::Move(x, y) | Event::Down(x, y) | Event::DoubleClick(x, y) | Event::Up(x, y) => self.on_toast(x, y),
+            _ => false,
+        };
         // The list is on top: what happens over it goes to nothing below.
         let list =
             if self.palette_open { Some(self.palette.rect()) } else { self.mention_open.then(|| self.mention.rect()) };
@@ -355,12 +381,27 @@ impl App {
                 Event::Down(x, y) if !r.contains(x, y) => self.close_lists(),
                 // What was being dragged below has to let go too.
                 Event::CaptureLost => {}
-                _ => return,
+                _ => {
+                    if let Some(gone) = past_list(event) {
+                        // Beside the list the message still stays under the pointer.
+                        let beside = matches!(event, Event::Move(x, y) if !r.contains(x, y));
+                        self.toast.event(if beside { &event } else { &gone }, now);
+                        self.widgets(gone, now);
+                    }
+                    return;
+                }
             }
         }
         if self.toast.event(&event, now) {
             self.restore();
         }
+        for event in under(event, over, &mut self.press).into_iter().flatten() {
+            self.widgets(event, now);
+        }
+    }
+
+    /// An event for the widgets under the lists and the message.
+    fn widgets(&mut self, event: Event, now: Instant) {
         let action = self.list.event(&event, &self.notes);
         self.listed(action);
         match self.field.event(&event) {
@@ -478,8 +519,9 @@ impl App {
         self.typed(self.note);
     }
 
-    /// Draws the window and says in `area` where the caret of the text area is.
-    fn paint(&mut self, area: &mut RECT) -> Result<()> {
+    /// Draws the window. Returns where the caret of the text area is, or `None` if
+    /// another frame has to follow.
+    fn paint(&mut self) -> Result<Option<RECT>> {
         let mut r = RECT::default();
         // SAFETY: `r` outlives the call.
         unsafe { GetClientRect(self.hwnd, &mut r) }?;
@@ -492,20 +534,25 @@ impl App {
         let now = Instant::now();
         let (shapes, caret) = self.frame(now);
         let px = |v: f32| (v * self.scale).round() as i32;
-        *area = RECT { left: px(caret.x), top: px(caret.y), right: px(caret.right()), bottom: px(caret.bottom()) };
-        let Some(target) = &self.target else { return Ok(()) };
+        let area = RECT { left: px(caret.x), top: px(caret.y), right: px(caret.right()), bottom: px(caret.bottom()) };
+        let Some(target) = &self.target else { return Ok(None) };
         // SAFETY: drawing is between BeginDraw and EndDraw.
         unsafe {
             target.SetDpi(96.0 * self.scale, 96.0 * self.scale);
             let _ = target.Resize(&size);
             target.BeginDraw();
             let drawn = self.renderer.draw(target, &shapes);
-            // A lost device: the next frame makes a new target.
-            if target.EndDraw(None, None).is_err() {
+            if let Err(e) = target.EndDraw(None, None) {
                 self.target = None;
+                if !try_again(e.code() == D2DERR_RECREATE_TARGET, &mut self.retried) {
+                    return Err(e);
+                }
+                // A lost device: the next frame makes a new target.
                 let _ = InvalidateRect(Some(self.hwnd), None, false);
+                return Ok(None);
             }
-            drawn
+            self.retried = false;
+            drawn.map(|()| Some(area))
         }
     }
 
@@ -700,11 +747,22 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             // Validated first, so that painting can ask for another frame.
             // SAFETY: a window of this thread.
             let _ = unsafe { ValidateRect(Some(hwnd), None) };
-            let mut area = RECT::default();
-            if with(|app| app.paint(&mut area)).is_some() {
-                // With the app free: the input method can send messages during the call.
-                IME.with(|i| i.place(hwnd, area));
-                return LRESULT(0);
+            match with(App::paint) {
+                Some(Ok(area)) => {
+                    // With the app free: the input method can send messages during the call.
+                    if let Some(area) = area {
+                        IME.with(|i| i.place(hwnd, area));
+                    }
+                    return LRESULT(0);
+                }
+                // It would only fail again: end, and say why.
+                Some(Err(e)) => {
+                    FAILED.set(Some(e));
+                    // SAFETY: a window of this thread.
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    return LRESULT(0);
+                }
+                None => {}
             }
         }
         WM_SIZE => update(App::layout),
@@ -724,7 +782,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             let spent = message == WM_LBUTTONDBLCLK && with(|app| app.closed_by_click) == Some(true);
             let on_list = with(|app| {
                 let (x, y) = at(app);
-                app.over_list(x, y)
+                app.on_top(x, y)
             });
             // A click finishes what is being composed.
             commit(hwnd);
@@ -752,7 +810,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             // SAFETY: `at` outlives the call.
             let _ = unsafe { ScreenToClient(hwnd, &mut at) };
             let (x, y) = (at.x as f32 / app.scale, at.y as f32 / app.scale);
-            if app.forward_to_list(&Event::Wheel(notches)) {
+            if app.forward_to_list(&Event::Wheel(notches)) || app.on_toast(x, y) {
             } else if app.list.rect().contains(x, y) {
                 app.list.event(&Event::Wheel(notches), &app.notes);
             } else {
@@ -774,7 +832,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             // SAFETY: for this message, lparam points to the suggested rectangle.
             let r = unsafe { *(lparam.0 as *const RECT) };
             update(|app| {
-                app.scale = f32::from(wparam.0 as u16) / 96.0;
+                app.scale = app.fixed_scale.unwrap_or(f32::from(wparam.0 as u16) / 96.0);
                 app.retheme();
             });
             // SAFETY: a window of this thread.
@@ -793,7 +851,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
     unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
-pub fn run(theme: Theme) -> Result<()> {
+pub fn run(theme: Theme, fixed_scale: Option<f32>) -> Result<()> {
     // SAFETY: plain window setup; every string is static and null-terminated.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -829,7 +887,7 @@ pub fn run(theme: Theme) -> Result<()> {
         };
         let (note, query) = (edit(0)?, edit(0)?);
         let renderer = Renderer::new()?;
-        let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
+        let scale = fixed_scale.unwrap_or_else(|| GetDpiForWindow(hwnd) as f32 / 96.0);
         let style = renderer.edit_style(&theme, scale, Font::Body);
         let buttons =
             vec![Button::new("重新載入", ButtonKind::Primary), Button::new("保留我的版本", ButtonKind::Normal)];
@@ -856,6 +914,8 @@ pub fn run(theme: Theme) -> Result<()> {
             target: None,
             theme,
             dark: theme == DARK,
+            forced: (theme != LIGHT && theme != DARK).then_some(theme),
+            fixed_scale,
             scale,
             style,
             note,
@@ -883,6 +943,8 @@ pub fn run(theme: Theme) -> Result<()> {
             found: Sample(vec![]),
             closed_by_click: false,
             typing: Typing::default(),
+            press: Press::default(),
+            retried: false,
         };
         app.retheme();
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -897,5 +959,5 @@ pub fn run(theme: Theme) -> Result<()> {
         }
         APP.with(|a| a.borrow_mut().take());
     }
-    Ok(())
+    FAILED.take().map_or(Ok(()), Err)
 }

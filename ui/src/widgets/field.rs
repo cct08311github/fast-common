@@ -43,11 +43,13 @@ pub struct Field {
     /// At the right inside the box, such as one that clears; made with
     /// [`Button::icon_only`].
     pub button: Option<Button>,
-    /// Whether it can be used.
+    /// Whether it can be used. Change it with [`Field::set_disabled`], which also lets
+    /// go of a press on the button.
     pub disabled: bool,
     /// Whether the edit control has the focus.
     pub focused: bool,
-    hover: bool,
+    /// Where the mouse was last seen.
+    pointer: Option<(f32, f32)>,
     label_rect: Rect,
     frame: Rect,
     message: Rect,
@@ -66,6 +68,15 @@ impl Field {
     /// An empty field with a hint.
     pub fn new(placeholder: &str) -> Field {
         Field { placeholder: placeholder.into(), ..Field::default() }
+    }
+
+    /// Makes it usable or not. A press held on its button when it is disabled never
+    /// fires.
+    pub fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+        if let (Some(b), true) = (&mut self.button, disabled) {
+            b.release();
+        }
     }
 
     /// Places label, box and message from the top left corner down, and returns the
@@ -89,8 +100,10 @@ impl Field {
     pub(crate) fn place_box(&mut self, frame: Rect) {
         self.frame = frame;
         if let Some(b) = &mut self.button {
-            let side = COMPACT.min(frame.h);
-            b.rect = Rect::new(frame.right() - side - 2.0, frame.y + (frame.h - side) / 2.0, side, side);
+            // Inside the box, however small that is.
+            let side = COMPACT.min(frame.h).min((frame.w - 2.0).max(0.0));
+            let x = (frame.right() - side - 2.0).max(frame.x);
+            b.rect = Rect::new(x, frame.y + (frame.h - side) / 2.0, side, side);
         }
     }
 
@@ -125,8 +138,8 @@ impl Field {
             return None;
         }
         match *event {
-            Event::Move(x, y) => self.hover = self.frame.contains(x, y),
-            Event::Leave => self.hover = false,
+            Event::Move(x, y) => self.pointer = Some((x, y)),
+            Event::Leave => self.pointer = None,
             _ => {}
         }
         if self.disabled {
@@ -151,6 +164,10 @@ impl Field {
         }
     }
 
+    fn hovered(&self) -> bool {
+        self.pointer.is_some_and(|(x, y)| self.frame.contains(x, y))
+    }
+
     /// Draws it.
     pub fn paint(&self, p: &mut Painter) {
         let t = p.theme;
@@ -164,7 +181,7 @@ impl Field {
         let (width, edge) = match () {
             _ if error => (FOCUS, t.error),
             _ if self.focused => (FOCUS, t.accent),
-            _ if self.hover => (1.0, t.accent),
+            _ if self.hovered() => (1.0, t.accent),
             _ => (1.0, t.border),
         };
         // Without its border a field reads as not there to be typed in.
@@ -283,6 +300,16 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_box_holds_its_button() {
+        let mut f = Field { button: Some(Button::icon_only(Icon::Close, "清除")), ..Field::new("") };
+        for w in [0.0, 1.0, 10.0, 200.0] {
+            f.place(0.0, 0.0, w, &Fake);
+            let b = f.button.as_ref().unwrap().rect;
+            assert!(b.w == 0.0 || (b.x >= 0.0 && b.right() <= f.box_rect().right()), "{b:?} in {w}");
+        }
+    }
+
+    #[test]
     fn disabled_with_the_focus_still_shows_its_content() {
         let mut f = Field::new("名稱");
         f.place(0.0, 0.0, 200.0, &Fake);
@@ -298,7 +325,7 @@ mod tests {
         f.place(0.0, 0.0, 200.0, &Fake);
         f.event(&Event::Move(10.0, 10.0));
         f.event(&Event::Move(f32::NAN, 10.0));
-        assert!(f.hover);
+        assert!(f.hovered());
     }
 
     #[test]

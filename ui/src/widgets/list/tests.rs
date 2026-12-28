@@ -305,7 +305,7 @@ fn rows_points_and_offset_are_open_to_the_caller() {
 }
 
 /// Any event, any change of the data with or without saying so, any size, any order.
-/// Indexing past the end of `Ids` panics.
+/// Indexing past the end of `Ids` panics, and Enter opens only what was seen or chosen.
 #[test]
 fn random_use_never_reaches_past_the_data() {
     for seed in 1..=60u64 {
@@ -321,6 +321,9 @@ fn random_use_never_reaches_past_the_data() {
         let coords = [-5.0, 0.0, 15.0, 40.0, 100.0, 299.0, 5000.0, f32::NAN, f32::INFINITY];
         let keys = [Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown, Key::Enter, Key::Tab];
         let mut p = Painter::new(LIGHT, 1.0, &Fake);
+        // What the last painting with room showed as selected, `None` before any, and
+        // what the person has chosen by mouse or key since.
+        let (mut drawn, mut chosen) = (None::<Option<u64>>, None::<u64>);
         // The item under the pointer at the last press, seen before the press scrolls.
         let mut pressed = None;
         let under = |l: &mut List, items: &Ids, x, y| {
@@ -330,7 +333,7 @@ fn random_use_never_reaches_past_the_data() {
         };
         for _ in 0..600 {
             let (x, y) = (coords[next(9) as usize], coords[next(9) as usize]);
-            match next(18) {
+            match next(20) {
                 0 => {
                     let n = [0, 1, 2, 9, 30, 200][next(6) as usize];
                     let base = next(50);
@@ -349,13 +352,25 @@ fn random_use_never_reaches_past_the_data() {
                     let now = under(&mut l, &items, x, y);
                     if let Some(ListAction::Activated(_, id)) = l.event(&Event::DoubleClick(x, y), &items) {
                         assert_eq!(Some(id), pressed);
+                        chosen = Some(id);
                     }
                     pressed = now;
                 }
                 5 => drop(l.event(&Event::DoubleClick(x, y), &items)),
-                6 => drop(l.event(&Event::Up(x, y), &items)),
+                6 => {
+                    if let Some(ListAction::Selected(_, id)) = l.event(&Event::Up(x, y), &items) {
+                        chosen = Some(id);
+                    }
+                }
                 7 => drop(l.event(&Event::Wheel(x - 40.0), &items)),
-                8 | 9 => drop(l.event(&Event::Key(keys[next(8) as usize]), &items)),
+                8 | 9 => match l.event(&Event::Key(keys[next(8) as usize]), &items) {
+                    Some(ListAction::Activated(_, id)) => {
+                        let seen = drawn.is_none_or(|d| d == Some(id) || chosen == Some(id));
+                        assert!(seen, "seed {seed}: {id} opened unseen, {drawn:?} {chosen:?}");
+                    }
+                    Some(ListAction::Selected(_, id)) => chosen = Some(id),
+                    _ => {}
+                },
                 10 => drop(l.event(&Event::CaptureLost, &items)),
                 11 => drop(l.event(&Event::Leave, &items)),
                 12 => l.select(next(300) as usize, &items),
@@ -368,12 +383,15 @@ fn random_use_never_reaches_past_the_data() {
                     let (x, y) = (15.0, [15.0, 40.0, 100.0][next(3) as usize]);
                     let first = under(&mut l, &items, x, y);
                     l.event(&Event::Down(x, y), &items);
-                    l.event(&Event::Up(x, y), &items);
+                    if let Some(ListAction::Selected(_, id)) = l.event(&Event::Up(x, y), &items) {
+                        chosen = Some(id);
+                    }
                     items.0.retain(|&id| Some(id) != first);
                     l.update(&items);
                     pressed = under(&mut l, &items, x, y);
                     if let Some(ListAction::Activated(_, id)) = l.event(&Event::DoubleClick(x, y), &items) {
                         assert_eq!(Some(id), first);
+                        chosen = Some(id);
                     }
                 }
                 // Emptied while the thumb is dragged.
@@ -388,6 +406,9 @@ fn random_use_never_reaches_past_the_data() {
                 }
                 _ => {
                     l.paint(&mut p, &items);
+                    if l.rect().h > 0.0 {
+                        (drawn, chosen) = (Some(l.selected_id()), None);
+                    }
                     assert!(l.selected().is_none_or(|i| i < items.count()));
                     assert!(l.offset() >= 0.0 && l.offset().is_finite());
                 }
@@ -728,4 +749,179 @@ fn a_list_without_height_does_not_scroll() {
     assert_eq!((l.selected(), l.offset()), (Some(31), 0.0));
     l.set_rect(Rect::new(0.0, 0.0, 300.0, 10.0 * ROW));
     assert!(l.visible().contains(&31));
+}
+
+fn tall(l: &mut List, h: f32) {
+    l.set_rect(Rect::new(10.0, 20.0, 300.0, h));
+}
+
+/// Lowered to nothing, or to less than a row, and back.
+#[test]
+fn a_list_without_room_keeps_its_place() {
+    let items = ids(100);
+    let h = f64::from(ROW);
+    for low in [0.0, 5.0] {
+        // Scrolled away from the selection, it stays away.
+        let mut l = list(&items);
+        l.select(5, &items);
+        l.scroll_to(50.0 * h);
+        tall(&mut l, low);
+        tall(&mut l, low);
+        assert_eq!(l.offset(), 50.0 * h, "{low}");
+        tall(&mut l, 10.0 * ROW);
+        assert_eq!(l.offset(), 50.0 * h, "{low}");
+        // A selection that showed does not move the view while there is no room, and
+        // shows again after.
+        l.select(57, &items);
+        tall(&mut l, low);
+        assert_eq!(l.offset(), 50.0 * h, "{low}");
+        tall(&mut l, 4.0 * ROW);
+        assert_eq!((l.selected(), l.visible()), (Some(57), 54..58), "{low}");
+    }
+}
+
+#[test]
+fn what_happens_without_room_counts_when_there_is_room_again() {
+    let items = ids(100);
+    let h = f64::from(ROW);
+    for low in [0.0, 5.0] {
+        // The caller chooses another item: it is to show.
+        let mut l = list(&items);
+        l.scroll_to(50.0 * h);
+        tall(&mut l, low);
+        l.select(80, &items);
+        tall(&mut l, 10.0 * ROW);
+        assert!(l.visible().contains(&80), "{low}");
+        // So is one clicked, in what little shows.
+        if low > 0.0 {
+            let mut l = list(&items);
+            l.scroll_to(50.0 * h);
+            tall(&mut l, low);
+            click(&mut l, &items, (30.0, 22.0));
+            tall(&mut l, 10.0 * ROW);
+            assert!(l.selected() == Some(50) && l.visible().contains(&50));
+        }
+        // Fewer items: a view that was away from the selection stays away.
+        let mut l = list(&items);
+        l.select(5, &items);
+        l.scroll_to(40.0 * h);
+        tall(&mut l, low);
+        l.update(&ids(60));
+        tall(&mut l, 10.0 * ROW);
+        assert_eq!((l.selected(), l.offset()), (Some(5), 40.0 * h), "{low}");
+        // Fewer items: a selection that showed still does.
+        let mut l = list(&items);
+        l.select(57, &items);
+        tall(&mut l, low);
+        l.update(&ids(30));
+        tall(&mut l, 10.0 * ROW);
+        assert_eq!((l.selected(), l.visible()), (Some(29), 20..30), "{low}");
+        // A position the caller restores is kept.
+        let mut l = list(&items);
+        tall(&mut l, low);
+        l.scroll_to(30.0 * h);
+        tall(&mut l, 10.0 * ROW);
+        assert_eq!(l.offset(), 30.0 * h, "{low}");
+    }
+}
+
+#[test]
+fn a_cut_off_button_cannot_be_clicked_where_it_does_not_show() {
+    let none = ids(0);
+    let top = 2.0 * GAP + ROW;
+    let mut l = List::new("").with_action("新增");
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, top + 10.0));
+    l.update(&none);
+    assert_eq!(click(&mut l, &none, (150.0, top + 5.0)), Some(ListAction::EmptyAction));
+    assert_eq!(click(&mut l, &none, (150.0, top + 15.0)), None);
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, top - 5.0));
+    assert_eq!(click(&mut l, &none, (150.0, top + 5.0)), None);
+}
+
+#[test]
+fn the_tint_under_a_resting_pointer_is_that_of_what_is_there() {
+    let items = ids(100);
+    let mut l = list(&items);
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let at = row(2);
+    let under = |l: &List| l.row_at(at.0, at.1).map(|i| items.id(i));
+    l.event(&Event::Move(at.0, at.1), &items);
+    l.select(50, &items);
+    l.paint(&mut p, &items);
+    assert_eq!(l.press.hover, under(&l));
+    l.set_rect(Rect::new(10.0, 20.0 - ROW, 300.0, 10.0 * ROW));
+    l.paint(&mut p, &items);
+    assert_eq!(l.press.hover, under(&l));
+}
+
+#[test]
+fn enter_and_space_reach_only_what_was_drawn() {
+    let (none, some) = (ids(0), ids(3));
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let emptied: [fn(&mut List); 2] = [|l| l.update(&ids(0)), |l| (l.reset(), l.update(&ids(0))).1];
+    for empty in emptied {
+        let mut l = List::new("").with_action("新增");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+        l.focus = Focus::Keyboard;
+        l.update(&some);
+        l.paint(&mut p, &some);
+        empty(&mut l);
+        for k in [Key::Enter, Key::Space] {
+            assert_eq!(key(&mut l, &none, k), None);
+        }
+        l.paint(&mut p, &none);
+        assert_eq!(key(&mut l, &none, Key::Enter), Some(ListAction::EmptyAction));
+        // Another button in its place is as new.
+        l.set_empty("", Some("清除搜尋"));
+        assert_eq!(key(&mut l, &none, Key::Enter), None);
+        l.paint(&mut p, &none);
+        assert_eq!(key(&mut l, &none, Key::Space), Some(ListAction::EmptyAction));
+    }
+    // Nothing could be chosen, and then nothing was there.
+    let off = Ids(vec![1000]);
+    let mut l = List::new("").with_action("新增");
+    l.set_rect(Rect::new(0.0, 0.0, 300.0, 200.0));
+    l.focus = Focus::Keyboard;
+    l.update(&off);
+    l.paint(&mut p, &off);
+    l.update(&none);
+    assert_eq!(key(&mut l, &none, Key::Enter), None);
+    // The caller's own choice has not been seen either.
+    let mut l = list(&some);
+    l.paint(&mut p, &some);
+    l.select(2, &some);
+    assert_eq!(key(&mut l, &some, Key::Enter), None);
+    l.paint(&mut p, &some);
+    assert_eq!(key(&mut l, &some, Key::Enter), Some(ListAction::Activated(2, 3)));
+    // Painted without any height, nothing was seen.
+    l.select(0, &some);
+    tall(&mut l, 0.0);
+    l.paint(&mut p, &some);
+    assert_eq!(key(&mut l, &some, Key::Enter), None);
+}
+
+#[test]
+fn a_press_does_not_outlive_its_item_being_disabled() {
+    struct Pair(bool);
+    impl Items for Pair {
+        fn count(&self) -> usize {
+            2
+        }
+        fn id(&self, i: usize) -> u64 {
+            i as u64
+        }
+        fn row(&self, _: usize) -> Row {
+            Row::new("檔案")
+        }
+        fn enabled(&self, i: usize) -> bool {
+            i == 0 || self.0
+        }
+    }
+    let mut l = List::new("");
+    l.set_rect(Rect::new(10.0, 20.0, 300.0, 10.0 * ROW));
+    l.update(&Pair(true));
+    l.event(&down(row(1)), &Pair(true));
+    l.update(&Pair(false));
+    l.update(&Pair(true));
+    assert_eq!(l.event(&up(row(1)), &Pair(true)), None);
 }

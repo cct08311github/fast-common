@@ -5,11 +5,25 @@ pub const SIZE: f32 = 16.0;
 /// Width of an icon's strokes, drawn with round ends.
 pub const STROKE: f32 = 1.5;
 
-/// The icons widgets and callers can show.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(missing_docs)]
-#[non_exhaustive]
-pub enum Icon {
+/// Declares the icons and [`Icon::ALL`] from one list, so that none can be left out.
+macro_rules! icons {
+    ($($(#[$doc:meta])* $name:ident,)+) => {
+        /// The icons widgets and callers can show.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[allow(missing_docs)]
+        #[non_exhaustive]
+        pub enum Icon {
+            $($(#[$doc])* $name,)+
+        }
+
+        impl Icon {
+            /// Every icon.
+            pub const ALL: [Icon; [$(Icon::$name),+].len()] = [$(Icon::$name),+];
+        }
+    };
+}
+
+icons! {
     Search,
     File,
     Folder,
@@ -42,29 +56,6 @@ type Circle = (f32, f32, f32);
 const RING: &[Circle] = &[(8.0, 8.0, 6.5)];
 
 impl Icon {
-    /// Every icon.
-    pub const ALL: [Icon; 19] = [
-        Icon::Search,
-        Icon::File,
-        Icon::Folder,
-        Icon::Person,
-        Icon::Plus,
-        Icon::Close,
-        Icon::Info,
-        Icon::Warning,
-        Icon::Error,
-        Icon::Trash,
-        Icon::Text,
-        Icon::Image,
-        Icon::Monitor,
-        Icon::Lock,
-        Icon::Pin,
-        Icon::Settings,
-        Icon::Pencil,
-        Icon::Clipboard,
-        Icon::Capture,
-    ];
-
     /// The circles of the icon, each as middle x, middle y and radius.
     pub fn circles(self) -> &'static [(f32, f32, f32)] {
         match self {

@@ -25,7 +25,8 @@ pub struct Scrollbar {
     offset: f64,
     /// Where the thumb was caught, past its start, while dragging.
     drag: Option<f32>,
-    hover: bool,
+    /// Where the mouse was last seen.
+    pointer: Option<(f32, f32)>,
 }
 
 impl Scrollbar {
@@ -128,7 +129,7 @@ impl Scrollbar {
                 }
             }
             Event::Move(x, y) => {
-                self.hover = self.thumb().is_some_and(|t| t.contains(x, y));
+                self.pointer = Some((x, y));
                 if let (Some(grab), Some(t)) = (self.drag, self.thumb()) {
                     let (start, length) = self.track();
                     let room = length - self.along(t.w, t.h);
@@ -139,7 +140,7 @@ impl Scrollbar {
                 }
             }
             Event::Up(..) | Event::CaptureLost => self.drag = None,
-            Event::Leave => self.hover = false,
+            Event::Leave => self.pointer = None,
             _ => {}
         }
         self.offset != before
@@ -153,12 +154,13 @@ impl Scrollbar {
     /// Draws the thumb, wider and darker while it is pointed at or dragged.
     pub fn paint(&self, p: &mut Painter) {
         let Some(t) = self.thumb() else { return };
-        let active = self.hover || self.drag.is_some();
+        let hover = self.pointer.is_some_and(|(x, y)| t.contains(x, y));
+        let active = hover || self.drag.is_some();
         let color = if active { p.theme.text_dim } else { p.theme.border };
         // Three widths, so that the states differ where colours do not.
         let side = match () {
             _ if self.drag.is_some() => 1.0,
-            _ if self.hover => 2.0,
+            _ if hover => 2.0,
             _ => 3.0,
         };
         let thumb = match self.axis {
@@ -231,6 +233,21 @@ mod tests {
             assert!(b.offset.is_finite() && b.offset <= b.max());
             assert!(!bar(axis, 100.0).needed() && bar(axis, 100.0).thumb().is_none());
         }
+    }
+
+    #[test]
+    fn a_thumb_that_scrolls_from_the_pointer_is_no_longer_pointed_at() {
+        let drawn = |b: &Scrollbar| {
+            let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+            b.paint(&mut p);
+            p.finish()
+        };
+        let mut b = bar(Axis::Vertical, 1000.0);
+        b.event(&Event::Move(5.0, 105.0));
+        let mut rest = bar(Axis::Vertical, 1000.0);
+        rest.scroll_to(800.0);
+        b.scroll_to(800.0);
+        assert_eq!(drawn(&b), drawn(&rest));
     }
 
     #[test]

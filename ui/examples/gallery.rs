@@ -1,5 +1,7 @@
 //! Every widget on screen, or written to a PNG:
 //! `gallery [--theme light|dark|contrast] [--scale 1.5] [--png out.png]`
+//! In a window, a theme of the system for high contrast comes before `--theme`, and
+//! `--scale` stands in for the monitor's.
 #[cfg(windows)]
 #[path = "gallery/offscreen.rs"]
 mod offscreen;
@@ -30,7 +32,8 @@ fn main() -> windows::core::Result<()> {
         rules::Scheme::Dark => DARK,
         rules::Scheme::Contrast => Theme::high_contrast(scene::contrast_colors()),
     };
-    let Some(path) = png else { return window::run(theme) };
+    let Some(path) = png else { return window::run(theme, scale) };
+    let scale = scale.unwrap_or(1.0);
 
     offscreen::com()?;
     let renderer = fast_ui::d2d::Renderer::new()?;

@@ -24,6 +24,8 @@ pub struct Toast {
     hover: bool,
     /// Where the mouse was last seen over the window.
     pointer: Option<(f32, f32)>,
+    /// Placed away from under the pointer: its time starts again at the next tick.
+    restart: bool,
     /// The message must not be remembered.
     secret: bool,
     /// The caller's times in place of [`SHORT`] and [`LONG`].
@@ -50,7 +52,7 @@ impl Toast {
         self.secret = false;
         self.message = message.into();
         self.action = action.map(|a| Button::new(a, ButtonKind::Normal));
-        self.hover = false;
+        (self.hover, self.restart) = (false, false);
         self.until = now.checked_add(self.stay());
     }
 
@@ -84,11 +86,12 @@ impl Toast {
 
     /// Takes it away and lets go of its words.
     pub fn hide(&mut self) {
-        (self.until, self.action, self.hover) = (None, None, false);
+        (self.until, self.action, self.hover, self.restart) = (None, None, false, false);
         self.message = String::new();
     }
 
-    /// Puts it at the bottom middle of `bounds`.
+    /// Puts it at the bottom middle of `bounds`. Call it again after a new size of the
+    /// window, then [`Toast::wake`]: whether the pointer is on it may have changed.
     pub fn place(&mut self, bounds: Rect, m: &dyn Measure) {
         let pad = 3.0 * GAP;
         let button = self.action.as_ref().map_or(0.0, |b| b.width(m));
@@ -108,8 +111,10 @@ impl Toast {
             b.rect = Rect::new(self.rect.right() - pad - button, self.rect.y + 2.0 * GAP, button, CONTROL);
         }
         self.words = Rect::new(x + pad, self.rect.y, w - 2.0 * pad - button - gap, h);
-        // A new message may have come up under a pointer at rest.
-        self.hover |= self.is_open() && self.pointer.is_some_and(|(x, y)| self.rect.contains(x, y));
+        // It may have come up under a pointer at rest, or moved away from under it.
+        let was = self.hover;
+        self.hover = self.is_open() && self.pointer.is_some_and(|(x, y)| self.rect.contains(x, y));
+        self.restart = self.is_open() && !self.hover && (was || self.restart);
     }
 
     /// Where it is.
@@ -150,6 +155,9 @@ impl Toast {
 
     /// Closes it if its time is up; true if it did.
     pub fn tick(&mut self, now: Instant) -> bool {
+        if std::mem::take(&mut self.restart) && !self.hover {
+            self.until = now.checked_add(self.stay());
+        }
         let due = !self.hover && self.until.is_some_and(|at| now >= at);
         if due {
             self.hide();
@@ -159,7 +167,7 @@ impl Toast {
 
     /// When to call [`Toast::tick`] next: `now` if its time is already up.
     pub fn wake(&self, now: Instant) -> Option<Instant> {
-        self.until.filter(|_| !self.hover).map(|at| at.max(now))
+        self.until.filter(|_| !self.hover).map(|at| if self.restart { now } else { at.max(now) })
     }
 
     /// Draws it.
@@ -222,6 +230,23 @@ mod tests {
         t.show("已儲存", None, at(200));
         t.place(BOUNDS, &Fake);
         assert!(t.tick(at(204)));
+    }
+
+    #[test]
+    fn a_resized_window_tells_at_once_whether_the_pointer_is_on_it() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut t = Toast::default();
+        t.show("已儲存", None, at(0));
+        t.place(BOUNDS, &Fake);
+        let r = t.rect();
+        t.event(&Event::Move(r.x + 1.0, r.y + 1.0), at(1));
+        t.place(Rect::new(0.0, 0.0, 800.0, 900.0), &Fake);
+        // Its time starts again when the caller next looks.
+        assert_eq!(t.wake(at(100)), Some(at(100)));
+        assert!(!t.tick(at(100)));
+        assert_eq!(t.wake(at(100)), Some(at(104)));
+        assert!(t.tick(at(104)));
     }
 
     #[test]

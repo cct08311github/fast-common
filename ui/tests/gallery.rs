@@ -2,8 +2,16 @@
 #[allow(dead_code)]
 #[path = "../examples/gallery/rules.rs"]
 mod rules;
+#[allow(dead_code)]
+#[path = "../examples/gallery/typing.rs"]
+mod typing;
 
-use rules::{options, repeated, Options, Scheme};
+use fast_ui::ime::{Composition, Event as Composed};
+use fast_ui::input::Event;
+use fast_ui::paint::{Font, Measure, Painter, Rect, Shape};
+use fast_ui::theme::LIGHT;
+use rules::{options, past_list, repeated, try_again, under, Options, Press, Scheme};
+use typing::Typing;
 
 fn parsed(args: &[&str]) -> Option<Options> {
     options(args.iter().map(Into::into))
@@ -11,9 +19,9 @@ fn parsed(args: &[&str]) -> Option<Options> {
 
 #[test]
 fn an_argument_that_cannot_be_followed_is_an_error() {
-    assert_eq!(parsed(&[]), Some(Options { png: None, scheme: Scheme::Light, scale: 1.0 }));
+    assert_eq!(parsed(&[]), Some(Options { png: None, scheme: Scheme::Light, scale: None }));
     let all = parsed(&["--theme", "contrast", "--scale", "1.5", "--png", "a.png"]);
-    assert_eq!(all, Some(Options { png: Some("a.png".into()), scheme: Scheme::Contrast, scale: 1.5 }));
+    assert_eq!(all, Some(Options { png: Some("a.png".into()), scheme: Scheme::Contrast, scale: Some(1.5) }));
     for wrong in [
         &["--png"][..],
         &["--png", ""],
@@ -33,4 +41,109 @@ fn an_argument_that_cannot_be_followed_is_an_error() {
 fn a_held_key_is_told_from_a_press() {
     assert!(!repeated(0x001C_0001));
     assert!(repeated(0x401C_0001));
+}
+
+#[test]
+fn what_happens_on_the_message_reaches_nothing_below() {
+    let (at, leave, lost) = ((1.0, 2.0), Some(Event::Leave), Some(Event::CaptureLost));
+    let (down, moved, up) = (Event::Down(at.0, at.1), Event::Move(at.0, at.1), Event::Up(at.0, at.1));
+    let double = Event::DoubleClick(at.0, at.1);
+    let mut press = Press::None;
+    // A click on it, also the second of two, and a drag that leaves it.
+    for first in [down, double] {
+        assert_eq!(under(first, true, &mut press), [leave, None]);
+        assert_eq!(under(moved, false, &mut press), [leave, None]);
+        assert_eq!(under(up, false, &mut press), [lost, leave]);
+    }
+    assert_eq!(under(moved, true, &mut press), [leave, None]);
+    // A drag from below goes on across it, and ends there without a click.
+    assert_eq!(under(down, false, &mut press), [Some(down), None]);
+    assert_eq!(under(moved, true, &mut press), [Some(moved), None]);
+    assert_eq!(under(up, true, &mut press), [lost, leave]);
+    // Away from it, everything passes.
+    for event in [down, moved, up, Event::CaptureLost, Event::Leave] {
+        assert_eq!(under(event, false, &mut press), [Some(event), None]);
+    }
+}
+
+#[test]
+fn what_lies_under_an_open_list_is_told_that_the_pointer_is_gone() {
+    for event in [Event::Move(1.0, 1.0), Event::Leave] {
+        assert_eq!(past_list(event), Some(Event::Leave));
+    }
+    assert_eq!(past_list(Event::Down(1.0, 1.0)), None);
+    assert_eq!(past_list(Event::Wheel(1.0)), None);
+}
+
+#[test]
+fn only_a_lost_device_is_drawn_again_at_once_and_only_once() {
+    let mut tried = false;
+    assert!(!try_again(false, &mut tried));
+    assert!(try_again(true, &mut tried));
+    assert!(!try_again(true, &mut tried));
+    tried = false;
+    assert!(try_again(true, &mut tried));
+}
+
+struct Wide;
+impl Measure for Wide {
+    fn measure(&self, text: &str, font: Font, _: Option<f32>) -> (f32, f32) {
+        (text.chars().count() as f32 * 10.0, font.line())
+    }
+}
+
+fn area() -> Typing {
+    let mut t = Typing::default();
+    t.rect = Rect::new(0.0, 0.0, 400.0, 32.0);
+    t
+}
+
+/// What the text area draws, without its label.
+fn drawn(t: &Typing) -> String {
+    let mut p = Painter::new(LIGHT, 1.0, &Wide);
+    t.paint(&mut p, false);
+    let words = |s| match s {
+        Shape::Text(t) => Some(t.text().to_string()),
+        _ => None,
+    };
+    p.finish().into_iter().filter_map(words).next_back().unwrap_or_default()
+}
+
+fn typed(t: &mut Typing, s: &str) {
+    s.encode_utf16().for_each(|u| t.character(u));
+}
+
+#[test]
+fn the_text_area_takes_pairs_backspace_and_no_more_than_it_holds() {
+    let mut t = area();
+    // A pair in two messages is one character, and goes as one.
+    typed(&mut t, "a\u{1F600}");
+    assert_eq!(drawn(&t), "a\u{1F600}");
+    t.character(8);
+    assert_eq!(drawn(&t), "a");
+    // Controls are no text.
+    for unit in [9, 13, 27, 127] {
+        t.character(unit);
+    }
+    assert_eq!(drawn(&t), "a");
+    // The 25th character pushes the first out.
+    typed(&mut t, &"中".repeat(23));
+    assert_eq!(drawn(&t), format!("a{}", "中".repeat(23)));
+    typed(&mut t, "末");
+    assert_eq!(drawn(&t), format!("{}末", "中".repeat(23)));
+}
+
+#[test]
+fn a_cancelled_composition_leaves_nothing() {
+    let mut t = area();
+    typed(&mut t, "a");
+    let text: Vec<u16> = "ㄓㄨ".encode_utf16().collect();
+    let composing = || vec![Composed::Updated(Composition { text: text.clone(), cursor: 2, segments: vec![] })];
+    t.apply(composing());
+    assert_eq!(drawn(&t), "aㄓㄨ");
+    t.apply(vec![Composed::Cancelled]);
+    assert_eq!(drawn(&t), "a");
+    t.apply(composing());
+    t.apply(vec![Composed::Committed("注".into())]);
+    assert_eq!(drawn(&t), "a注");
 }
