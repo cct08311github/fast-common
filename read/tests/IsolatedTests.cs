@@ -207,6 +207,22 @@ public sealed class IsolatedTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => Exchange(secondTaken));
     }
 
+    /// <summary>Needs no program. A callback of Talk can close the input, as is done here by hand.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_Exchange_after_the_input_was_closed_fails(bool taken)
+    {
+        var reader = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        var input = new FileStream(Path.Combine(AppContext.BaseDirectory, $"closed-{taken}"), FileMode.Create,
+            FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        input.Dispose();
+        typeof(Isolated).GetField("_input", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(reader, input);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => taken
+            ? reader.Exchange<string>(ReadOnlyMemory<byte>.Empty, (_, _) => null, Ample)
+            : reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample));
+    }
+
     [Fact]
     public Task A_negative_amount_is_refused() => With(async reader =>
     {

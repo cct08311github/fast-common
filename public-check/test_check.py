@@ -1515,6 +1515,35 @@ class Hidden(unittest.TestCase):
         users = "Us" + "ers"
         self.assertEqual(self.text(f"C:\\{users}%5C\\nancy"), {("home-folder", "a.txt:1")})
 
+    def test_a_written_code_leaves_the_slashes_before_it(self):
+        users, escape = "Us" + "ers", "\\u001b"
+        slashes = "\\\\"
+        for code in ("[31m", "[1m", "[1G", "[?25h"):
+            with self.subTest(code):
+                folder = f"C:{slashes}{users}{slashes}{escape}{code}wang"
+                self.assertEqual(self.text(f'"{escape}{code}{folder}"'), {("home-folder", "a.txt:1")})
+
+    def test_one_web_address_with_very_many_paths_takes_no_longer(self):
+        text = "https://a.test/" + ("%20" + HOMES[1] + "wang") * 20_000
+        start = time.monotonic()
+        self.assertEqual(self.text(text), set())
+        self.assertLess(time.monotonic() - start, 10)
+
+    def test_line_ends_are_taken_out_of_every_way_of_reading(self):
+        # Without the control codes: the one letter of the term would end a code.
+        self.assertEqual(self.text("\x1b[a&#92;nzorblax", terms=["a zorblax"]), {("private-term 1", "a.txt:1")})
+        # With the control codes deleted: a code stands inside the key.
+        self.assertEqual(self.text(f"x&#92;n{SAMPLE[:2]}\x1b[m{SAMPLE[2:]}"), {("secret", "a.txt:1")})
+
+    def test_percent_signs_are_also_left_as_they_are(self):
+        domain = PERSON.partition("@")[2]
+        self.assertEqual(self.text(f"\x1b[a%20&#64;{domain}"), {("email", "a.txt:1")})
+
+    def test_only_an_address_with_percent_signs_is_passed_over(self):
+        # The address ends at the code, and the folder that begins in it has no percent sign.
+        folder = f"{HOMES[0][:3]}\x1b[m{HOMES[0][3:]}wang"
+        self.assertEqual(self.text(f"https://a.test/{folder}"), {("home-folder", "a.txt:1")})
+
     def test_very_many_replacements_take_little_memory(self):
         text = "%41" * 200_000
         tracemalloc.start()

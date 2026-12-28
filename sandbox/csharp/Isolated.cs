@@ -212,7 +212,10 @@ public sealed partial class Isolated : IDisposable
 
     private void Once()
     {
-        if (Interlocked.Exchange(ref _exchanged, 1) != 0) throw new InvalidOperationException("The input has been sent already.");
+        ObjectDisposedException.ThrowIf(_job is { IsClosed: true }, this);
+        // A callback of Talk may have closed the input, and then nothing could be sent either.
+        if (Interlocked.Exchange(ref _exchanged, 1) != 0 || _input is { CanWrite: false })
+            throw new InvalidOperationException("The input has been sent or closed already.");
     }
 
     /// <summary>A time that the timers cannot take would be read as another one, or as no limit at all.</summary>

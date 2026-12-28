@@ -193,6 +193,8 @@ CODE = (
     r"|(?:\x1b\\|(?<!\\)\\+(?:x1[bB]|u001[bB]|033|e)\\\\)(?!\\)))"
 )
 CONTROL_CODE = re.compile(CODE)
+# A written code that takes only the last backslash before it. Those before may be the slashes of a path.
+LAST_CODE = CODE.replace(ESC, ESC.replace(r"(?<!\\)\\+", r"\\"), 1)
 # One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
 TRAIL = "%[89ABab][0-9A-Fa-f]"
 PERCENT = (
@@ -202,6 +204,7 @@ PERCENT = (
 # as well, which also cuts a path written with backslashes, so both are searched.
 HIDDEN = re.compile(rf"(?P<code>{CODE})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
 HIDDEN_AND_SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})|{HIDDEN.pattern}")
+HIDDEN_BUT_BACKSLASHES = re.compile(rf"(?P<code>{LAST_CODE})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
 SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})")
 # Without the control codes, as what looks like one may be the beginning of a thing.
 NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
@@ -380,14 +383,15 @@ class Check:
         self.search(text, binary, lines_of(text), allowed)
         # A control code, a percent sign or an escape hides a word, or its letter joins what follows.
         if not binary and any(sign in text for sign in ("\\", "&#", "%", "\x1b")):
-            done, webs = {text}, None
+            # Found once and only when asked for, as one address may hold very many paths.
+            done, webs, percents, escapes = {text}, None, None, None
             for form, where in restored_forms(text):
                 if form in done:
                     continue
                 done.add(form)
 
                 def allowed_restored(rule, match, where=where):
-                    nonlocal webs
+                    nonlocal webs, percents, escapes
                     if self.allowed(rule, path, match[0]):
                         return True
                     start, end = where(match.start())[0], where(match.end() - 1)[1]
@@ -404,8 +408,12 @@ class Check:
                     if before < 0 or start >= webs[before][1]:
                         return False
                     # Only percent signs belong to an address. A character written any other way is read as it is.
-                    written = text[webs[before][0] : end]
-                    return "%" in written and not ESCAPE.search(written)
+                    if percents is None:
+                        percents = array.array("q", (sign.start() for sign in re.finditer("%", text)))
+                        escapes = array.array("q", (escape.end() for escape in ESCAPE.finditer(text)))
+                    at = webs[before][0]
+                    sign, escape = bisect.bisect_left(percents, at), bisect.bisect_right(escapes, at)
+                    return sign < len(percents) and percents[sign] < end and (escape == len(escapes) or escapes[escape] > end)
 
                 self.search(form, binary, lines_of(form), allowed_restored)
         return hit
@@ -809,6 +817,8 @@ def restored_forms(text):
     if coded:
         # A colour code may also stand in the middle of a word, as where a search marks what it found.
         ways += [(HIDDEN, ""), (HIDDEN_AND_SPACES, "")]
+        if "\\" in text:
+            ways += [(HIDDEN_BUT_BACKSLASHES, "")]
     if coded or "%" in text:
         ways += [(hidden, " ") for hidden in NO_CODES]
     for hidden, code in ways:
