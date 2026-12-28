@@ -44,7 +44,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             // A sheet with a chart or an old macro has no cells. The part is listed as not read.
             if (!parts.TryGetValue(id, out var part)) continue;
             ReadSheet(part);
-            foreach (var (_, comments) in Links.Of(package, part, limits).Inside(package, "comments")) ReadComments(comments, name);
+            var comments = Links.Of(package, part, limits).Inside(package, "comments").Select(l => l.Part).Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var of in comments) ReadComments(of, name);
         }
     }
 
@@ -89,7 +90,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                     Limits.Keep(sheets.Count);
                     sheets.Add((reader.GetAttribute("name") ?? "", reader.GetAttribute("id", Xml.Office) ?? "", reader.GetAttribute("state") switch { "hidden" => SectionMarks.Hidden, "veryHidden" => SectionMarks.VeryHidden, _ => SectionMarks.None }));
                 }
-                else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = new StringBuilder(reader.GetAttribute("name")).Append(" = ");
+                else if (reader.LocalName == "definedName" && !reader.IsEmptyElement) defined = NameOf(reader);
             }
             else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA && defined is not null) defined.Append(reader.Value);
             else if (reader.NodeType == XmlNodeType.EndElement && reader.Is("definedName", S) && defined is not null)
@@ -100,6 +101,21 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             }
         });
         return (sheets, names, unknown);
+    }
+
+    /// <summary>
+    /// The start of the note on a name: the name, the sheet it belongs to when it is not for the whole workbook, and
+    /// whether it is hidden. One name can be there once for each sheet.
+    /// </summary>
+    private static StringBuilder NameOf(XmlReader reader)
+    {
+        var (name, sheet) = (reader.GetAttribute("name") ?? "", reader.GetAttribute("localSheetId"));
+        // With these, a name could pass for another one with a sheet or a mark. Excel allows neither.
+        if ($"{name}{sheet}".Any(c => c == '=' || char.IsWhiteSpace(c))) throw RefusedException.Damaged;
+        var note = new StringBuilder(name);
+        if (sheet is not null) note.Append(" localSheetId=").Append(sheet);
+        if (Xml.IsTrue(reader.GetAttribute("hidden"))) note.Append(" hidden=1");
+        return note.Append(" = ");
     }
 
     private void ReadStyles(string part)
@@ -201,6 +217,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
         var position = new Place();
         // What the cell has had already, and the length of its own text.
         var (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
+        // What the cells of the row take at least when written. A row is one block, so no more than that is collected.
+        var held = 0L;
         var forms = Forms();
 
         void EndCell()
@@ -208,7 +226,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             inCell = false;
             // A value beside its own text would be a second value.
             if (hasIs && value.Length > inline) throw RefusedException.Damaged;
-            var text = formula.ToString();
+            var text = answer.Shorten(formula.ToString());
             var marks = hidden[column] ? CellMarks.HiddenColumn : 0;
             var from = (Row: 0, Column: 0);
             // A range claims to be the original, also without a text: then nobody can tell for this id. Nor can anybody
@@ -231,7 +249,9 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
             var taken = marks.HasFlag(CellMarks.SharedFormula);
             if (!hasValue && text.Length == 0 && !taken) return;
             if (++_cells > limits.Answer.Cells) throw new ReachedException(Reached.Cells);
-            row.Add(MakeCell(column, taken && !hasValue ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column });
+            var cell = MakeCell(column, taken && !hasValue ? "n" : kind, value.ToString(), text, marks, style) with { FromRow = from.Row, FromColumn = from.Column };
+            if ((held += 22 + cell.Value.Length + cell.Formula.Length + cell.Shown.Length) > Answer.Longest) throw new ReachedException(Reached.Answer);
+            row.Add(cell);
         }
 
         Xml.Read(package, part, limits, root => root.Is("worksheet", S), reader =>
@@ -278,6 +298,7 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                         if (next <= number || next > Rows) throw RefusedException.Damaged;
                         (number, rowHidden, column) = (next, Xml.IsTrue(reader.GetAttribute("hidden")), 0);
                         row.Clear();
+                        held = 0;
                     }
                     inRow = start && !empty;
                     if ((!start || empty) && row.Count > 0) answer.SheetRow(number, rowHidden, row);
@@ -291,6 +312,8 @@ internal sealed class SheetReader(Package package, Limits limits, Answer answer)
                         (column, kind, style, sharedId, hasValue, inCell) = (at, reader.GetAttribute("t") ?? "n", Index(reader.GetAttribute("s")), null, false, true);
                         // Another style in its place could show a number as a date. 0 is there also without a list of styles.
                         if (style >= Math.Max(_styles.Count, 1)) throw RefusedException.Damaged;
+                        // Taken for a number, it would look like the same cell of that kind.
+                        if (kind is not ("n" or "s" or "str" or "inlineStr" or "b" or "e" or "d")) throw RefusedException.Damaged;
                         (isShared, range) = (false, null);
                         (hasFormula, hasV, hasIs, inline) = (false, false, false, 0);
                         value.Clear();

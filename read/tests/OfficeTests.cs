@@ -484,8 +484,14 @@ public sealed class OfficeTests
     [InlineData("slides")]
     public void A_list_that_is_too_long_is_refused(string of)
     {
-        const int many = Limits.Kept + 1;
-        var file = of switch
+        Assert.Equal(["refused TooLarge", "end 0 None"], Blocks.Of(WithList(of, Limits.Kept + 1))[^2..]);
+        // The names of XML include those around the list. With the last one just kept, only something else can be wrong.
+        if (of != "names of XML") Assert.DoesNotContain("refused TooLarge", Blocks.Of(WithList(of, Limits.Kept)));
+    }
+
+    private static byte[] WithList(string of, int many)
+    {
+        return of switch
         {
             "styles" => Make.Workbook("<sheetData/>", styles: $"<cellXfs>{Times(many, "<xf/>")}</cellXfs>"),
             "formats" => Make.Workbook("<sheetData/>", styles: $"<numFmts>{Numbered(many, i => $"<numFmt numFmtId='{i}'/>")}</numFmts>"),
@@ -499,10 +505,9 @@ public sealed class OfficeTests
             "names of XML" => Make.Word(Numbered(many, i => $"<n{i}/>")),
             "styles of Word" => Make.Word("", ("word/styles.xml", Make.WordPart("styles", Times(many, "<w:style/>"))),
                 ("word/_rels/document.xml.rels", Make.Links("r1 styles styles.xml"))),
-            _ => Deck(Times(many, "<p:sldId r:id='r1'/>"), "r1 slide slides/slide1.xml", ""),
+            // No link has this id, so that no slide is read a million times.
+            _ => Deck(Times(many, "<p:sldId r:id='r2'/>"), "r1 slide slides/slide1.xml", ""),
         };
-        var lines = Blocks.Of(file);
-        Assert.Equal(["refused TooLarge", "end 0 None"], lines[^2..]);
     }
 
     /// <summary>Also an empty shared text takes room, or millions of them would take all the memory.</summary>
@@ -570,16 +575,132 @@ public sealed class OfficeTests
     }
 
     [Theory]
-    [InlineData("oleObject")]
-    [InlineData("vbaProject")]
-    public void Something_outside_is_named_as_outside_alone(string kind)
+    [InlineData("oleObject", "Embedded")]
+    [InlineData("vbaProject", "Macros")]
+    public void Something_outside_is_named_as_outside_alone(string kind, string note)
     {
         var lines = Linked(OfficeType + kind, "x", ("word/x", ""));
         var outside = Blocks.Of(Make.Word("", ("word/_rels/document.xml.rels", Make.Links($"r1 {kind} file:///x.bin"))));
         Assert.Contains($"Outside {kind}: file:///x.bin", outside);
         Assert.DoesNotContain(outside, l => l.StartsWith("Macros ") || l.StartsWith("Embedded "));
         // The same kind inside of the package is named for what it is.
-        Assert.Contains(lines, l => l is "Macros word/x" or "Embedded word/x");
+        Assert.Contains($"{note} word/x", lines);
+    }
+
+    [Fact]
+    public void Documents_that_are_put_into_a_Word_document_are_told_of()
+    {
+        const string chunk = "<w:altChunk r:id='c1'/>";
+        var lines = Blocks.Of(Make.Word(chunk + chunk + "<w:p><w:subDoc r:id='s1'/></w:p>",
+            ("word/_rels/document.xml.rels", Make.Links("r1 header header1.xml")), ("word/header1.xml", Make.WordPart("hdr", chunk))));
+        Assert.Equal(["UnknownForm altChunk", "UnknownForm subDoc", "UnknownForm altChunk"], lines.Where(l => l.StartsWith("UnknownForm ")));
+        Assert.Equal("end 1 None", lines[^1]);
+    }
+
+    [Fact]
+    public void Text_of_a_hidden_row_is_hidden()
+    {
+        static string Row(string properties, string content) => $"<w:tr><w:trPr>{properties}</w:trPr><w:tc>{content}</w:tc></w:tr>";
+        static string P(string text) => $"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>";
+        var box = $"<w:p><w:r><w:txbxContent>{P("boxed")}</w:txbxContent></w:r></w:p>";
+        var inner = $"<w:tbl>{Row("", P("inner"))}</w:tbl>";
+        var body = $"<w:tbl>{Row("<w:hidden/>", P("a") + inner + box)}{Row("<w:hidden w:val='0'/>", P("b"))}{Row("", P("c"))}</w:tbl>{P("d")}";
+        var lines = Content(Make.Word(body), "Word").ToList();
+        Assert.Contains("tr1 <Hidden:a>\n<Hidden:inner>\n", lines);
+        Assert.Contains("p0.0.0 <Hidden:boxed>", lines);
+        Assert.Contains("tr0 b", lines);
+        Assert.Contains("tr0 c", lines);
+        Assert.Contains("p0.0.0 d", lines);
+    }
+
+    [Fact]
+    public void Text_that_is_hidden_on_the_web_alone_is_not_hidden() =>
+        Assert.Contains("p0.0.0 12", Content(Make.Word("<w:p><w:r><w:rPr><w:webHidden/></w:rPr><w:t>12</w:t></w:r></w:p>"), "Word"));
+
+    [Fact]
+    public void A_part_that_several_links_lead_to_is_read_once()
+    {
+        var word = Blocks.Of(Make.Word("", ("word/_rels/document.xml.rels", Make.Links("r1 header header1.xml", "r2 header header1.xml")),
+            ("word/header1.xml", Make.WordPart("hdr", "<w:p><w:r><w:t>head</w:t></w:r></w:p>"))));
+        Assert.Single(word, "p0.0.0 head");
+        const string text = "<p:sp><p:txBody><a:p><a:r><a:t>said</a:t></a:r></a:p></p:txBody></p:sp>";
+        var slides = Blocks.Of(Make.Zip(("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")),
+            ("ppt/presentation.xml", Make.Slide("presentation", "<p:sldIdLst><p:sldId id='256' r:id='r1'/></p:sldIdLst>")),
+            ("ppt/_rels/presentation.xml.rels", Make.Links("r1 slide slides/slide1.xml")), ("ppt/slides/slide1.xml", Make.Slide("sld", "")),
+            ("ppt/slides/_rels/slide1.xml.rels", Make.Links("r1 notesSlide ../n.xml", "r2 notesSlide ../n.xml", "r3 comments ../c.xml", "r4 comments ../c.xml")),
+            ("ppt/n.xml", Make.Slide("notes", text)), ("ppt/c.xml", Make.Slide("cmLst", "<p:cm><p:text>remark</p:text></p:cm>"))));
+        Assert.Single(slides, "p0.0.0 said");
+        Assert.Single(slides, "p0.0.0 remark");
+        var sheet = Blocks.Of(Make.Workbook("<sheetData/>", more:
+            [("xl/worksheets/_rels/sheet1.xml.rels", Make.Links("r1 comments ../comments1.xml", "r2 comments ../comments1.xml")),
+            ("xl/comments1.xml", Make.Sheet("comments", "<commentList><comment ref='A1'><text><t>note</t></text></comment></commentList>"))]));
+        Assert.Single(sheet, "p0.0.0 <Reference:A1>note");
+    }
+
+    [Fact]
+    public void Properties_of_a_paragraph_in_a_field_do_not_change_its_level()
+    {
+        const string paragraph = "<p:sp><p:txBody><a:p><a:pPr lvl='1'/><a:fld id='1'><a:rPr/><a:pPr/><a:t>7</a:t></a:fld></a:p></p:txBody></p:sp>";
+        Assert.Contains("p0.1.0 7", Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", paragraph), "Slides"));
+    }
+
+    [Theory]
+    [InlineData("x")]
+    [InlineData("N")]
+    [InlineData("")]
+    public void A_cell_of_an_unknown_kind_is_refused(string kind) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook($"<sheetData><row><c t='{kind}'><v>1</v></c></row></sheetData>")));
+
+    [Fact]
+    public void A_name_tells_its_sheet_and_whether_it_is_hidden()
+    {
+        var lines = Blocks.Of(Make.Workbook("<sheetData/>", names:
+            "<definedName name='n'>A1</definedName><definedName name='n' localSheetId='0'>A1</definedName><definedName name='n' localSheetId='1' hidden='1'>A1</definedName><definedName name='n' hidden='0'>A2</definedName>"));
+        Assert.Equal(["Name n = A1", "Name n localSheetId=0 = A1", "Name n localSheetId=1 hidden=1 = A1", "Name n = A2"], lines.Where(l => l.StartsWith("Name ")));
+    }
+
+    [Theory]
+    [InlineData("name='n hidden=1'")]
+    [InlineData("name='n=1'")]
+    [InlineData("name='n' localSheetId='0 hidden=1'")]
+    public void A_name_that_could_pass_for_another_is_refused(string attributes) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Workbook("<sheetData/>", names: $"<definedName {attributes}>A1</definedName>")));
+
+    /// <summary>The broken cell at the end is not reached: the row is given up while it is collected.</summary>
+    [Theory]
+    [InlineData("<c t='str'><v>{0}</v></c>", (byte)1)]
+    [InlineData("<c t='str'><v>{0}</v></c>", (byte)2)]
+    [InlineData("<c><f>{0}</f></c>", (byte)2)]
+    public void A_row_that_is_more_than_a_block_is_not_collected(string cell, byte mode)
+    {
+        var cells = string.Concat(Enumerable.Repeat(string.Format(cell, new string('a', Limits.TextLength)), 34));
+        Assert.Equal("end 0 Answer", Blocks.Of(Make.Workbook($"<sheetData><row>{cells}<c r='A1'/></row></sheetData>"), mode)[^1]);
+    }
+
+    [Fact]
+    public void Each_row_is_counted_on_its_own()
+    {
+        var row = "<row>" + string.Concat(Enumerable.Repeat($"<c t='str'><v>{new string('a', Limits.TextLength)}</v></c>", 20)) + "</row>";
+        Assert.Equal("end 1 None", Blocks.Of(Make.Workbook($"<sheetData>{row}{row}</sheetData>"))[^1]);
+    }
+
+    /// <summary>As SPEC.md says: nothing of them comes, the parts that hold them are only listed.</summary>
+    [Fact]
+    public void Shapes_and_printed_headers_of_a_sheet_are_not_read()
+    {
+        var lines = Blocks.Of(Make.Workbook("<sheetData/><headerFooter><oddHeader>printed</oddHeader></headerFooter>",
+            more: [("xl/drawings/drawing1.xml", "<xdr:wsDr xmlns:xdr='urn:x'><xdr:t>boxed</xdr:t></xdr:wsDr>")]));
+        Assert.DoesNotContain(lines, l => l.Contains("printed") || l.Contains("boxed"));
+        Assert.Contains(lines, l => l.StartsWith("part 0 ") && l.EndsWith("xl/drawings/drawing1.xml"));
+        Assert.Equal("end 1 None", lines[^1]);
+    }
+
+    [Fact]
+    public void A_wrapped_sheet_in_the_list_of_sheets_is_refused()
+    {
+        const string one = "<sheet name='一' sheetId='1' r:id='r1'/>";
+        var file = Changed(Make.Workbook("<sheetData/>"), "xl/workbook.xml", content => content.Replace(one, $"<x:a {Other}>{one}</x:a>"));
+        Assert.Contains("refused Damaged", Blocks.Of(file));
     }
 
     [Fact]
@@ -601,7 +722,7 @@ public sealed class OfficeTests
     public void Everything_is_listed()
     {
         var lines = Blocks.Of(Make.Word("", ("word/vbaProject.bin", "abc"), ("word/embeddings/a.bin", ""), ("word/media/p.png", "png")));
-        Assert.Contains("part 0 3 ba7816bf word/vbaProject.bin", lines);
+        Assert.Contains("part 0 3 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad word/vbaProject.bin", lines);
         Assert.Contains("Macros word/vbaProject.bin", lines);
         Assert.Contains("Embedded word/embeddings/a.bin", lines);
         Assert.Equal(5, lines.Count(l => l.StartsWith("part ")));
@@ -1215,9 +1336,8 @@ public sealed class OfficeTests
     [InlineData("", $"<cellXfs><x:a {Other}><xf/></x:a></cellXfs>", "", "")]
     [InlineData("", $"<x:a {Other}><numFmts><numFmt numFmtId='170' formatCode='0'/></numFmts></x:a>", "", "")]
     [InlineData("", $"<numFmts><x:a {Other}><numFmt numFmtId='170' formatCode='0'/></x:a></numFmts>", "", "")]
-    [InlineData("", "", $"<sheets><x:a {Other}><sheet name='三'/></x:a></sheets>", "")]
     [InlineData("", "", "", $"<x:a {Other}><definedName name='n'>1</definedName></x:a>")]
-    [InlineData("", "", $"<x:a {Other}><sheet name='三'/></x:a>", "")]
+    [InlineData("", "", $"<x:a {Other}><sheet name='三' r:id='r1'/></x:a>", "")]
     [InlineData("", "", $"<x:a {Other}><definedName name='n'>1</definedName></x:a>", "")]
     [InlineData("", "", $"<x:a {Other}><workbookPr date1904='1'/></x:a>", "")]
     public void Parts_of_a_workbook_that_something_else_wraps_are_refused(string shared, string styles, string before, string names) =>

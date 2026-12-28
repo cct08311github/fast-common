@@ -44,6 +44,9 @@ public sealed class AnswerTests
         [
             [.. Block(1, 1), .. Block(2, 3, 0, 0), .. Block(10, 0, 31, 0, 0, 0)],
             [.. Block(1, 1), .. Block(2, 1, 5, 2), .. Block(3, 1, 0, 0, 0, 0, 0), .. Block(4, 9, 9, 3, 0, 0, 0, 0), .. Block(10, 1, 0, 0, 0, 0)],
+            // What the reader never writes and the parsers do not check (read/SPEC.md): a header of a docx that is very
+            // hidden, with a line that ends as in a plain text.
+            [.. Block(1, 1), .. Block(2, 2, 0, 0), .. Block(3, 2, 2, 0, 0, 0, 0), .. Block(4, 0, 0, 1, 0, 0, 0, 0), .. Block(10, 1, 0, 0, 0, 0)],
         ];
         var good = documents.Select(Answered).Concat(edges).Select(a => new Good(Convert.ToHexStringLower(a), Blocks.Lines(a)[1..].ToArray())).ToArray();
 
@@ -64,7 +67,7 @@ public sealed class AnswerTests
             ("less in a block", [ready, text, Block(9, 1, 1, 0, 0, 0), end]), ("not UTF-8", [ready, text, Block(9, 1, 1, 0, 0, 0, 0xFF), end]),
             ("a surrogate in UTF-8", [ready, text, Block(9, 1, 3, 0, 0, 0, 0xED, 0xA0, 0x80), end]), ("a huge list", [ready, text, Block(7, 255, 255, 255, 255), end]),
             ("a huge text", [ready, text, Block(9, 1, 255, 255, 255, 255), end]), ("a huge block", [ready, text, [9, 255, 255, 255, 255], end]),
-            ("a negative size", [ready, text, Block(8, [0, 0, 0, 0, 0, 0, 0, 0, 128, .. new byte[36]]), end]),
+            ("a negative size", [ready, docx, Block(8, [0, 0, 0, 0, 0, 0, 0, 0, 128, .. new byte[36]]), end]),
             ("a cell without formats", [ready, book, sheetSection, Row([1, 0, 0, 0, .. Cell(1)]), end]), ("columns out of order", [ready, book, formats, sheetSection, Row([2, 0, 0, 0, .. Cell(2), .. Cell(1)]), end]), ("column 0", [ready, book, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(0)]), end]),
             ("a format that is not there", [ready, book, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]), ("an unknown kind of cell", [ready, book, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, 6)]), end]),
             ("row 0", [ready, book, sheetSection, Block(6, 0, 0, 0, 0, 0, 0, 0, 0, 0), end]),
@@ -85,6 +88,8 @@ public sealed class AnswerTests
             ("marks 3 of a section", [ready, text, Block(3, 1, 3, 0, 0, 0, 0), end]), ("marks 4 of a cell", [ready, book, formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, marks: 4)]), end]),
             ("section of kind 0", [ready, docx, Block(3, 0, 0, 0, 0, 0, 0), end]), ("section of kind 11", [ready, docx, Block(3, 11, 0, 0, 0, 0, 0), end]),
             ("an unknown encoding", [ready, Block(2, 1, 6, 0), end]), ("an unknown reason", [ready, Block(11, 5), part]), ("reason 0", [ready, Block(11, 0), part]),
+            ("an unknown mark of a document", [ready, Block(2, 3, 0, 8), end]), ("an unknown mark of a run beyond the first byte", [ready, text, Block(4, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0), end]),
+            ("a format that only the formats before had", [ready, book, Block(7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), formats, sheetSection, Row([1, 0, 0, 0, .. Cell(1, format: 1)]), end]),
             ("an unknown line end", [ready, text, Block(4, 0, 0, 4, 0, 0, 0, 0), end]), ("level 10", [ready, text, Block(4, 10, 0, 0, 0, 0, 0, 0), end]),
             ("depth 10", [ready, text, Block(4, 0, 10, 0, 0, 0, 0, 0), end]),
             ("a plain text without encoding", [ready, Block(2, 1, 0, 0), end]), ("an encoding of a Word document", [ready, Block(2, 2, 1, 0), end]),
@@ -161,6 +166,7 @@ public sealed class AnswerTests
         Assert.True(Right(book, Block(9, 5, 0, 0, 0, 0), end));
         Assert.False(Right(Block(2, 2, 0, 0), end));
         Assert.False(Right(Block(2, 1, 1, 0), end));
+        Assert.False(Right(Block(2, 4, 0, 0), end));
         Assert.False(Right(book, Block(8, new byte[45]), end));
         foreach (var kind in (byte[])[1, 2, 3]) Assert.False(Right(book, Block(9, kind, 0, 0, 0, 0), end));
     }
@@ -181,6 +187,8 @@ public sealed class AnswerTests
     public void More_than_the_limits()
     {
         Assert.True(IsRight(Notes(3_000_000), Purpose.Show));
+        // The most there is: the blocks of the limit and the last two.
+        Assert.True(IsRight(Notes(3_000_001), Purpose.Show));
         Assert.False(IsRight(Notes(3_000_002), Purpose.Show));
         Assert.True(IsRight(Notes(3_000_002), Purpose.OnlyCells));
         Assert.True(IsRight(Notes(9, 10_000_000), Purpose.Show));
@@ -191,6 +199,11 @@ public sealed class AnswerTests
         Assert.True(IsRight(Sheet(122), Purpose.Show));
         Assert.False(IsRight(Sheet(123), Purpose.Show));
         Assert.True(IsRight(Sheet(123), Purpose.OnlyCells));
+        // To the cell and to the byte.
+        Assert.True(IsRight(Sheet(122, 2_000_000 - 122 * 16_384), Purpose.Show));
+        Assert.False(IsRight(Sheet(122, 2_000_001 - 122 * 16_384), Purpose.Show));
+        Assert.True(IsRight(Exactly(100_000_100), Purpose.Show));
+        Assert.False(IsRight(Exactly(100_000_101), Purpose.Show));
 
         static bool IsRight(MemoryStream answer, Purpose purpose)
         {
@@ -231,13 +244,28 @@ public sealed class AnswerTests
             return answer;
         }
 
-        static MemoryStream Sheet(int rows)
+        // Notes that fill the answer to so many bytes, the ready and the end included.
+        static MemoryStream Exactly(int bytes)
+        {
+            var answer = Start();
+            // Five bytes before each block and five in a note; the end still to come takes ten.
+            for (var left = bytes - 10 - (int)answer.Length; left > 0;)
+            {
+                var length = left > 20_000_000 ? 10_000_000 : left - 10;
+                Add(answer, 9, [5, .. BitConverter.GetBytes(length), .. new byte[length]]);
+                left -= length + 10;
+            }
+            return answer;
+        }
+
+        static MemoryStream Sheet(int rows, int more = 0)
         {
             var answer = Start();
             Add(answer, 7, [1, 0, 0, 0, 0, 0, 0, 0]);
             Add(answer, 3, [8, 0, 0, 0, 0, 0]);
             byte[] cells = [.. Enumerable.Range(1, 16_384).SelectMany(c => (byte[])[.. BitConverter.GetBytes(c), .. new byte[18]])];
             for (var row = 1; row <= rows; row++) Add(answer, 6, [.. BitConverter.GetBytes(row), 0, .. BitConverter.GetBytes(16_384), .. cells]);
+            if (more > 0) Add(answer, 6, [.. BitConverter.GetBytes(rows + 1), 0, .. BitConverter.GetBytes(more), .. cells[..(22 * more)]]);
             return answer;
         }
     }

@@ -133,15 +133,15 @@ internal sealed class Answer(Stream output, Limits limits)
     }
 
     /// <summary>As UTF-8, cut when it is too long.</summary>
-    public byte[] Cut(string text)
+    public byte[] Cut(string text) => Encoding.UTF8.GetBytes(Shorten(text));
+
+    /// <summary>For a text that is kept until it is written, so that no more of it is kept than will be.</summary>
+    public string Shorten(string text)
     {
-        if (text.Length > Limits.TextLength)
-        {
-            // Not in the middle of a surrogate pair.
-            text = text[..(char.IsHighSurrogate(text[Limits.TextLength - 1]) ? Limits.TextLength - 1 : Limits.TextLength)];
-            Reached |= Reached.Text;
-        }
-        return Encoding.UTF8.GetBytes(text);
+        if (text.Length <= Limits.TextLength) return text;
+        Reached |= Reached.Text;
+        // Not in the middle of a surrogate pair.
+        return text[..(char.IsHighSurrogate(text[Limits.TextLength - 1]) ? Limits.TextLength - 1 : Limits.TextLength)];
     }
 
     private void Text(string text) => Text(Cut(text));

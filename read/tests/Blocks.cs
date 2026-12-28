@@ -27,7 +27,7 @@ internal static class Blocks
         TableRowBlock b => $"tr{(b.First ? 1 : 0)} {string.Join(" | ", b.Cells.Select(Runs))}",
         SheetRowBlock b => $"row {b.Number} {(b.Hidden ? 1 : 0)} {string.Join(" | ", b.Cells.Select(c => $"{c.Column}:{c.Kind}{(int)c.Marks} f{c.Format} '{c.Value}' ={c.Formula} ~{c.Shown}{From(c)}"))}",
         FormatsBlock b => $"formats {string.Join(" | ", b.Formats)}",
-        PartBlock b => $"part {(b.Read ? 1 : 0)} {b.Size} {b.Sha256[..8]} {b.Name}",
+        PartBlock b => $"part {(b.Read ? 1 : 0)} {b.Size} {b.Sha256} {b.Name}",
         NoteBlock b => $"{b.Kind} {b.Text}",
         EndBlock b => $"end {(b.Complete ? 1 : 0)} {b.Reached}",
         RefusedBlock b => $"refused {b.Reason}",

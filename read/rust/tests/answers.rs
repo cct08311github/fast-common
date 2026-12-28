@@ -93,7 +93,7 @@ fn line(block: &Block) -> String {
         }
         Block::Formats(list) => format!("formats {}", list.join(" | ")),
         Block::Part { read, size, sha256, name } => {
-            let hash: String = sha256[..4].iter().map(|b| format!("{b:02x}")).collect();
+            let hash: String = sha256.iter().map(|b| format!("{b:02x}")).collect();
             format!("part {} {size} {hash} {name}", number(*read))
         }
         Block::Note { kind, text } => format!("{kind:?} {text}"),
@@ -222,6 +222,8 @@ fn more_than_the_limits() {
         answer([book()].into_iter().chain((1..count).map(|_| (9, vec![5, 0, 0, 0, 0]))).chain([(10, END.into())]))
     };
     assert!(is_right(&blocks(3_000_000), Purpose::Show));
+    // The most there is: the blocks of the limit and the last two.
+    assert!(is_right(&blocks(3_000_001), Purpose::Show));
     assert!(!is_right(&blocks(3_000_002), Purpose::Show));
     assert!(is_right(&blocks(3_000_002), Purpose::OnlyCells));
 
@@ -247,6 +249,26 @@ fn more_than_the_limits() {
     assert!(is_right(&sheet(122), Purpose::Show));
     assert!(!is_right(&sheet(123), Purpose::Show));
     assert!(is_right(&sheet(123), Purpose::OnlyCells));
+
+    // To the cell and to the byte.
+    let part = |cells: u32| {
+        let content = (1..=cells).flat_map(|c| [c.to_le_bytes().as_slice(), &[0; 18]].concat());
+        (6, [123u32.to_le_bytes().as_slice(), &[0], &cells.to_le_bytes()].concat().into_iter().chain(content).collect())
+    };
+    let and = |cells| {
+        let start = [book(), (7, vec![1, 0, 0, 0, 0, 0, 0, 0]), (3, vec![8, 0, 0, 0, 0, 0])];
+        answer(start.into_iter().chain((1..=122).map(row)).chain([part(cells), (10, END.into())]))
+    };
+    assert!(is_right(&and(2_000_000 - 122 * 16_384), Purpose::Show));
+    assert!(!is_right(&and(2_000_001 - 122 * 16_384), Purpose::Show));
+    // Ready 6 bytes, the document 8, nine notes 10 each beyond their text, the last one and the end 10.
+    let exactly = |bytes: usize| {
+        let last = bytes - 6 - 8 - 9 * 10_000_010 - 10 - 10;
+        let notes = (0..9).map(|_| note(10_000_000)).chain([note(last)]);
+        answer([book()].into_iter().chain(notes).chain([(10, END.into())]))
+    };
+    assert!(is_right(&exactly(100_000_100), Purpose::Show));
+    assert!(!is_right(&exactly(100_000_101), Purpose::Show));
 }
 
 /// As `Only_cells_come_from_a_workbook_alone` in the tests in C#.
@@ -258,6 +280,7 @@ fn only_cells_come_from_a_workbook_alone() {
     assert!(right(vec![book(), (9, vec![5, 0, 0, 0, 0]), end()]));
     assert!(!right(vec![(2, vec![2, 0, 0]), end()]));
     assert!(!right(vec![(2, vec![1, 1, 0]), end()]));
+    assert!(!right(vec![(2, vec![4, 0, 0]), end()]));
     assert!(!right(vec![book(), (8, vec![0; 45]), end()]));
     for kind in [1, 2, 3] {
         assert!(!right(vec![book(), (9, vec![kind, 0, 0, 0, 0]), end()]));

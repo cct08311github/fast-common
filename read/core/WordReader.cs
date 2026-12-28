@@ -26,7 +26,8 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
             [("header", SectionKind.Header, "hdr"), ("footer", SectionKind.Footer, "ftr"), ("footnotes", SectionKind.Footnotes, "footnotes"),
                 ("endnotes", SectionKind.Endnotes, "endnotes"), ("comments", SectionKind.Comments, "comments")])
         {
-            foreach (var (_, part) in links.Inside(package, kind)) Story(section, part, element);
+            // Several links can lead to one part, which is one header or footer then.
+            foreach (var part in links.Inside(package, kind).Select(l => l.Part).Distinct(StringComparer.OrdinalIgnoreCase)) Story(section, part, element);
         }
     }
 
@@ -134,8 +135,9 @@ internal sealed class WordReader(Package package, Limits limits, Answer answer)
         var places = new Dictionary<(string? Type, string Id), int>();
         foreach (var start in styles.Keys)
         {
+            // One by one: clearing a map costs as much as its largest size, for each of a million styles after a long chain.
+            foreach (var (key, _) in chain) places.Remove(key);
             chain.Clear();
-            places.Clear();
             (byte? Level, bool? Hidden) more = default;
             var circle = -1;
             for (var id = start; ;)
@@ -248,6 +250,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool PropertiesOfMark;
         /// <summary>What <see cref="Done"/> and the box itself count in what is held back.</summary>
         public long Held;
+        /// <summary>Whether the box stands in a hidden row of a table.</summary>
+        public bool InHiddenRow;
     }
 
     private sealed class Table
@@ -259,6 +263,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public bool Lines;
         /// <summary>What the row takes when written.</summary>
         public long Held;
+        /// <summary>Whether the row is hidden, and whether a row around the table is, which hides all of its rows.</summary>
+        public bool Hidden, HiddenAround;
     }
 
     private readonly Stack<Box> _outer = new();
@@ -266,6 +272,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     private Box _box = new();
     private string? _textKind;
     private readonly Former _former = new();
+    /// <summary>The elements of this part whose content is not read, each told of once.</summary>
+    private readonly HashSet<string> _unread = [];
     /// <summary>What all that is not written yet takes, at least: it is in memory until then.</summary>
     private long _held;
 
@@ -323,7 +331,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
 
     private RunMarks Changed => _changes.Count > 0 ? _changes.Peek() : RunMarks.None;
 
-    private void Add(string text, RunMarks marks = RunMarks.None) => _box.Paragraph.Add(text, marks | Changed | (_box.Hidden ? RunMarks.Hidden : 0));
+    private bool InHiddenRow => _box.Tables.TryPeek(out var table) ? table.Hidden : _box.InHiddenRow;
+
+    private void Add(string text, RunMarks marks = RunMarks.None) =>
+        _box.Paragraph.Add(text, marks | Changed | (_box.Hidden || InHiddenRow ? RunMarks.Hidden : 0));
 
     private void Start(XmlReader reader, string name)
     {
@@ -342,7 +353,6 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             // itself comes after the styles and decides.
             case "rStyle" when !_box.PropertiesOfMark: _box.Hidden = styles.Hides(_box.HiddenByStyle, styles.OfCharacter(reader.GetAttribute("val", W)).Hidden); break;
             case "vanish" when !_box.PropertiesOfMark: _box.Hidden = reader.IsOn(W); break;
-            case "webHidden" when !_box.PropertiesOfMark: _box.Hidden |= reader.IsOn(W); break;
             case "t" or "delText" or "instrText" or "delInstrText": _textKind = name; break;
             case "tab" or "ptab": if (!_box.PropertiesOfMark) Add("\t"); break;
             case "br" or "cr": Add("\n"); break;
@@ -355,16 +365,21 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             case "hyperlink": _box.LinkTarget = links.Target(reader.GetAttribute("id", Xml.Office)) + (reader.GetAttribute("anchor", W) is { } anchor ? "#" + anchor : ""); break;
             case "ins" or "moveTo": _changes.Push(Changed | RunMarks.Inserted); break;
             case "del" or "moveFrom": _changes.Push(Changed | RunMarks.Deleted); break;
-            case "tbl": _box.Tables.Push(new()); break;
+            // Other documents, whose content would be shown in this place.
+            case "altChunk" or "subDoc": if (_unread.Add(name)) answer.Note(NoteKind.UnknownForm, name); break;
+            case "tbl": _box.Tables.Push(new() { HiddenAround = InHiddenRow }); break;
             case "tr":
                 if (!_box.Tables.TryPeek(out var row)) break;
                 Release(row);
-                row.Cells = [];
+                (row.Cells, row.Hidden) = ([], row.HiddenAround);
                 break;
+            // In the properties of a row.
+            case "hidden": if (_box.Tables.TryPeek(out var hidden)) hidden.Hidden |= reader.IsOn(W); break;
             case "tc": _box.Tables.TryPeek(out var cell); if (cell is not null) (cell.Cell, cell.Lines) = ([], false); break;
             case "txbxContent":
+                var around = InHiddenRow;
                 _outer.Push(_box);
-                _box = new();
+                _box = new() { InHiddenRow = around };
                 Hold(_box, 256);
                 break;
         }

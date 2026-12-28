@@ -5,7 +5,8 @@ namespace Fast.Read.Tests;
 
 public sealed class PlainTextTests
 {
-    static PlainTextTests() => Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    /// <summary>Not registered here: that the reader does so is part of what is tested.</summary>
+    private static Encoding Page(int page) => CodePagesEncodingProvider.Instance.GetEncoding(page) ?? Encoding.GetEncoding(page);
 
     private const string Traditional = "本次會議決議事項如下，請各單位於期限內完成。";
     private const string Simplified = "本次会议决议事项如下，请各单位于期限内完成。";
@@ -25,7 +26,7 @@ public sealed class PlainTextTests
     [InlineData(1201, 3, Traditional)]
     public void Marked(int page, int number, string text)
     {
-        var encoding = Encoding.GetEncoding(page);
+        var encoding = Page(page);
         var lines = Of([.. encoding.GetPreamble(), .. encoding.GetBytes(text + "\r\n二")]);
         Assert.Equal([$"document Text {number} 1", "Body 0", $"p0.0.2 {text}", "p0.0.0 二"], lines[1..^1]);
     }
@@ -36,9 +37,19 @@ public sealed class PlainTextTests
     [InlineData(1200, 2, "plain letters\tonly")]
     public void Guessed(int page, int number, string text)
     {
-        var bytes = Encoding.GetEncoding(page).GetBytes(text);
+        var bytes = Page(page).GetBytes(text);
         Assert.Equal([$"document Text {number} 2", "Body 0", $"p0.0.0 {text}"], Of(bytes)[1..^1]);
         Assert.Equal([$"document Text {number} 0", "Body 0", $"p0.0.0 {text}"], Of(bytes, (byte)number)[1..^1]);
+    }
+
+    [Fact]
+    public void An_asked_encoding_is_used_also_against_a_byte_order_mark()
+    {
+        byte[] file = [0xEF, 0xBB, 0xBF, (byte)'a'];
+        Assert.Equal(["document Text 1 1", "Body 0", "p0.0.0 a"], Of(file, 1)[1..^1]);
+        Assert.Equal(["document Text 5 0", "Body 0"], Of(file, 5)[1..3]);
+        Assert.NotEqual("p0.0.0 a", Of(file, 5)[3]);
+        Assert.Equal(["document Text 2 0", "Body 0"], Of(file, 2)[1..3]);
     }
 
     [Fact]
@@ -62,7 +73,7 @@ public sealed class PlainTextTests
     [InlineData(54936, 5, Simplified)]
     public void What_is_no_UTF_8_far_behind_the_start_is_seen(int page, int number, string text)
     {
-        var lines = After(Start + 10, Encoding.GetEncoding(page).GetBytes(text));
+        var lines = After(Start + 10, Page(page).GetBytes(text));
         Assert.Equal($"document Text {number} 2", lines[1]);
         Assert.Equal($"p0.0.0 {text}", lines[^2]);
     }
@@ -122,7 +133,7 @@ public sealed class PlainTextTests
     [InlineData(54936, 5, "姓名,部门\n张伟,财务\n王芳,信息科技\n")]
     public void Big5_and_GB18030_are_not_taken_for_UTF_8(int page, int number, string text)
     {
-        var bytes = Encoding.GetEncoding(page).GetBytes(text);
+        var bytes = Page(page).GetBytes(text);
         foreach (var file in (byte[][])[bytes, [.. Plain(Start + 10), .. bytes]]) Assert.Equal($"document Text {number} 2", Of(file)[1]);
     }
 

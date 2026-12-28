@@ -34,8 +34,9 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             if (!slides.TryGetValue(order[i], out var part)) throw RefusedException.Damaged;
             ReadPart(SectionKind.Slide, part, (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
             var more = Links.Of(package, part, limits);
-            foreach (var (_, notes) in more.Inside(package, "notesSlide")) ReadPart(SectionKind.SlideNotes, notes, $"{i + 1}");
-            foreach (var (_, comments) in more.Inside(package, "comments")) ReadComments(comments, $"{i + 1}");
+            // Several links can lead to one part, which is read once.
+            foreach (var notes in more.Inside(package, "notesSlide").Select(l => l.Part).Distinct(StringComparer.OrdinalIgnoreCase)) ReadPart(SectionKind.SlideNotes, notes, $"{i + 1}");
+            foreach (var comments in more.Inside(package, "comments").Select(l => l.Part).Distinct(StringComparer.OrdinalIgnoreCase)) ReadComments(comments, $"{i + 1}");
         }
     }
 
@@ -102,7 +103,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             {
                 case "t": inText = !ends; break;
                 case "br" when start: runs.Add("\n"); break;
-                case "pPr" when start: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
+                // A field has properties of a paragraph too, which are not those of the paragraph it stands in.
+                case "pPr" when start && !inRun: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
                 case "rPr": inProperties = !ends; break;
                 case "hlinkClick" when start && inRun && inProperties: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
                 case "r" or "fld" when !ends: inRun = true; break;

@@ -20,8 +20,9 @@ public enum SectionMarks : byte { None = 0, Hidden = 1, VeryHidden = 2 }
 public enum LineEnd : byte { None = 0, Lf = 1, CrLf = 2, Cr = 3 }
 
 /// <remarks>
-/// <see cref="UnknownForm"/> names, once for each part and namespace, a form the reader does not know. With one of it two
-/// documents are never to be called equal, nor their cells alone: it says neither where the form stands nor what is in it.
+/// <see cref="UnknownForm"/> names, once for each part and namespace, a form the reader does not know, or an element
+/// whose content it does not read. With one of it two documents are never to be called equal, nor their cells alone: it
+/// says neither where the form stands nor what is in it.
 /// </remarks>
 public enum NoteKind : byte { Outside = 1, Macros, Embedded, Joined, Name, Formula, UnknownForm }
 

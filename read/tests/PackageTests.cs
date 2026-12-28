@@ -169,7 +169,7 @@ public sealed class PackageTests
     }
 
     /// <summary>Entries a, b and so on, made by hand: with sizes of eight bytes, or with a record after the data.</summary>
-    private static byte[] Zip(byte[][] contents, bool far = false, bool sizesAfter = false, ulong? claimed = null, (byte[] Content, int Start)? another = null, byte[]? plain = null)
+    private static byte[] Zip(byte[][] contents, bool far = false, bool sizesAfter = false, ulong? claimed = null, (byte[] Content, int Start)? another = null, byte[]? plain = null, bool signed = true)
     {
         var (file, list) = (new MemoryStream(), new MemoryStream());
         foreach (var (i, content) in contents.Index())
@@ -178,7 +178,7 @@ public sealed class PackageTests
             var whole = plain ?? content;
             byte[] sizes = [.. BitConverter.GetBytes((ulong)whole.Length), .. BitConverter.GetBytes(claimed ?? (ulong)content.Length)], extra = far ? [1, 0, 16, 0, .. sizes] : [];
             file.Write([.. "PK\x03\x04"u8, .. Head(content, far, sizesAfter, claimed, sizesAfter, sizesAfter ? 0 : extra.Length, plain), (byte)('a' + i), .. sizesAfter ? [] : extra, .. content]);
-            if (sizesAfter) file.Write([.. "PK\x07\x08"u8, .. BitConverter.GetBytes(~Crc32.Go(uint.MaxValue, whole)), .. far ? [.. sizes[8..], .. sizes[..8]] : (byte[])[.. sizes[8..12], .. sizes[..4]]]);
+            if (sizesAfter) file.Write([.. signed ? "PK\x07\x08"u8 : default, .. BitConverter.GetBytes(~Crc32.Go(uint.MaxValue, whole)), .. far ? [.. sizes[8..], .. sizes[..8]] : (byte[])[.. sizes[8..12], .. sizes[..4]]]);
             List(content, i, start, extra);
         }
         if (another is { } more) List(more.Content, contents.Length, more.Start, []);
@@ -199,6 +199,8 @@ public sealed class PackageTests
     public void Other_ways_to_write_it(bool far, bool sizesAfter)
     {
         Assert.Equal("a:3 b:2", Read(Zip(["abc"u8.ToArray(), "de"u8.ToArray()], far, sizesAfter)));
+        // The record after the data may come without its sign.
+        if (sizesAfter) Assert.Equal("a:3 b:2", Read(Zip(["abc"u8.ToArray(), "de"u8.ToArray()], far, sizesAfter, signed: false)));
         if (!far) return;
         var deflated = new MemoryStream();
         using (var deflate = new DeflateStream(deflated, CompressionLevel.Optimal, leaveOpen: true)) deflate.Write("abc"u8);
@@ -240,6 +242,33 @@ public sealed class PackageTests
             Assert.Equal("a:3", Read(Far(f => { f[field] = field < 4 ? 0xFFFF : uint.MaxValue; return f; })));
             Assert.Equal("Damaged", Read(Far(f => { f[field]++; return f; })));
         }
+    }
+
+    [Fact]
+    public void A_far_record_of_another_length_or_place_is_refused()
+    {
+        var file = Far(f => f);
+        var far = Find(file, "PK\u0006\u0006");
+        foreach (var length in (long[])[0, 43, 45, -1])
+        {
+            var claiming = (byte[])file.Clone();
+            BitConverter.GetBytes(length).CopyTo(claiming, far + 4);
+            Assert.Equal("Damaged", Read(claiming));
+        }
+        // With more data, and with something between it and its locator: a second record could stand there.
+        byte[] longer = [.. file[..(far + 56)], .. new byte[4], .. file[(far + 56)..]];
+        Assert.Equal("Damaged", Read(longer));
+        longer[far + 4] = 48;
+        Assert.Equal("Damaged", Read(longer));
+    }
+
+    /// <summary>.NET writes a record of ZIP64 for so many entries; it gets as far as their number.</summary>
+    [Fact]
+    public void A_far_record_of_NET_is_read()
+    {
+        var file = Make.Zip([.. Enumerable.Range(0, 70_000).Select(i => ($"{i}", ""))]);
+        Assert.True(file.AsSpan().IndexOf("PK\u0006\u0006"u8) >= 0);
+        Assert.Equal("TooLarge", Read(file));
     }
 
     [Fact]
@@ -292,8 +321,9 @@ public sealed class PackageTests
         const uint mark = uint.MaxValue;
         foreach (var value in (long[])[-1, long.MinValue, long.MaxValue, 1L << 32])
         {
-            Assert.NotEqual("a:3", Extra(mark, 3, [3, value]));
-            Assert.NotEqual("a:3", Extra(3, mark, [value, 3]));
+            Assert.Equal("Damaged", Extra(mark, 3, [3, value]));
+            // A size that large is over the limit of a part before it is looked at as a size.
+            Assert.Equal(value < 0 ? "Damaged" : "TooLarge", Extra(3, mark, [value, 3]));
         }
     }
 

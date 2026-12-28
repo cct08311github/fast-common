@@ -11,7 +11,7 @@ namespace Fast.Read;
 /// </summary>
 internal sealed class Package
 {
-    private const int EndLength = 22, DirectoryLength = 46, LocalLength = 30;
+    private const int EndLength = 22, DirectoryLength = 46, LocalLength = 30, FarLength = 56;
     private const uint EndSign = 0x06054b50, DirectorySign = 0x02014b50, LocalSign = 0x04034b50, FarEndSign = 0x06064b50, FarPlaceSign = 0x07064b50, AfterSign = 0x08074b50;
 
     private readonly byte[] _file;
@@ -80,7 +80,10 @@ internal sealed class Package
         if (end >= 20 && Int(At(end - 20, 20), 0) == FarPlaceSign)
         {
             directoryEnd = (long)Long(At(end - 20, 20), 8);
-            var far = At(directoryEnd, 56);
+            var far = At(directoryEnd, FarLength);
+            // Some programs look for the record right before its place instead of where that says, and take the length
+            // it claims. Only a record without more data that stands there is read in one way.
+            if (directoryEnd != end - 20 - FarLength || Long(far, 4) != FarLength - 12) throw RefusedException.Damaged;
             if (Int(far, 0) != FarEndSign || Int(far, 16) != Int(far, 20) || Long(far, 24) != Long(far, 32)) throw RefusedException.Damaged;
             // Some programs take the old fields: each must say the same or that it stands in the far record.
             if (!Agrees((ulong)Short(record, 4), ushort.MaxValue, Int(far, 16)) || !Agrees((ulong)Short(record, 6), ushort.MaxValue, Int(far, 20))
