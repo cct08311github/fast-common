@@ -117,8 +117,10 @@ impl CommandList {
 
     /// Follows the mouse, the wheel and the keys.
     ///
-    /// A double click is swallowed: the first click has picked. The caller that closed
-    /// the panel on that click has to swallow the rest of the same clicks itself.
+    /// A double click is swallowed: the first click has picked. Only where the press
+    /// before it was refused, its item not drawn yet, is it a press like any other.
+    /// The caller that closed the panel on a click has to swallow the rest of the same
+    /// clicks itself.
     pub fn event(&mut self, event: &Event, items: &dyn Items) -> Option<CommandAction> {
         if !event.is_finite() {
             return None;
@@ -135,7 +137,7 @@ impl CommandList {
             Event::Key(Key::Tab) => self.list.event(&Event::Key(Key::Enter), items),
             // Nothing stays held, so the release after it picks nothing again. On the
             // scrollbar it is one more press.
-            Event::DoubleClick(x, y) if !self.list.on_bar(x, y) => {
+            Event::DoubleClick(x, y) if !self.list.on_bar(x, y) && !self.list.refused() => {
                 self.list.cancel_press();
                 return None;
             }
@@ -204,6 +206,48 @@ mod tests {
         l.paint(&mut p, &items);
         assert_eq!(l.event(&Event::Down(x, y), &items), None);
         assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+    }
+
+    #[test]
+    fn a_double_click_after_a_press_that_did_not_count_is_a_press() {
+        let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+        let items = ids(10);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        l.update(&items);
+        l.paint(&mut p, &items);
+        l.reset();
+        l.update(&items);
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        // Not drawn yet: neither counts.
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        l.paint(&mut p, &items);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+    }
+
+    #[test]
+    fn the_second_click_does_not_pick_from_the_results_that_follow() {
+        let mut p = crate::paint::Painter::new(crate::theme::LIGHT, 1.0, &crate::fake::Fake);
+        let items = ids(10);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(10, 8)));
+        l.update(&items);
+        l.paint(&mut p, &items);
+        let (x, y) = (20.0, PAD + 2.5 * ROW);
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(2, items.id(2))));
+        // The next level takes the place of the list before the second click lands.
+        let next = crate::widgets::list::tests::Ids((11..=20).collect());
+        l.reset();
+        l.update(&next);
+        l.paint(&mut p, &next);
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &next), None);
+        assert_eq!(l.event(&Event::Up(x, y), &next), None);
+        assert_eq!(l.selected(), Some(0));
     }
 
     #[test]

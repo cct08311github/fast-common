@@ -228,6 +228,8 @@ impl Ime {
         ask();
         if self.composing.get() {
             Finish::StillComposing
+        } else if self.given_up.get() {
+            Finish::GivenUp
         } else {
             Finish::Ended
         }

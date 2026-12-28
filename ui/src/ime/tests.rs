@@ -353,6 +353,16 @@ fn a_cancel_after_giving_up_asks_again_until_the_input_method_ends() {
 }
 
 #[test]
+fn a_cancel_asked_again_in_vain_is_still_given_up() {
+    let ime = given_up();
+    for _ in 0..2 {
+        assert_eq!(ime.settle_cancel(|| {}), Finish::GivenUp);
+    }
+    assert_eq!(ime.settle_cancel(|| drop(ime.end_message())), Finish::Ended);
+    assert_eq!(ime.settle_cancel(|| panic!("asked")), Finish::Ended);
+}
+
+#[test]
 fn composing_does_not_survive_the_loss_of_the_context() {
     let ime = Ime::new();
     send(&ime, COMP, "", "a");

@@ -1046,3 +1046,86 @@ fn a_name_with_marks_keeps_its_end() {
         assert!(drawn[1..].iter().all(|t| t.rect().x >= name.rect().x + Bold.measure_text(name).0));
     }
 }
+
+#[test]
+fn a_release_reaches_only_what_was_drawn_there() {
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let mut items = ids(10);
+    let mut l = list(&items);
+    l.paint(&mut p, &items);
+    l.event(&down(row(2)), &items);
+    // The held item moves to a row where the picture has another.
+    items.0.swap(2, 5);
+    l.update(&items);
+    assert_eq!(l.event(&up(row(5)), &items), None);
+    assert_eq!(l.event(&up(row(5)), &items), None);
+}
+
+#[test]
+fn a_list_without_width_has_shown_nothing() {
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    for (n, w) in [(3, 0.0), (100, Scrollbar::WIDTH)] {
+        let items = ids(n);
+        let mut l = list(&items);
+        l.paint(&mut p, &items);
+        l.focus = Focus::Keyboard;
+        l.select(2, &items);
+        l.set_rect(Rect::new(10.0, 20.0, w, 2.0 * ROW));
+        l.paint(&mut p, &items);
+        assert_eq!(key(&mut l, &items, Key::Enter), None, "{n} rows, {w} wide");
+    }
+}
+
+#[test]
+fn a_press_is_over_once_its_item_has_gone() {
+    let all = ids(10);
+    // Gone from among as many others, or past the end.
+    for gone in [Ids(vec![1, 2, 30, 4, 5, 6, 7, 8, 9, 10]), ids(2)] {
+        let mut l = list(&all);
+        l.event(&down(row(2)), &all);
+        l.update(&gone);
+        l.update(&all);
+        assert_eq!(l.event(&up(row(2)), &all), None);
+    }
+}
+
+#[test]
+fn a_reset_list_has_shown_nothing() {
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let items = ids(10);
+    let mut l = list(&items);
+    l.paint(&mut p, &items);
+    l.reset();
+    l.update(&items);
+    assert_eq!(click(&mut l, &items, row(2)), None);
+    l.paint(&mut p, &items);
+    assert!(click(&mut l, &items, row(2)).is_some());
+}
+
+#[test]
+fn a_moved_button_is_pressed_only_where_it_was_drawn() {
+    let none = ids(0);
+    let mut p = Painter::new(LIGHT, 1.0, &Fake);
+    let mut l = List::new("").with_action("新增");
+    let place = |l: &mut List, x: f32| l.set_rect(Rect::new(x, 0.0, 300.0, 200.0));
+    place(&mut l, 0.0);
+    l.update(&none);
+    l.paint(&mut p, &none);
+    let (old, new) = ((150.0, 2.0 * GAP + ROW + 1.0), (650.0, 2.0 * GAP + ROW + 1.0));
+    place(&mut l, 500.0);
+    assert_eq!(click(&mut l, &none, new), None);
+    l.paint(&mut p, &none);
+    assert_eq!(click(&mut l, &none, new), Some(ListAction::EmptyAction));
+    // Nor does the release count on a button that moved while held.
+    l.event(&down(new), &none);
+    place(&mut l, 0.0);
+    assert_eq!(l.event(&up(old), &none), None);
+    // What was drawn of the button is no item with the same place.
+    let mut l = List::new("").with_action("新增");
+    place(&mut l, 0.0);
+    l.update(&none);
+    l.paint(&mut p, &none);
+    let first = Ids(vec![0, 1, 2]);
+    l.update(&first);
+    assert_eq!(click(&mut l, &first, (150.0, 0.5 * ROW)), None);
+}

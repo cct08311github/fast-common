@@ -106,7 +106,7 @@ impl Tooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::Fake;
+    use crate::fake::{Fake, NoMemory};
     use crate::paint::Shape;
     use crate::theme::LIGHT;
 
@@ -134,8 +134,8 @@ mod tests {
         let mut t = Tooltip::default();
         t.over_sensitive(Some((a, "秘密")), now);
         t.over(Some((a, "秘密")), now);
-        let mut p = Painter::new(LIGHT, 1.0, &Fake);
-        // The stand-in for the measurement panics if it may remember them.
+        // This stand-in for the measurement panics if it may remember them.
+        let mut p = Painter::new(LIGHT, 1.0, &NoMemory);
         t.paint(&mut p, Rect::new(0.0, 0.0, 200.0, 200.0), now + DELAY);
         assert!(p.finish().iter().any(|s| matches!(s, Shape::Text(t) if t.is_sensitive())));
     }

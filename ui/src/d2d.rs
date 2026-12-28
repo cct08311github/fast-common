@@ -464,7 +464,7 @@ impl Measure for Renderer {
     }
 
     fn measure_text(&self, text: &Text) -> (f32, f32) {
-        self.size_of(text.clone())
+        self.size_of(text.clone().unbounded())
     }
 }
 
@@ -571,12 +571,21 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_line_is_measured_whole() {
+        let renderer = Renderer::new().unwrap();
+        let narrow = Text::new(Rect::new(0.0, 0.0, 10.0, 20.0), "很長的一行文字", Font::Body, 0);
+        assert_eq!(renderer.measure_text(&narrow), renderer.measure("很長的一行文字", Font::Body, None));
+    }
+
+    #[test]
     fn sensitive_text_is_never_cached() {
         let renderer = Renderer::new().unwrap();
         let secret = Text::new(Rect::new(0.0, 0.0, 100.0, 20.0), "秘密", Font::Body, 0).sensitive();
         renderer.layout(&secret).unwrap();
         renderer.measure_sensitive("秘密", Font::Body, None);
         renderer.measure_sensitive("秘密", Font::Small, Some(50.0));
+        let marked = std::iter::once(0..3).collect::<Vec<_>>();
+        renderer.measure_text(&secret.clone().marked(&marked));
         assert_eq!(renderer.cache.borrow().len(), 0);
         renderer.measure("公開", Font::Body, None);
         assert_eq!(renderer.cache.borrow().len(), 1);

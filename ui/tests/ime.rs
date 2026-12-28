@@ -74,6 +74,8 @@ fn messages_are_dispatched_with_and_without_a_context() {
         if off {
             send(hwnd, WM_IME_STARTCOMPOSITION, 0);
             assert!(IME.with(|i| i.disable(hwnd)));
+            // Without this a cancel would still wait for the composition's end.
+            send(hwnd, WM_IME_ENDCOMPOSITION, 0);
             assert!(!has_context(hwnd));
             assert!(!IME.with(Ime::composing));
             taken();

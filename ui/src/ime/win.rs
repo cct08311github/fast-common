@@ -106,7 +106,8 @@ impl Ime {
 
     /// Like [`Ime::commit`], throwing the composed text away. After
     /// [`Finish::GivenUp`] it tells the input method again, until that is seen to have
-    /// ended the composition or started another.
+    /// ended the composition or started another, and returns that again while it does
+    /// not answer.
     pub fn cancel(&self, hwnd: HWND) -> Finish {
         self.settle_cancel(|| notify(hwnd, CPS_CANCEL))
     }

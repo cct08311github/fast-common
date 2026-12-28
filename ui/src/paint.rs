@@ -198,6 +198,16 @@ impl Text {
         self
     }
 
+    /// The same as it is to be measured: one line is measured whole, however narrow the
+    /// place it is drawn in.
+    #[cfg(any(windows, test))]
+    pub(crate) fn unbounded(mut self) -> Text {
+        if !self.wrap {
+            self.rect.w = 1.0e6;
+        }
+        self
+    }
+
     /// Where it goes.
     pub fn rect(&self) -> Rect {
         self.rect
@@ -294,8 +304,9 @@ pub trait Measure {
         let room = wrap.map_or(f32::INFINITY, |room| room.max(1.0));
         (width.min(room), (width / room).ceil().max(1.0) * font.line())
     }
-    /// The size of `text` as it is drawn, with its marks, which are bold. Without an
-    /// override the marks are left out of account. A sensitive one must not be remembered.
+    /// The size of `text` in its style, with its marks, which are bold: the whole of one
+    /// line, or wrapped to the width of its rectangle. Without an override the marks are
+    /// left out of account. A sensitive one must not be remembered.
     fn measure_text(&self, text: &Text) -> (f32, f32) {
         let wrap = text.wraps().then(|| text.rect().w);
         match text.is_sensitive() {
@@ -466,6 +477,14 @@ mod tests {
         let (w, h) = Remembers.measure_sensitive(&"秘".repeat(10), Font::Body, Some(3.0 * Font::Body.size()));
         assert_eq!((w, h), (3.0 * Font::Body.size(), 4.0 * Font::Body.line()));
         assert_eq!(Remembers.measure_sensitive("", Font::Body, Some(0.0)).1, Font::Body.line());
+    }
+
+    #[test]
+    fn one_line_is_measured_whole_and_wrapped_text_to_its_width() {
+        let r = Rect::new(1.0, 2.0, 3.0, 4.0);
+        let line = Text::new(r, "文字", Font::Body, 0).sensitive().unbounded();
+        assert!(line.rect().w >= 1.0e6 && line.is_sensitive());
+        assert_eq!(Text::wrapped(r, "文字", Font::Body, 0).unbounded().rect(), r);
     }
 
     #[test]

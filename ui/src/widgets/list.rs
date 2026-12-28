@@ -147,13 +147,17 @@ pub struct List {
     press: Press<u64>,
     /// The item the button last went down on.
     pressed: Option<u64>,
+    /// Whether the last press was on an item that had not been drawn there, and so did
+    /// nothing. [`List::reset`] leaves it: it is about the clicks, not the data.
+    refused: bool,
     /// What Enter would act on has changed (another item under the selection, or the
     /// empty list or its button come in), and it has been neither drawn nor chosen since.
     unseen: bool,
     /// Whether it has been painted, so that there is a picture to be behind.
     painted: bool,
-    /// Where the last painting showed each item, by id.
-    drawn: Vec<(Rect, u64)>,
+    /// Where the last painting showed each item, by id, and `None` for the button of
+    /// the empty list.
+    drawn: Vec<(Rect, Option<u64>)>,
     /// While there is no room for a row: whether the selected one is to show once
     /// there is.
     show_later: bool,
@@ -184,6 +188,7 @@ impl List {
             selected: None,
             press: Press::default(),
             pressed: None,
+            refused: false,
             unseen: false,
             painted: false,
             drawn: vec![],
@@ -320,6 +325,8 @@ impl List {
         (self.count, self.selected) = (0, None);
         (self.unseen, self.show_later) = (self.painted, true);
         self.release();
+        // Opened again in the same place, it has shown nothing there yet.
+        self.drawn.clear();
         self.bar = Scrollbar::default();
         self.layout();
     }
@@ -347,7 +354,7 @@ impl List {
         let changed = self.selected_id() != was.map(|s| s.1);
         // Without a painting yet, a first selection replaces nothing anyone saw.
         self.unseen |= changed && (was.is_some() || self.painted);
-        self.let_go_of_disabled(items);
+        self.let_go(items);
         // Without room for a row, the position stays for when there is.
         if let Some(i) = found.filter(|_| shown && self.has_room()) {
             self.reveal(i);
@@ -355,13 +362,15 @@ impl List {
         self.rehover(items);
     }
 
-    /// A press on an item that cannot be chosen any more is over, also if it can be
-    /// again before the button is released.
-    fn let_go_of_disabled(&mut self, items: &dyn Items) {
-        let off = |id| items.position(id).is_some_and(|i| i < self.count && !items.enabled(i));
-        if self.press.held.is_some_and(off) {
+    /// A press on an item that has gone or cannot be chosen any more is over, also if
+    /// it is back before the button is released. What the last press was on, which a
+    /// double click goes by, is forgotten only for one that cannot be chosen.
+    fn let_go(&mut self, items: &dyn Items) {
+        let at = |id| items.position(id).filter(|&i| i < self.count);
+        if self.press.held.is_some_and(|id| !at(id).is_some_and(|i| items.enabled(i))) {
             self.press.held = None;
         }
+        let off = |id| at(id).is_some_and(|i| !items.enabled(i));
         if self.pressed.is_some_and(off) {
             self.pressed = None;
         }
@@ -481,6 +490,11 @@ impl List {
         self.bar.needed() && self.bar.rect.contains(x, y)
     }
 
+    /// See `refused`.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
+    }
+
     /// Lets go of whatever is held.
     pub(crate) fn cancel_press(&mut self) {
         self.press.held = None;
@@ -491,9 +505,9 @@ impl List {
         self.row_at(x, y).filter(|&i| items.enabled(i))
     }
 
-    /// Whether the last painting showed this item at this point. Before the first there
-    /// is no picture to go by.
-    fn as_drawn(&self, x: f32, y: f32, id: u64) -> bool {
+    /// Whether the last painting showed this item, or with `None` the button of the
+    /// empty list, at this point. Before the first there is no picture to go by.
+    fn as_drawn(&self, x: f32, y: f32, id: Option<u64>) -> bool {
         !self.painted || self.drawn.iter().any(|d| d.1 == id && d.0.contains(x, y))
     }
 
@@ -575,6 +589,13 @@ impl List {
             if self.unseen && press {
                 return None;
             }
+            if let Event::Down(x, y) | Event::DoubleClick(x, y) | Event::Up(x, y) = *event {
+                let moved = self.action.as_ref().is_some_and(|b| b.rect.contains(x, y)) && !self.as_drawn(x, y, None);
+                if let Some(b) = self.action.as_mut().filter(|_| moved) {
+                    b.release();
+                    return None;
+                }
+            }
             let button = self.action.as_mut()?;
             button.focus = self.focus;
             let pressed = button.event(event);
@@ -619,7 +640,8 @@ impl List {
         if let Event::Down(x, y) | Event::DoubleClick(x, y) = *event {
             let hit = self.item_at(x, y, items).map(|i| items.id(i));
             // Nor choose by the mouse what has not been drawn where it is pressed.
-            if hit.is_some_and(|id| !self.as_drawn(x, y, id)) {
+            self.refused = hit.is_some_and(|id| !self.as_drawn(x, y, Some(id)));
+            if self.refused {
                 (self.press.held, self.pressed) = (None, None);
                 return None;
             }
@@ -644,6 +666,10 @@ impl List {
         let clicked = press.pointer(event, |x, y| self.item_at(x, y, items).map(|i| items.id(i)));
         self.press = press;
         let id = clicked?;
+        // The release too: the rows may hold other items than were drawn.
+        if matches!(*event, Event::Up(x, y) if !self.as_drawn(x, y, Some(id))) {
+            return None;
+        }
         let index = items.position(id).filter(|&i| i < self.count && items.enabled(i))?;
         self.pick(index, items);
         Some(ListAction::Selected(index, id))
@@ -654,10 +680,10 @@ impl List {
         self.follow(items);
         // Rows may have moved under a resting pointer, as after a new size or selection.
         self.rehover(items);
-        // What has no height has not been seen.
+        // What has no width or height has not been seen.
         let seen = match &self.action {
-            Some(b) if self.count == 0 => b.rect.h > 0.0,
-            _ => self.rect.h > 0.0,
+            Some(b) if self.count == 0 => b.rect.w > 0.0 && b.rect.h > 0.0,
+            _ => self.place_of(0).w > 0.0 && self.rect.h > 0.0,
         };
         if seen {
             (self.unseen, self.painted) = (false, true);
@@ -667,7 +693,10 @@ impl List {
             // Only the part inside the list shows.
             let r = self.place_of(i);
             let y = r.y.max(self.rect.y);
-            self.drawn.push((Rect::new(r.x, y, r.w, r.bottom().min(self.rect.bottom()) - y), items.id(i)));
+            self.drawn.push((Rect::new(r.x, y, r.w, r.bottom().min(self.rect.bottom()) - y), Some(items.id(i))));
+        }
+        if let Some(b) = self.action.as_ref().filter(|_| self.count == 0) {
+            self.drawn.push((b.rect, None));
         }
         let t = p.theme;
         p.fill(self.rect, 0.0, t.surface);
