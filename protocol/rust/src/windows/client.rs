@@ -219,7 +219,7 @@ fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf, OwnedHan
 /// Runs a program with one argument and collects what it prints: with `--request` as much as the length in front says,
 /// else all until it closes its output. It is not ended: with `--request` it goes on as the window, and so it starts in
 /// its own folder and does not hold on to the one of this program. None when what it prints takes too long, is cut off
-/// or is too much; two threads and the pipes then stay until it closes them.
+/// or is too much; two threads and the pipes then stay until it ends.
 fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) -> io::Result<Option<Vec<u8>>> {
     if !file.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());

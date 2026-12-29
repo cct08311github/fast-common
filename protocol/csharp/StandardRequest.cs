@@ -19,7 +19,10 @@ public sealed partial class StandardRequest
     /// </summary>
     public Request Request { get; }
 
-    /// <summary>Gives the answer that the caller waits for. Then the window is shown.</summary>
+    /// <summary>
+    /// Gives the answer that the caller waits for, also when the request cannot be carried out. Then the window is shown.
+    /// Until then nothing in the program may print, not even a native library.
+    /// </summary>
     public void Reply(Answer answer) => Write(_output, answer.ToText(Request.Id));
 
     /// <summary>

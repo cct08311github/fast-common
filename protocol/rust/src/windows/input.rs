@@ -31,7 +31,8 @@ pub enum Incoming {
     Mine(Request, Reply),
 }
 
-/// The answer that the caller waits for.
+/// The answer that the caller waits for. It is sent also when the request cannot be carried out. Until then nothing in the
+/// program may print, not even a native library.
 pub struct Reply {
     id: String,
     output: ManuallyDrop<File>,

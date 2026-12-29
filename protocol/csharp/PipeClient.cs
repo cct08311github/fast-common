@@ -200,7 +200,7 @@ public static partial class PipeClient
     /// Runs a program with one argument and collects what it prints. It is not ended: with --request it goes on as the
     /// window, and so it starts in its own folder and does not hold on to the one of this program.
     /// The output counts once it is complete, also when the program has not read all of its input.
-    /// No output when it takes too long, is cut off or is too much; two threads and the pipes then stay until it closes them.
+    /// No output when it takes too long, is cut off or is too much; two threads and the pipes then stay until it ends.
     /// </summary>
     /// <param name="receive">Reads the output, as far as it goes.</param>
     private static async Task<(bool Started, byte[]? Output)> Run(
