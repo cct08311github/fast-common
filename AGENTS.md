@@ -8,7 +8,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 **主責：** Claude。Codex 不直接改，需要的修改寫在自己儲存庫的 `docs/HANDOFF.md`，由 Claude 統一改
 
-**工作分支：** claude/project-thread-b0sqt4（目標 main）；合併後以 `main` 為準
+**工作分支：** 目前沒有，以 `main` 為準；下一版從 `main` 開新分支
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
