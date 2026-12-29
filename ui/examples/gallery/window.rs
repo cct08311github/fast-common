@@ -185,6 +185,7 @@ impl App {
         (self.palette_open, self.mention_open) = (true, false);
         // No ring stays on what no longer has the keyboard.
         self.mark_focus(None, Focus::None);
+        self.palette.appear();
         self.palette.reset();
         self.found = filtered(&self.all, "");
         self.palette.update(&self.found);
@@ -223,6 +224,7 @@ impl App {
             self.field.shown = self.field.filled.then(|| text.clone());
             let asking = text.rsplit_once('@').is_some_and(|t| !t.1.contains(' '));
             if asking && !self.mention_open {
+                self.mention.appear();
                 self.mention.reset();
             }
             self.mention_open = asking;

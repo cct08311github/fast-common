@@ -28,7 +28,7 @@ internal static unsafe partial class Native
         return (true, readable);
     }
 
-    /// <summary>What is in front: whether it covers its screen, and whether it is the remote desktop of Windows.</summary>
+    /// <summary>What is in front: whether it covers its screen without a title bar, and whether it is the remote desktop of Windows.</summary>
     public static (bool Covers, bool Remote) Foreground()
     {
         var window = GetForegroundWindow();
@@ -36,7 +36,10 @@ internal static unsafe partial class Native
         var screen = new ScreenInfo { Size = (uint)sizeof(ScreenInfo) };
         if (window == 0 || GetWindowRect(window, out var place) == 0 || GetMonitorInfoW(MonitorFromWindow(window, nearest), &screen) == 0) return (false, false);
         var all = screen.All;
-        var covers = place.Left <= all.Left && place.Top <= all.Top && place.Right >= all.Right && place.Bottom >= all.Bottom;
+        // A window that is only maximized covers the screen too when the taskbar is hidden, but keeps its title bar.
+        const int style = -16, caption = 0x00C00000;
+        var covers = place.Left <= all.Left && place.Top <= all.Top && place.Right >= all.Right && place.Bottom >= all.Bottom
+            && (GetWindowLongW(window, style) & caption) != caption;
         var name = stackalloc char[64];
         var length = GetClassNameW(window, name, 64);
         return (covers, new ReadOnlySpan<char>(name, length).StartsWith("TscShell"));
@@ -83,6 +86,7 @@ internal static unsafe partial class Native
     [LibraryImport("user32")] private static partial uint GetWindowThreadProcessId(nint window, out uint process);
     [LibraryImport("user32")] private static partial nint GetForegroundWindow();
     [LibraryImport("user32")] private static partial int GetWindowRect(nint window, out Area place);
+    [LibraryImport("user32")] private static partial int GetWindowLongW(nint window, int which);
     [LibraryImport("user32")] private static partial nint MonitorFromWindow(nint window, uint otherwise);
     [LibraryImport("user32")] private static partial int GetMonitorInfoW(nint monitor, ScreenInfo* information);
     [LibraryImport("user32")] private static partial int GetClassNameW(nint window, char* name, int room);

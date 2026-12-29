@@ -51,12 +51,14 @@ internal sealed class Package
     {
         foreach (var entry in _entries.Values.OrderBy(e => e.Name, StringComparer.Ordinal))
         {
-            if (entry.Name.EndsWith('/') && entry.Size == 0) continue;
-            if (entry.Hash is null)
+            var folder = entry.Name.EndsWith('/') && entry.Size == 0;
+            // A folder is not listed, but data that it has is checked like any other: it must unpack to nothing.
+            if (entry.Hash is null && !(folder && entry.PackedSize == 0))
             {
                 using var content = Unpack(entry);
                 content.CopyTo(Stream.Null);
             }
+            if (folder) continue;
             yield return (entry.Name, entry.Opened, entry.Size, entry.Hash!);
         }
     }

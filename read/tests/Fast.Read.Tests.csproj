@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- probe/Attempts.cs, compiled in below, calls Windows through LibraryImport. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
   <ItemGroup>
@@ -8,5 +10,7 @@
     <None Include="../cases/*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="cases" />
     <ProjectReference Include="../../sandbox/csharp/Fast.Sandbox.csproj" />
     <ProjectReference Include="../core/Fast.Read.Core.csproj" />
+    <!-- What the results of FastProbe mean; it has no tests of its own. -->
+    <Compile Include="../../probe/Attempts.cs;../../probe/Findings.cs" />
   </ItemGroup>
 </Project>

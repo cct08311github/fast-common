@@ -1,5 +1,7 @@
 //! How the Fast tools talk to each other. The description is `protocol/SPEC.md`; section numbers refer to it.
 mod answer;
+#[cfg(any(windows, test))]
+mod frame;
 mod path;
 mod request;
 mod text;

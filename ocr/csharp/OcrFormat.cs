@@ -40,6 +40,8 @@ public static class OcrFormat
             foreach (var (text, start, end) in line.Characters)
             {
                 var bytes = Encoding.UTF8.GetBytes(text);
+                // Its length has one byte; a longer one would move all that follows.
+                if (bytes.Length > byte.MaxValue) throw new ArgumentException("A character is longer than the format has room for.", nameof(lines));
                 output.Write([(byte)bytes.Length]);
                 output.Write(bytes);
                 Real(start);

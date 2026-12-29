@@ -75,6 +75,113 @@ public sealed class OfficeTests
     public void A_table_of_a_slide_that_is_out_of_order_is_refused(string content) => Assert.Contains("refused Damaged",
         Blocks.Of(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", string.Format(content, "<a:p><a:r><a:t>a</a:t></a:r></a:p>"))));
 
+    [Theory]
+    [InlineData("<w:t>a<w:t>b</w:t>c</w:t>")]
+    [InlineData("<w:t>a<w:txbxContent/>c</w:t>")]
+    [InlineData("<w:t>a<w:tab/>c</w:t>")]
+    [InlineData("<w:delText>a<new:x/>c</w:delText>")]
+    [InlineData("<w:instrText>a<mc:AlternateContent><mc:Fallback><w:t>b</w:t></mc:Fallback></mc:AlternateContent>c</w:instrText>")]
+    [InlineData("<m:t xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>a<m:r/>c</m:t>")]
+    public void An_element_inside_of_a_text_of_Word_is_refused(string text) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Make.Word($"<w:p><w:r>{text}</w:r></w:p>")));
+
+    [Fact]
+    public void Text_of_hidden_shapes_and_groups_of_a_slide_is_marked()
+    {
+        static string Shape(string text, string hidden = "") => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'{hidden}/></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        static string Group(string content, string hidden) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g'{hidden}/></p:nvGrpSpPr>{content}</p:grpSp>";
+        var table = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='3' name='t' hidden='true'/></p:nvGraphicFramePr>"
+            + "<a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>cell</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>";
+        var slide = "<p:cSld><p:spTree>" + Shape("own", " hidden='1'") + Shape("seen", " hidden='0'")
+            + Group(Shape("in") + Group(Shape("deeper"), "") + Shape("also"), " hidden='1'") + Group(Shape("first", " hidden='1'") + Shape("next"), "")
+            + table + Shape("last") + "</p:spTree></p:cSld>";
+        Assert.Equal(["p0.0.0 <Hidden:own>", "p0.0.0 seen", "p0.0.0 <Hidden:in>", "p0.0.0 <Hidden:deeper>", "p0.0.0 <Hidden:also>", "p0.0.0 <Hidden:first>", "p0.0.0 next",
+            "tr1 <Hidden:cell>", "p0.0.0 last"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide), "Slides").Where(l => l.StartsWith('p') && !l.StartsWith("part") || l.StartsWith("tr")));
+    }
+
+    [Fact]
+    public void Text_stays_hidden_to_the_end_of_what_is_hidden()
+    {
+        static string Shape(string content, string hidden = "") => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'{hidden}/></p:nvSpPr><p:txBody><a:p>{content}</a:p></p:txBody></p:sp>";
+        static string Text(string text) => $"<a:r><a:t>{text}</a:t></a:r>";
+        static string Group(string content) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g' hidden='1'/></p:nvGrpSpPr>{content}</p:grpSp>";
+        // The hidden group comes first, so that no shape before it stands for it.
+        var link = "<a:r><a:rPr><a:hlinkClick r:id='l1'/></a:rPr><a:t>link</a:t></a:r>";
+        var slide = "<p:cSld><p:spTree>" + Group(Shape(Text("inner"), " hidden='1'") + Shape(Text("after") + "<a:br/>" + link)) + Shape(Text("seen")) + "</p:spTree></p:cSld>";
+        var links = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='l1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink' Target='https://example.org/' TargetMode='External'/></Relationships>";
+        Assert.Equal(["p0.0.0 <Hidden:inner>", "p0.0.0 <Hidden:after\nlink><Hidden, LinkTarget:https://example.org/>", "p0.0.0 seen"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide, links), "Slides").Where(l => l.StartsWith('p')));
+    }
+
+    [Fact]
+    public void Hidden_counts_only_in_the_properties_of_the_shape_around()
+    {
+        static string Shape(string text) => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'/></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        static string Group(string content) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g'/></p:nvGrpSpPr>{content}</p:grpSp>";
+        const string named = "<p:cNvPr id='3' name='x' hidden='1'/>";
+        static byte[] Slide(string tree) => Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<p:cSld>{tree}</p:cSld>");
+        static IEnumerable<string> Texts(string tree) => Content(Slide(tree), "Slides").Where(l => l.StartsWith('p'));
+        // Not a shape, after shapes that stood deeper.
+        Assert.Equal(["p0.0.0 a", "p0.0.0 b"], Texts($"<p:spTree>{Group(Group(Shape("a")))}<p:extLst>{named}</p:extLst>{Shape("b")}</p:spTree>"));
+        // Properties after the shapes inside are those of the shape around them.
+        var late = $"<p:grpSp>{Group(Shape("a"))}<p:nvGrpSpPr>{named}</p:nvGrpSpPr>{Shape("b")}</p:grpSp>";
+        Assert.Equal(["p0.0.0 a", "p0.0.0 <Hidden:b>", "p0.0.0 c"], Texts($"<p:spTree>{late}{Shape("c")}</p:spTree>"));
+        // Outside of every shape there is nothing to hide.
+        Assert.Equal(["p0.0.0 a"], Texts($"<p:nvSpPr>{named}</p:nvSpPr><p:spTree>{Shape("a")}</p:spTree>"));
+    }
+
+    [Fact]
+    public void Hidden_is_the_same_with_alternatives_around_it()
+    {
+        static string Other(string content) => $"<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Fallback>{content}</mc:Fallback></mc:AlternateContent>";
+        static string Shape(string text, string named) => $"<p:sp><p:nvSpPr>{named}</p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        const string hidden = "<p:cNvPr id='1' name='x' hidden='1'/>", seen = "<p:cNvPr id='2' name='y'/>";
+        // Around the name alone, around a whole shape, and both.
+        var tree = Shape("a", Other(hidden)) + Shape("b", seen) + Other(Shape("c", hidden)) + Shape("d", seen) + Other(Shape("e", Other(hidden))) + Shape("f", seen);
+        var file = Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<p:cSld><p:spTree>{tree}</p:spTree></p:cSld>");
+        Assert.Equal(["p0.0.0 <Hidden:a>", "p0.0.0 b", "p0.0.0 <Hidden:c>", "p0.0.0 d", "p0.0.0 <Hidden:e>", "p0.0.0 f"], Content(file, "Slides").Where(l => l.StartsWith('p')));
+    }
+
+    /// <summary>As in Word: the text of a branch is read, an element there is refused like any other.</summary>
+    [Fact]
+    public void Alternatives_inside_of_a_text_of_a_slide_are_text_alone()
+    {
+        static byte[] Slide(string branch) => Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml",
+            $"<a:p><a:r><a:t>A<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Fallback>{branch}</mc:Fallback></mc:AlternateContent>B</a:t></a:r></a:p>");
+        Assert.Equal(["p0.0.0 AcB"], Content(Slide("c"), "Slides").Where(l => l.StartsWith('p')));
+        Assert.Contains("refused Damaged", Blocks.Of(Slide("<a:br/>")));
+    }
+
+    [Theory]
+    [InlineData("<a:t>A<a:t/>B</a:t>")]
+    [InlineData("<a:t>A<a:br/>B</a:t>")]
+    [InlineData("<m:t xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>A<m:t/>B</m:t>")]
+    public void An_element_inside_of_a_text_of_a_slide_is_refused(string text) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<a:p><a:r>{text}</a:r></a:p>")));
+
+    [Theory]
+    [InlineData("<p:text>A<p:text/>B</p:text>")]
+    [InlineData("<p:text>A<a:br/>B</p:text>")]
+    public void An_element_inside_of_a_text_of_a_comment_is_refused(string text)
+    {
+        var file = Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", "", Make.Links("r1 comments ../comments/comment1.xml"),
+            ("ppt/comments/comment1.xml", Make.Slide("cmLst", $"<p:cm>{text}</p:cm>")));
+        Assert.Contains("refused Damaged", Blocks.Of(file));
+    }
+
+    [Fact]
+    public void Text_of_hidden_shapes_of_a_locked_canvas_is_marked()
+    {
+        static string Shape(string text, string hidden = "") => $"<a:sp><a:nvSpPr><a:cNvPr id='1' name='s'{hidden}/></a:nvSpPr><a:txSp><a:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>";
+        static string Frame(string content, string hidden = "") => $"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id='3' name='c'{hidden}/></p:nvGraphicFramePr><a:graphic><a:graphicData>"
+            + $"<lc:lockedCanvas xmlns:lc='http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas'>{content}</lc:lockedCanvas></a:graphicData></a:graphic></p:graphicFrame>";
+        var group = "<a:grpSp><a:nvGrpSpPr><a:cNvPr id='2' name='g' hidden='1'/></a:nvGrpSpPr>" + Shape("grouped") + "</a:grpSp>";
+        var slide = "<p:cSld><p:spTree>" + Frame(group + Shape("own", " hidden='1'") + Shape("seen")) + Frame(Shape("all"), " hidden='1'") + Frame(Shape("last")) + "</p:spTree></p:cSld>";
+        Assert.Equal(["p0.0.0 <Hidden:grouped>", "p0.0.0 <Hidden:own>", "p0.0.0 seen", "p0.0.0 <Hidden:all>", "p0.0.0 last"],
+            Content(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", slide), "Slides").Where(l => l.StartsWith('p')));
+    }
+
     [Fact]
     public void Rows_with_something_around_them_are_read()
     {
@@ -409,6 +516,17 @@ public sealed class OfficeTests
     public void Shown(string value, string format, bool from1904, string shown) => Assert.Equal(shown, NumberFormats.Show(value, format, from1904));
 
     [Fact]
+    public void A_format_longer_than_Excel_takes_shows_nothing()
+    {
+        // Percentages of 255 and 256 characters, most of them colors, which are left aside.
+        var colors = string.Concat(Enumerable.Repeat("[Red]", 49));
+        var (most, longer) = (colors + "[Color1]0%", colors + "[Color10]0%");
+        Assert.Equal((255, 256), (most.Length, longer.Length));
+        Assert.Equal("50%", NumberFormats.Show("0.5", most, false));
+        Assert.Equal("", NumberFormats.Show("0.5", longer, false));
+    }
+
+    [Fact]
     public void An_empty_cell_of_a_table_in_a_text_box_keeps_its_place()
     {
         var box = "<w:p><w:r><w:txbxContent><w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:txbxContent></w:r></w:p>";
@@ -573,6 +691,7 @@ public sealed class OfficeTests
     [InlineData("paragraphs of a cell", "Answer")]
     [InlineData("paragraphs of a text box", "Answer")]
     [InlineData("text boxes", "Answer")]
+    [InlineData("empty rows of a table in a cell", "Answer")]
     [InlineData("cells of a slide", "Cells")]
     [InlineData("paragraphs of a cell of a slide", "Answer")]
     public void What_is_held_back_has_a_limit(string of, string limit)
@@ -584,6 +703,8 @@ public sealed class OfficeTests
             "paragraphs of a cell" => Make.Word($"<w:tbl><w:tr><w:tc>{Times(6_000_000, "<w:p/>")}</w:tc></w:tr></w:tbl>"),
             "paragraphs of a text box" => Make.Word($"<w:p><w:txbxContent>{Times(6_000_000, "<w:p/>")}</w:txbxContent></w:p>"),
             "text boxes" => Make.Word($"<w:tbl><w:tr><w:tc><w:p>{Times(1_000_000, "<w:txbxContent/>")}</w:p></w:tc></w:tr></w:tbl>"),
+            // What follows would be refused, so the limit has to stop the rows themselves.
+            "empty rows of a table in a cell" => Make.Word($"<w:tbl><w:tr><w:tc><w:tbl>{Times(6_000_000, "<w:tr/>")}</w:tbl><w:p><w:r><w:t><w:tab/></w:t></w:r></w:p></w:tc></w:tr></w:tbl>"),
             "cells of a slide" => Slide(Times(3_000_000, "<a:tc/>")),
             _ => Slide($"<a:tc>{Times(6_000_000, "<a:p/>")}</a:tc>"),
         };
@@ -1820,6 +1941,7 @@ public sealed class OfficeTests
     [InlineData("h%201.xml", "word/h 1.xml", "word/h%201.xml")]
     // Decoding would make another path, or no text.
     [InlineData("a%2Fh.xml", "word/a/h.xml", null)]
+    [InlineData("%2e%2e/h.xml", "h.xml", null)]
     [InlineData("a%5Ch.xml", "word/a/h.xml", null)]
     [InlineData("h%09.xml", "word/h\t.xml", null)]
     [InlineData("h%FF.xml", "word/h\u00ff.xml", null)]
@@ -1865,10 +1987,10 @@ public sealed class OfficeTests
     [InlineData("<p:sldId id='256' r:id='r2'/>", "r1 slide slides/slide1.xml")]
     public void A_slide_whose_part_cannot_be_found_is_refused(string id, string link) => Assert.Contains("refused Damaged", Blocks.Of(Deck(id, link, "")));
 
-    private static byte[] Deck(string ids, string link, string slide, string? slideLinks = null) => Make.Zip(
+    private static byte[] Deck(string ids, string link, string slide, string? slideLinks = null, params (string, string)[] more) => Make.Zip(
         [("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")), ("ppt/presentation.xml", Make.Slide("presentation", $"<p:sldIdLst>{ids}</p:sldIdLst>")),
             ("ppt/_rels/presentation.xml.rels", Make.Links(link)), ("ppt/slides/slide1.xml", Make.Slide("sld", slide)),
-            .. slideLinks is null ? [] : (ReadOnlySpan<(string, string)>)[("ppt/slides/_rels/slide1.xml.rels", slideLinks)]]);
+            .. slideLinks is null ? [] : (ReadOnlySpan<(string, string)>)[("ppt/slides/_rels/slide1.xml.rels", slideLinks)], .. more]);
 
     [Fact]
     public void Macros_and_objects_are_told_of_under_any_name()

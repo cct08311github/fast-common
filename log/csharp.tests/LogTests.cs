@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
 using Xunit;
 
 namespace Fast.Log.Tests;
@@ -82,8 +84,10 @@ public sealed class LogTests
         log.Error("Save", null, 1, $@"C:\Users\{Secret}\{Secret}.docx", 3);
         log.Error("Save", null, 1, $"/{Secret}/{Secret}", 4);
         log.Error("Save", null, 1, "/a/Session.CS", 5);
+        // A folder named src further up is no reason to tell the folders below it.
+        log.Error("Save", null, 1, $"/x/src/{Secret}/tool/Made.cs", 6);
         log.Close();
-        Assert.Equal(["at=?:3", "at=?:4", "at=Session.CS:5"], Lines().Select(line => line.Split(' ')[3]));
+        Assert.Equal(["at=?:3", "at=?:4", "at=Session.CS:5", "at=Made.cs:6"], Lines().Select(line => line.Split(' ')[3]));
     }
 
     private const string Deep = "LogTests." + nameof(FailSoDeepThatTheNamesOfTheCallsDoNotFitInOneLine);
@@ -312,6 +316,28 @@ public sealed class LogTests
     }
 
     [Fact]
+    public void ALogStartsAlsoWhenTheCutOffLineCannotBeEnded()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only Windows keeps others from writing into a locked part of a file.");
+            return;
+        }
+        Directory.CreateDirectory(Path.Combine(_folder, "Logs"));
+        File.WriteAllText(LogFile, "half a line");
+        using var other = new FileStream(LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        // Where the line end would go.
+        other.Lock(other.Length, 1);
+        var log = ErrorLog.Open(_folder, Version);
+        other.Unlock(other.Length, 1);
+        Assert.NotNull(log);
+        log.Error("Save", null, 1, "a.cs", 1);
+        log.Close();
+        using var read = new StreamReader(new FileStream(LogFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        Assert.Contains("kind=error stage=Save", read.ReadToEnd());
+    }
+
+    [Fact]
     public void AThreadThatHangsWhileItWritesHoldsUpNoOther()
     {
         var log = Open();
@@ -343,6 +369,23 @@ public sealed class LogTests
         for (var i = 0; i < 1234; i++) log.Error("Draw", null, 1, "a.cs", 1);
         log.Close();
         Assert.Equal(["", " count=10", " count=100", " count=1000"], Lines().Select(line => line[(line.IndexOf("0x00000001", StringComparison.Ordinal) + 10)..]));
+    }
+
+    [Fact]
+    public void ACountStaysAtItsHighestNumber()
+    {
+        var log = Open();
+        for (var code = 0; code < 64; code++) log.Error("Draw", null, code, "a.cs", 1);
+        object? Field(string name) => typeof(ErrorLog).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(log);
+        var seen = (Dictionary<(string, string, int, string), int>)Field("_seen")!;
+        var key = seen.Keys.First();
+        seen[key] = int.MaxValue;
+        typeof(ErrorLog).GetField("_others", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(log, int.MaxValue);
+        log.Error("Draw", null, int.Parse(key.Item4[2..], NumberStyles.HexNumber), "a.cs", 1);
+        log.Error("Draw", null, 1000, "a.cs", 1);
+        Assert.Equal(int.MaxValue, seen[key]);
+        Assert.Equal(int.MaxValue, Field("_others"));
+        log.Close();
     }
 
     [Fact]
@@ -583,6 +626,8 @@ public sealed class LogTests
         {
             if (Environment.GetEnvironmentVariable(How) is not { Length: > 0 } how) return;
             if (!ErrorLog.Start(Environment.GetEnvironmentVariable(Folder)!, Version)) Environment.Exit(0);
+            // Twice, as two parts of a program may: the crash is still noted once.
+            ErrorLog.CatchCrashes();
             ErrorLog.CatchCrashes();
             ErrorLog.Error(Stage.Save, new IOException(Secret));
             if (how == "thread")

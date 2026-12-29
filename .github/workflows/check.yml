@@ -53,8 +53,10 @@ jobs:
               Invoke-DiskPart "create vdisk file=`"$disk`" maximum=256 type=expandable", 'attach vdisk',
                 'create partition primary', "format fs=$format quick", "assign letter=$letter"
               $env:FAST_SANDBOX_FAT = [IO.Directory]::CreateDirectory("${letter}:\work").FullName
-              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container --show-output
-              if ($LASTEXITCODE -ne 0) { $failed += $format }
+              cargo test --locked --release -p fast-sandbox -- --exact a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container --show-output |
+                Tee-Object -Variable said
+              # A name that matches no test passes as well, so one of the test files has to say that it ran one.
+              if ($LASTEXITCODE -ne 0 -or -not (@($said) -match 'test result: ok\. 1 passed;')) { $failed += $format }
             } catch {
               Write-Host "${format}: $_"
               $failed += $format
@@ -64,6 +66,39 @@ jobs:
             }
           }
           if ($failed) { throw "Failed on: $($failed -join ', ')" }
+          exit 0
+      # A tool may lie on a drive that is protected against writing. Its folder cannot be given the right there, and
+      # the start has to say so with the step and the number of Windows.
+      - name: Start a reader from a drive that is protected against writing
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
+        shell: pwsh
+        run: |
+          $work = (New-Item -ItemType Directory -Force artifacts/readonly).FullName
+          function Invoke-DiskPart([string[]]$commands) {
+            Set-Content "$work/diskpart.txt" $commands -Encoding ascii
+            diskpart /s "$work/diskpart.txt"
+            if ($LASTEXITCODE -ne 0) { throw "diskpart ended with $LASTEXITCODE" }
+          }
+          $used = [IO.DriveInfo]::GetDrives().Name
+          $letter = [char[]](90..68) | Where-Object { $used -notcontains "${_}:\" } | Select-Object -First 1
+          $disk = "$work\readonly.vhdx"
+          try {
+            Invoke-DiskPart "create vdisk file=`"$disk`" maximum=256 type=expandable", 'attach vdisk',
+              'create partition primary', 'format fs=ntfs quick', "assign letter=$letter"
+            $null = [IO.Directory]::CreateDirectory("${letter}:\work")
+            Invoke-DiskPart "select vdisk file=`"$disk`"", 'detach vdisk'
+            Invoke-DiskPart "select vdisk file=`"$disk`"", 'attach vdisk readonly'
+            if (-not (Test-Path "${letter}:\work")) {
+              Invoke-DiskPart "select vdisk file=`"$disk`"", 'select partition 1', "assign letter=$letter"
+            }
+            $env:FAST_SANDBOX_READONLY = "${letter}:\work"
+            cargo test --locked --release -p fast-sandbox -- --exact a_folder_on_a_drive_that_cannot_be_written_says_so --show-output |
+              Tee-Object -Variable said
+            if ($LASTEXITCODE -ne 0 -or -not (@($said) -match 'test result: ok\. 1 passed;')) { throw 'The test failed or did not run.' }
+          } finally {
+            try { Invoke-DiskPart "select vdisk file=`"$disk`"", 'detach vdisk' }
+            catch { Write-Host "$_" }
+          }
           exit 0
       # Built together, one package can get a feature that only another one asks for. The target is Windows, as the
       # features that matter are those of its calls.
@@ -283,6 +318,14 @@ jobs:
         if: always() && steps.reader.outcome == 'success'
         shell: pwsh
         run: ./probe/try-window.ps1
+      # As on the computer of a person, where the picture of the desktop must stay out of what is printed.
+      - name: Look at the window without CI
+        if: always() && steps.reader.outcome == 'success'
+        shell: pwsh
+        run: |
+          $env:CI = $null
+          ./probe/try-window.ps1 -Picture artifacts/window-local.png | Tee-Object -Variable said
+          if (@($said) -match '^PICTURE ') { throw 'The picture was printed.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:

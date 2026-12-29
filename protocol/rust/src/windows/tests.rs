@@ -210,8 +210,8 @@ fn bad_callers_harm_nobody_else() {
     // Does not say who it is.
     let text = request().to_text().unwrap();
     let mut pipe = connect(&name, SECURITY_ANONYMOUS).unwrap();
-    pipe.write_all(&(text.len() as u32).to_le_bytes()).unwrap();
-    pipe.write_all(&text).unwrap();
+    // In one write: it is turned away as soon as the length is there.
+    pipe.write_all(&[&(text.len() as u32).to_le_bytes()[..], &text].concat()).unwrap();
     assert_eq!(answer(pipe), b"");
     assert_eq!(receiver.0.load(Ordering::SeqCst), 0);
     // There and gone again without a word, more often than there are places.
@@ -335,6 +335,19 @@ fn an_end_that_never_stops_sending_is_given_up_in_time() {
     assert!((Duration::from_millis(150)..Duration::from_secs(2)).contains(&waited), "{waited:?}");
     drop(server);
     writing.join().unwrap();
+    a_caller_of_another_level_is_refused_on_its_length(Program::FastVault);
+}
+
+/// The text that the length announces never comes, so waiting for it would run out of time.
+fn a_caller_of_another_level_is_refused_on_its_length(program: Program) {
+    let me = Identity::of_this_program().unwrap();
+    let server = super::server::place(&me, program, true).unwrap();
+    let mut pipe = connect(&name(program), SECURITY_IDENTIFICATION).unwrap();
+    server.connect(Until { deadline: None, stop: None }).unwrap();
+    pipe.write_all(&1000u32.to_le_bytes()).unwrap();
+    let until = Until { deadline: Some(Instant::now() + Duration::from_secs(2)), stop: None };
+    let refused = super::server::converse(&server, me.integrity + 1, &Echo, until);
+    assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 /// Run by the tests that need a name of their own after the others of that name are done with it.

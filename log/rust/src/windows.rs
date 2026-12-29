@@ -143,4 +143,12 @@ mod tests {
         assert!(!is_full(TokenElevationTypeDefault));
         assert!(!is_full(TokenElevationTypeLimited));
     }
+
+    #[test]
+    fn an_offset_is_within_the_program() {
+        let image = Image { base: 100, size: 10 };
+        for (address, offset) in [(99, None), (100, Some(0)), (109, Some(9)), (110, None)] {
+            assert_eq!(image.offset(address), offset, "{address}");
+        }
+    }
 }

@@ -6,6 +6,7 @@
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <ProjectReference Include="../core/Fast.Ocr.Core.csproj" />
+    <None Include="../pack.ps1" CopyToOutputDirectory="PreserveNewest" LinkBase="." />
     <None Include="page.gray.gz" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../cases/answer.hex" CopyToOutputDirectory="PreserveNewest" LinkBase="." />
   </ItemGroup>

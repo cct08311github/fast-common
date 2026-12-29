@@ -146,6 +146,7 @@ impl Toast {
         // Time starts again once the pointer has gone.
         if was && !self.hover {
             self.until = now.checked_add(self.stay());
+            self.restart = false;
         }
         let picked = self.action.as_mut().is_some_and(|b| b.event(event));
         if picked {
@@ -248,6 +249,24 @@ mod tests {
         assert!(!t.tick(at(100)));
         assert_eq!(t.wake(at(100)), Some(at(104)));
         assert!(t.tick(at(104)));
+    }
+
+    #[test]
+    fn a_time_that_started_again_does_not_start_once_more() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut t = Toast::default();
+        t.show("已儲存", None, at(0));
+        t.place(BOUNDS, &Fake);
+        let r = t.rect();
+        let on = Event::Move(r.x + 1.0, r.y + 1.0);
+        t.event(&on, at(1));
+        // Moved from under the pointer, and nobody has looked before it was on it again and left.
+        t.place(Rect::new(0.0, 0.0, 800.0, 900.0), &Fake);
+        let moved = t.rect();
+        t.event(&Event::Move(moved.x + 1.0, moved.y + 1.0), at(2));
+        t.event(&Event::Leave, at(3));
+        assert_eq!(t.wake(at(3)), Some(at(7)));
     }
 
     #[test]

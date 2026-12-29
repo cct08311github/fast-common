@@ -56,6 +56,10 @@ public static partial class PipeClient
     internal static TimeSpan LimitOf(Request request) => request.Action is StatusAction or SearchAction ? Quick : Exchange;
 
     /// <summary>Starts a program that is not open and gives it the request.</summary>
+    /// <remarks>
+    /// The started program inherits every handle of this one that is marked inheritable, as <see cref="Process"/> has no
+    /// way to name only some. So the caller must leave none open: the other program would hold on to it.
+    /// </remarks>
     public static Task<Reply> StartWith(string file, Request request) => StartWith(file, request, Identity.OfThisProgram);
 
     internal static async Task<Reply> StartWith(string file, Request request, Func<Identity> identity)
@@ -64,7 +68,7 @@ public static partial class PipeClient
         if (text is null) return new(Delivery.Invalid, new(code));
         if (Me(identity) is not { } me) return new(Delivery.NotSent);
         if (me.Raised) return new(Delivery.NotAllowed);
-        var (started, output) = await Run(file, "--request", text);
+        var (started, output) = await Run(file, "--request", text, (printed, stop) => printed.Receive(Format.Most, stop));
         if (!started) return new(Delivery.NotSent);
         return output is not null && Answer.ReadFromStarted(output, request.Id) is { } answer ? new(Delivery.Answered, answer) : new(Delivery.NoAnswer);
     }
@@ -73,12 +77,13 @@ public static partial class PipeClient
     /// Which actions a program offers, for a version that is known to support the question. Null when it does not say,
     /// and without starting it when this program is raised or cannot tell who it runs as.
     /// </summary>
+    /// <remarks>The started program inherits handles as with <see cref="StartWith(string, Request)"/>.</remarks>
     public static Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file) => CapabilitiesOf(program, file, Identity.OfThisProgram);
 
     internal static async Task<IReadOnlyList<string>?> CapabilitiesOf(FastProgram program, string file, Func<Identity> identity)
     {
         if (Me(identity) is not { Raised: false }) return null;
-        var (_, output) = await Run(file, "--capabilities", []);
+        var (_, output) = await Run(file, "--capabilities", [], (printed, stop) => printed.ReceiveAll(Format.Most, stop));
         return output is null ? null : Format.ActionsIn(output, program);
     }
 
@@ -192,12 +197,14 @@ public static partial class PipeClient
     }
 
     /// <summary>
-    /// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
-    /// --request it goes on as the window, and so it starts in its own folder and does not hold on to the one of this program.
+    /// Runs a program with one argument and collects what it prints. It is not ended: with --request it goes on as the
+    /// window, and so it starts in its own folder and does not hold on to the one of this program.
     /// The output counts once it is complete, also when the program has not read all of its input.
-    /// No output when it takes too long or prints too much; two threads and the pipes stay until it closes them.
+    /// No output when it takes too long, is cut off or is too much; two threads and the pipes then stay until it ends.
     /// </summary>
-    private static async Task<(bool Started, byte[]? Output)> Run(string file, string argument, byte[] input)
+    /// <param name="receive">Reads the output, as far as it goes.</param>
+    private static async Task<(bool Started, byte[]? Output)> Run(
+        string file, string argument, byte[] input, Func<Stream, CancellationToken, Task<byte[]?>> receive)
     {
         if (!Path.IsPathFullyQualified(file)) return (false, null);
         using var process = new Process();
@@ -219,7 +226,13 @@ public static partial class PipeClient
             }
             catch (Exception e) when (e is IOException or OperationCanceledException) { }
         });
-        var collecting = Task.Run(() => process.StandardOutput.BaseStream.ReceiveAll(Format.Most, time));
+        var printed = process.StandardOutput.BaseStream;
+        var collecting = Task.Run(async () =>
+        {
+            // This end is closed as soon as it has been read.
+            await using var pipe = printed;
+            return await receive(pipe, time);
+        });
         try
         {
             // The streams of a process cannot be called off, so waiting for them is.
@@ -231,9 +244,10 @@ public static partial class PipeClient
     private static readonly Lock OneStart = new();
 
     /// <summary>
-    /// The started program gets no standard error, as from the implementation in Rust, and does not hold on to that of
-    /// this program, which whoever reads it would otherwise never see end. Both are set back at once; only a process
-    /// that another thread starts in between sees them.
+    /// The started program gets no standard error, as from the implementation in Rust. Unlike there, it is also kept from
+    /// holding on to that of this program, which whoever reads it would otherwise never see end: Rust does not take the
+    /// inheritance away from its own standard error. Both are set back at once; only a process that another thread starts
+    /// in between sees them.
     /// </summary>
     private static void StartWithoutError(Process process)
     {

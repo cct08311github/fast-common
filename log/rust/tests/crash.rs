@@ -17,6 +17,8 @@ fn crash_as_told() {
         }
     }
     assert!(fast_log::start(&folder, "9.8.7"));
+    // Twice, as two parts of a program may: a crash is still noted once.
+    fast_log::catch_crashes();
     fast_log::catch_crashes();
     match how.to_str().unwrap() {
         "panic" => panic!("the password is sesame"),

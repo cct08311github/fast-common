@@ -94,6 +94,59 @@ fn lock_is_not_taken_while_another_one_runs() {
     }
 }
 
+/// The JSON of an answer that was printed with its length in front, and nothing else.
+fn answer_in(printed: &[u8]) -> serde_json::Value {
+    let (length, text) = printed.split_first_chunk::<4>().unwrap();
+    assert_eq!(u32::from_le_bytes(*length) as usize, text.len());
+    serde_json::from_slice(text).unwrap()
+}
+
+/// The program keeps the two handles that it was given: after the answer its output goes on until it ends.
+fn the_output_ends_only_with_the_program() {
+    let mut command = Command::new(peer());
+    command.arg("--request").env("FAST_PEER_KEPT", "1");
+    let mut child = Running(command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    let _window = Window;
+    child.0.stdin.take().unwrap().write_all(&request(r"C:\a.pdf").to_text().unwrap()).unwrap();
+    let mut output = child.0.stdout.take().unwrap();
+    let (send, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut length = [0; 4];
+        output.read_exact(&mut length).unwrap();
+        let mut answer = vec![0; u32::from_le_bytes(length) as usize];
+        output.read_exact(&mut answer).unwrap();
+        _ = send.send(answer);
+        let mut rest = Vec::new();
+        output.read_to_end(&mut rest).unwrap();
+        _ = send.send(rest);
+    });
+    let answer: serde_json::Value =
+        serde_json::from_slice(&received.recv_timeout(Duration::from_secs(15)).unwrap()).unwrap();
+    // Both are pipes still.
+    assert_eq!(answer["result"]["kept"], serde_json::json!([3, 3]));
+    assert!(received.recv_timeout(Duration::from_secs(1)).is_err(), "its output has ended");
+    assert!(child.0.try_wait().unwrap().is_none());
+    assert_eq!(ask(Program::FastVault, &peer(), &ending()).unwrap().result["id"], "end");
+    assert_eq!(received.recv_timeout(Duration::from_secs(10)).expect("its output does not end"), b"");
+    assert_eq!(child.ended(Duration::from_secs(10)).code(), Some(0));
+}
+
+/// Copies of the program that write their answers themselves.
+fn only_a_whole_answer_with_its_length_counts() {
+    for (how, counts) in [("whole", true), ("more", true), ("long", false), ("cut", false), ("plain", false)] {
+        let copy = Removed(peer().with_file_name(format!("says-{how}-{}.exe", std::process::id())));
+        std::fs::copy(peer(), &copy.0).unwrap();
+        let start = Instant::now();
+        let result = start_with(&copy.0, &request(r"C:\a.pdf"));
+        // Neither waits for a program that goes on.
+        assert!(start.elapsed() < Duration::from_secs(10), "{how}: {:?}", start.elapsed());
+        match result {
+            Ok(answer) => assert!(counts && answer.code == Code::TAKEN, "{how}: {answer:?}"),
+            Err(failed) => assert!(!counts && matches!(failed, Failed::NoAnswer), "{how}: {failed:?}"),
+        }
+    }
+}
+
 fn ending() -> Request {
     Request { id: "end".into(), ..request(r"C:\a.pdf") }
 }
@@ -135,6 +188,7 @@ fn a_program_is_started_once_and_then_asked() {
     // keep `lock` from being taken.
     lock_is_not_taken_while_another_one_runs();
     an_answer_that_is_not_read_does_not_keep_the_program();
+    the_output_ends_only_with_the_program();
     let request = request(r"C:\報告\一.pdf");
     let under = |id: &str| Request { id: id.into(), ..request.clone() };
     assert!(matches!(ask(Program::FastVault, &peer(), &request), Err(Failed::NotRunning)));
@@ -158,7 +212,7 @@ fn a_program_is_started_once_and_then_asked() {
     child.0.stdin.take().unwrap().write_all(&status.to_text().unwrap()).unwrap();
     let printed = child.printed(Duration::from_secs(15));
     assert_eq!(child.ended(Duration::from_secs(10)).code(), Some(0));
-    let printed: serde_json::Value = serde_json::from_slice(&printed).unwrap();
+    let printed = answer_in(&printed);
     assert_eq!((&printed["code"], &printed["request_id"]), (&9.into(), &"r3".into()));
     let answer = ask(Program::FastVault, &peer(), &under("pipe-2")).unwrap();
     assert_eq!((&answer.result["way"], &answer.result["id"]), (&"pipe".into(), &"pipe-2".into()));
@@ -227,6 +281,7 @@ fn bad_starts() {
     assert!(matches!(start_with(&relative, &request(r"C:\a.pdf")), Err(Failed::NotSent(_))));
     // Nothing is sent when the receiver would refuse it anyway.
     assert!(matches!(start_with(&peer(), &request(r"..\a.pdf")), Err(Failed::Invalid(Code::PATH))));
+    only_a_whole_answer_with_its_length_counts();
     // Standard input must be a pipe.
     let mut command = Command::new(peer());
     let mut child = Running(command.arg("--request").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap());

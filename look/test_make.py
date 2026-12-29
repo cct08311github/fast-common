@@ -230,6 +230,8 @@ class Make(unittest.TestCase):
         self.change(change)
         done = self.make()
         self.assertEqual((done.returncode, done.stdout), (0, "fine\n"), done.stderr)
+        # Both made files have it.
+        self.assertEqual(self.make("--check").returncode, 0)
 
     def test_text_of_blanks_alone(self):
         self.refused("   ")
@@ -324,6 +326,7 @@ class Make(unittest.TestCase):
 
         self.change(change)
         self.assertEqual(self.make().returncode, 0)
+        self.assertEqual(self.make("--check").returncode, 0)
         code = (self.place / "csharp/Look.cs").read_text("utf-8")
         self.assertIn('<param name="Ink">a &lt; b &amp; c.</param>', code)
         self.assertIn("<summary>a &lt; b &amp; c.</summary>", code)

@@ -3,6 +3,9 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
+// The library of the fonts comes from the folder of Windows only, not from beside the program.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Fast.Page;
 
 /// <summary>

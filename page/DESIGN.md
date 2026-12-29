@@ -2,7 +2,7 @@
 
 A prototype. Nothing here is agreed, reviewed or used by any tool.
 
-PDFium reads every PDF inside the program that shows it, with all rights of the user. FastPage is a program of its own that holds PDFium and runs in the container of `sandbox/`.
+PDFium reads every PDF inside the program that shows it, with all rights of the user. FastPage is a program of its own that holds PDFium and runs in the *strict* container of `sandbox/`, never in another one.
 
 ## Proposal
 
@@ -30,6 +30,8 @@ Both sides keep to these limits: 1 MiB for each request for bytes, a name of 255
 | font, please | `u8` 3, `i32` weight, `u8` 1 for italic, `i32` charset and `i32` pitch as in LOGFONT, `u8` length of the name, name as the document has it; the program sends `u8` 1, `i32` length of the file and `i32` start of the font in it, which is 0 unless the file is a collection, or `u8` 0 |
 | bytes of the font | `u8` 4, `i32` place in the file of the font that was found last, `i32` count; answered as for bytes |
 | still wanted? | `u8` 5; the program sends `u8` 1, or `u8` 0 to stop, and the failure 5 follows |
+
+After a stop the reader asks for nothing more. It may have finished the picture just then and send the answer in place of the failure 5: the program reads it and drops it, and the draw counts as stopped.
 
 ## To find out, in this order
 

@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- No console: it runs in a container that has none. -->
     <OutputType>WinExe</OutputType>
     <RootNamespace>Fast.Page</RootNamespace>

@@ -1,6 +1,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
+using Fast.Sandbox;
+using Microsoft.Win32.SafeHandles;
 using Microsoft.ML.OnnxRuntime;
 using Xunit;
 
@@ -197,6 +202,67 @@ public sealed class OcrTests(ITestOutputHelper log)
         // The byte of the text: after version, lines, six values, characters and length.
         answer[1 + 4 + 6 * 8 + 4 + 1] = 0xFF;
         Refused(answer);
+        // 128 characters of two bytes each: the byte of the length has no room for 256.
+        Assert.Throws<ArgumentException>(() => OcrFormat.Write([Some with { Characters = [new(new string('é', 128), 0, 1)] }]));
+    }
+
+    /// <summary>Needs no reader: its answer lies in a file, where the pipe from it would be.</summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task A_wrong_answer_ends_the_reader()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Ending a reader calls Windows.");
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        static FileStream Temporary() => new(Path.Combine(AppContext.BaseDirectory, "pipe-" + Path.GetRandomFileName()),
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        var program = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        using var answer = Temporary();
+        // One byte, which is no version that there is.
+        answer.Write([1, 0, 0, 0, 9]);
+        answer.Position = 0;
+        using var job = new SafeFileHandle(0, true);
+        foreach (var (field, value) in new (string, object)[] { ("_input", Temporary()), ("_output", answer), ("_job", job), ("_process", new SafeWaitHandle(0, true)) })
+            typeof(Isolated).GetField(field, hidden)!.SetValue(program, value);
+        var reader = (PictureReader)typeof(PictureReader).GetConstructor(hidden, [typeof(Isolated)])!.Invoke([program]);
+        Assert.Null(await reader.Read(new byte[4], 1, 1, TimeSpan.FromSeconds(30)));
+        Assert.True(job.IsClosed);
+    }
+
+    /// <summary>The line of pack.ps1 that fills the licences of the reader, run on a folder that has files that stay out.</summary>
+    [Fact]
+    public void Hidden_and_dot_files_are_not_packed_with_the_licences()
+    {
+        var line = File.ReadLines(Path.Combine(AppContext.BaseDirectory, "pack.ps1")).Single(l => l.StartsWith("Get-ChildItem -LiteralPath \"$PSScriptRoot/licenses\"", StringComparison.Ordinal));
+        var folder = Directory.CreateDirectory(Path.Combine(AppContext.BaseDirectory, "packing-" + Path.GetRandomFileName())).FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "licenses"));
+            Directory.CreateDirectory(Path.Combine(folder, "part", "licenses"));
+            File.WriteAllText(Path.Combine(folder, "licenses", "seen.txt"), "a");
+            var hidden = Path.Combine(folder, "licenses", ".hidden");
+            File.WriteAllText(hidden, "b");
+            // Elsewhere the point in front of the name hides it.
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(hidden, FileAttributes.Hidden);
+                // There a point hides nothing, and a hidden file needs no point.
+                File.WriteAllText(Path.Combine(folder, "licenses", ".DS_Store"), "c");
+                var marked = Path.Combine(folder, "licenses", "marked.txt");
+                File.WriteAllText(marked, "d");
+                File.SetAttributes(marked, FileAttributes.Hidden);
+            }
+            var script = Path.Combine(folder, "try.ps1");
+            File.WriteAllText(script, $"$ErrorActionPreference = 'Stop'\n$part = \"$PSScriptRoot/part\"\n{line}\n");
+            using var run = Process.Start(new ProcessStartInfo("pwsh", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]))!;
+            if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+            {
+                run.Kill(true);
+                Assert.Fail("pwsh did not end.");
+            }
+            Assert.Equal(0, run.ExitCode);
+            Assert.Equal(["seen.txt"], Directory.GetFiles(Path.Combine(folder, "part", "licenses")).Select(Path.GetFileName));
+        }
+        finally { Directory.Delete(folder, true); }
     }
 
     [Fact]

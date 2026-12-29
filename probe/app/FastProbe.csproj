@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <OutputType>WinExe</OutputType>
     <AssemblyName>FastProbe</AssemblyName>
     <RootNamespace>Fast.Probe</RootNamespace>
@@ -14,6 +15,7 @@
     <ProjectReference Include="../../sandbox/csharp/Fast.Sandbox.csproj" />
     <ProjectReference Include="../../look/csharp/Fast.Look.csproj" />
     <Compile Include="../Attempts.cs" />
+    <Compile Include="../Findings.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />

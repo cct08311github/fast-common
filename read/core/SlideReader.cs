@@ -50,6 +50,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             if (forms.Skips(reader)) return;
             // Comments are a plain text, or since 2021 paragraphs as on a slide.
             var start = reader.NodeType == XmlNodeType.Element;
+            // As in Word: what follows an element inside of a text would be lost.
+            if (inText && start) throw RefusedException.Damaged;
             if (reader.Is("text", P) || reader.Is("t", A)) inText = start && !reader.IsEmptyElement;
             else if (start && reader.Is("br", A)) runs.Add("\n");
             else if (inText && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace) runs.Add(reader.Value);
@@ -78,6 +80,11 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         string? target = null;
         // A link is that of a text only in the properties of its run; a shape or the end of a paragraph has links too.
         var (inRun, inProperties) = (false, false);
+        // The depths of the shapes around, of the properties that hold the name of one, and of the hidden shape that all up
+        // to its end stands in, or -1.
+        var shapes = new Stack<int>();
+        var (naming, hidden) = (-1, -1);
+        RunMarks Hidden() => hidden < 0 ? RunMarks.None : RunMarks.Hidden;
         Xml.Read(package, part, limits, root => root.Is(kind == SectionKind.Slide ? "sld" : "notes", P), reader =>
         {
             var start = reader.NodeType == XmlNodeType.Element;
@@ -87,10 +94,32 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
             }
             if (forms.Skips(reader)) return;
+            // As in Word: what follows an element inside of a text would be lost.
+            if (inText && start) throw RefusedException.Damaged;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
-                if (inText) runs.Add(reader.Value);
+                if (inText) runs.Add(reader.Value, Hidden());
                 return;
+            }
+            // As deep as it would stand without the alternatives around it.
+            var level = reader.Depth - forms.Added;
+            // A locked canvas has shapes of its own, under the same names in DrawingML.
+            if (reader.NamespaceURI is P or A)
+            {
+                // What a shape is called and whether it is hidden stands in its non-visual properties; a cNvPr elsewhere
+                // says nothing of a shape.
+                if (start && !reader.IsEmptyElement)
+                {
+                    if (reader.LocalName is "spTree" or "grpSp" or "sp" or "graphicFrame" or "cxnSp" or "pic" or "contentPart") shapes.Push(level);
+                    else if (reader.LocalName is "nvSpPr" or "nvGrpSpPr" or "nvGraphicFramePr" or "nvCxnSpPr" or "nvPicPr" or "nvContentPartPr") naming = level;
+                }
+                if (start && reader.LocalName == "cNvPr" && level == naming + 1 && hidden < 0 && Xml.IsTrue(reader.GetAttribute("hidden"))) hidden = shapes.TryPeek(out var around) ? around : -1;
+                else if (reader.NodeType == XmlNodeType.EndElement)
+                {
+                    if (level == naming) naming = -1;
+                    if (shapes.TryPeek(out var shape) && level == shape) shapes.Pop();
+                    if (level == hidden) hidden = -1;
+                }
             }
             if (reader.NamespaceURI == P)
             {
@@ -104,14 +133,14 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             switch (reader.LocalName)
             {
                 case "t": inText = !ends; break;
-                case "br" when start: runs.Add("\n"); break;
+                case "br" when start: runs.Add("\n", Hidden()); break;
                 // A field has properties of a paragraph too, which are not those of the paragraph it stands in.
                 case "pPr" when start && !inRun: depth = (byte)Math.Clamp(Xml.Number(reader.GetAttribute("lvl")), 0, 8); break;
                 case "rPr": inProperties = !ends; break;
                 case "hlinkClick" when start && inRun && inProperties: target = links.Target(reader.GetAttribute("id", Xml.Office)); break;
                 case "r" or "fld" when !ends: inRun = true; break;
                 case "r" or "fld" when ends:
-                    if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget);
+                    if (!string.IsNullOrEmpty(target)) runs.Add(target, RunMarks.LinkTarget | Hidden());
                     target = null;
                     inRun = false;
                     break;

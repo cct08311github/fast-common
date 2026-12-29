@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
 using Fast.Sandbox;
 using Microsoft.Win32.SafeHandles;
@@ -163,6 +164,79 @@ public sealed class IsolatedTests
     {
         reader.Dispose();
         reader.Dispose();
+        return Task.CompletedTask;
+    });
+
+    /// <summary>A program that closes its output and goes on. Pipes of this side stand in, so that the reader does just that.</summary>
+    [Fact]
+    public Task A_program_that_runs_on_after_its_output_is_ended() => With(async reader =>
+    {
+        FieldInfo Pipe(string name) => typeof(Isolated).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        // Kept open, so the reader goes on waiting for its input.
+        using var input = (FileStream)Pipe("_input").GetValue(reader)!;
+        using var output = (FileStream)Pipe("_output").GetValue(reader)!;
+        using var unread = new AnonymousPipeServerStream(PipeDirection.In);
+        var writing = new SafeFileHandle(unread.ClientSafePipeHandle.DangerousGetHandle(), true);
+        unread.ClientSafePipeHandle.SetHandleAsInvalid();
+        Pipe("_input").SetValue(reader, new FileStream(writing, FileAccess.Write, 0));
+        var ended = new AnonymousPipeServerStream(PipeDirection.In);
+        ended.DisposeLocalCopyOfClientHandle();
+        var reading = new SafeFileHandle(ended.SafePipeHandle.DangerousGetHandle(), true);
+        ended.SafePipeHandle.SetHandleAsInvalid();
+        Pipe("_output").SetValue(reader, new FileStream(reading, FileAccess.Read, 0));
+        var outcome = await reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample);
+        Assert.Null(outcome.Code);
+        // The output of the reader itself ends only when it is gone.
+        await output.CopyToAsync(Stream.Null).WaitAsync(Ample);
+    });
+
+    /// <summary>Needs no program: the first call fails for the lack of one, and the second before it gets that far.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_second_Exchange_fails(bool firstTaken, bool secondTaken)
+    {
+        var reader = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        Task Exchange(bool taken) => taken
+            ? reader.Exchange<string>(ReadOnlyMemory<byte>.Empty, (_, _) => throw new IOException(), Ample)
+            : reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample);
+        var first = await Record.ExceptionAsync(() => Exchange(firstTaken));
+        Assert.IsNotType<InvalidOperationException>(first);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Exchange(secondTaken));
+    }
+
+    /// <summary>Needs no program. A callback of Talk can close the input, as is done here by hand.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_Exchange_after_the_input_was_closed_fails(bool taken)
+    {
+        var reader = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        var input = new FileStream(Path.Combine(AppContext.BaseDirectory, "closed-" + Path.GetRandomFileName()), FileMode.Create,
+            FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        input.Dispose();
+        typeof(Isolated).GetField("_input", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(reader, input);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => taken
+            ? reader.Exchange<string>(ReadOnlyMemory<byte>.Empty, (_, _) => null, Ample)
+            : reader.Exchange(ReadOnlyMemory<byte>.Empty, 1024, Ample));
+    }
+
+    [Fact]
+    public Task A_negative_amount_is_refused() => With(async reader =>
+    {
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => reader.Exchange(ReadOnlyMemory<byte>.Empty, -1, Ample));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => reader.Ask([], -1, Ample));
+    });
+
+    /// <summary>Sending runs beside the generic Exchange, and can come to run only after it has given up and all is disposed of.</summary>
+    [Fact]
+    public Task Sending_after_disposing_throws_nothing() => With(reader =>
+    {
+        reader.Dispose();
+        var send = typeof(Isolated).GetMethod("Send", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        send.Invoke(reader, [(ReadOnlyMemory<byte>)new byte[1]]);
         return Task.CompletedTask;
     });
 

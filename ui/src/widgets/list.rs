@@ -147,9 +147,6 @@ pub struct List {
     press: Press<u64>,
     /// The item the button last went down on.
     pressed: Option<u64>,
-    /// Whether the last press was on an item that had not been drawn there, and so did
-    /// nothing. [`List::reset`] leaves it: it is about the clicks, not the data.
-    refused: bool,
     /// What Enter would act on has changed (another item under the selection, or the
     /// empty list or its button come in), and it has been neither drawn nor chosen since.
     unseen: bool,
@@ -188,7 +185,6 @@ impl List {
             selected: None,
             press: Press::default(),
             pressed: None,
-            refused: false,
             unseen: false,
             painted: false,
             drawn: vec![],
@@ -376,7 +372,7 @@ impl List {
         }
     }
 
-    fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
         self.press = Press::default();
         self.pressed = None;
         self.bar.event(&Event::CaptureLost);
@@ -386,7 +382,7 @@ impl List {
     }
 
     /// Updates if the data no longer match what is held.
-    fn follow(&mut self, items: &dyn Items) {
+    pub(crate) fn follow(&mut self, items: &dyn Items) {
         let count = items.count();
         let gone = |(i, id): (usize, u64)| i >= count || items.id(i) != id || !items.enabled(i);
         if count == self.count && !self.selected.is_some_and(gone) {
@@ -488,11 +484,6 @@ impl List {
 
     pub(crate) fn on_bar(&self, x: f32, y: f32) -> bool {
         self.bar.needed() && self.bar.rect.contains(x, y)
-    }
-
-    /// See `refused`.
-    pub(crate) fn refused(&self) -> bool {
-        self.refused
     }
 
     /// Lets go of whatever is held.
@@ -640,8 +631,7 @@ impl List {
         if let Event::Down(x, y) | Event::DoubleClick(x, y) = *event {
             let hit = self.item_at(x, y, items).map(|i| items.id(i));
             // Nor choose by the mouse what has not been drawn where it is pressed.
-            self.refused = hit.is_some_and(|id| !self.as_drawn(x, y, Some(id)));
-            if self.refused {
+            if hit.is_some_and(|id| !self.as_drawn(x, y, Some(id))) {
                 (self.press.held, self.pressed) = (None, None);
                 return None;
             }

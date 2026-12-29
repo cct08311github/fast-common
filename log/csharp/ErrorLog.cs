@@ -7,6 +7,8 @@ using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Fast.Log;
 
 /// <summary>
@@ -27,6 +29,7 @@ public sealed partial class ErrorLog
     private const int SharingViolation = unchecked((int)0x80070020);
 
     private static ErrorLog? _current;
+    private static int _catching;
     /// <summary>One start at a time: a log that is opened and then not used would leave its mark, or hold a folder.</summary>
     private static readonly Lock _starting = new();
 
@@ -61,9 +64,10 @@ public sealed partial class ErrorLog
         }
     }
 
-    /// <summary>Notes what ends the program, and tasks whose failure nobody looked at.</summary>
+    /// <summary>Notes what ends the program, and tasks whose failure nobody looked at. Calls after the first do nothing.</summary>
     public static void CatchCrashes()
     {
+        if (Interlocked.Exchange(ref _catching, 1) != 0) return;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Crashed(e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => _current?.Error("Unobserved", e.Exception, null, "", 0);
     }
@@ -117,7 +121,11 @@ public sealed partial class ErrorLog
             try { if (file.Length > TooLarge) log._noted = MostErrors; }
             catch (Exception) { log._noted = MostErrors; }
             // The last run may have stopped in the middle of a line.
-            if (EndsWithinALine(file, path)) file.Write("\n"u8);
+            if (EndsWithinALine(file, path))
+            {
+                try { file.Write("\n"u8); }
+                catch (Exception) { /* The lines that follow are still worth noting. */ }
+            }
             log.Begin();
             return log;
         }
@@ -201,7 +209,7 @@ public sealed partial class ErrorLog
             {
                 var key = (stage, file, line, cause);
                 var isOwn = _seen.ContainsKey(key) || _seen.Count < MostCounted;
-                count = isOwn ? _seen[key] = _seen.GetValueOrDefault(key) + 1 : ++_others;
+                count = isOwn ? _seen[key] = More(_seen.GetValueOrDefault(key)) : _others = More(_others);
                 if (!IsPowerOfTen(count) || _noted > MostErrors) return;
                 isFull = ++_noted > MostErrors;
                 // A shared count says nothing about this error, so it is not written.
@@ -219,6 +227,9 @@ public sealed partial class ErrorLog
         }
         catch (Exception) { /* Not even a full disk may turn an error into a crash. */ }
     }
+
+    /// <summary>One more, which stays at the highest number instead of going on below zero.</summary>
+    private static int More(int count) => count == int.MaxValue ? count : count + 1;
 
     /// <summary>
     /// What makes two exceptions in one place the same: what a line says of each layer, without the calls, and with

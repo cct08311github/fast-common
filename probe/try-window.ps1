@@ -36,11 +36,14 @@ try {
     [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $bitmap.Size)
     $bitmap.Save($file)
     if (-not (Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) { throw 'No picture was saved.' }
-    # A small copy in the log, for whoever cannot get the picture.
-    $small = [System.Drawing.Bitmap]::new($bitmap, 960, 540)
-    $memory = [System.IO.MemoryStream]::new()
-    $small.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
-    "PICTURE $([Convert]::ToBase64String($memory.ToArray()))"
+    # A small copy in the log, for whoever cannot get the picture. Only in the automatic checks: on the computer of a
+    # person it would show their whole desktop.
+    if ($env:CI) {
+        $small = [System.Drawing.Bitmap]::new($bitmap, 960, 540)
+        $memory = [System.IO.MemoryStream]::new()
+        $small.Save($memory, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        "PICTURE $([Convert]::ToBase64String($memory.ToArray()))"
+    }
     if ($probe.HasExited) { throw "The window has closed with $($probe.ExitCode)." }
     & "$PSScriptRoot/check-report.ps1" -Report $report
 }

@@ -186,6 +186,19 @@ public sealed class Cases
         Assert.Equal(Code.Malformed, Send(new FindAction("a\ud800b")));
         Assert.Equal(Code.Malformed, Send(new WorkspaceAction("\udc00")));
         Assert.Equal(Code.Malformed, new Request("a b", new LockAction()).ToText().Code);
+        // The id is looked at before the fields and the paths, as in what is read.
+        Assert.Equal(Code.Malformed, new Request("a b", new RevealAction(@"C:\a.")).ToText().Code);
+        // Its size too: too much is told before a wrong field or path, as Rust tells it.
+        var much = new string('a', Format.Most);
+        Assert.Equal(Code.TooLarge, Send(new RevealAction(@"C:\a" + much + ".")));
+        Assert.Equal(Code.TooLarge, Send(new FindAction(much)));
+        Assert.Equal(Code.TooLarge, Send(new ReplaceAction([], much, "")));
+        // What only this program can put there is refused like any wrong field.
+        Assert.Equal(Code.Malformed, Send(new OpenAction([null!])));
+        Assert.Equal(Code.Malformed, Send(new MergeAction([null!])));
+        Assert.Equal(Code.Malformed, Send(new WorkspaceAction("a", Folders: [null!])));
+        Assert.Equal(Code.Malformed, Send(new TableAction(@"C:\a", Filters: [null!])));
+        Assert.Equal(Code.Malformed, Send(new TableAction(@"C:\a", Filters: [new(1, (Comparison)6, "")])));
         var text = System.Text.Encoding.UTF8.GetString(new Request("q1", new OpenAction([new Place(@"C:\報告")])).ToText().Text!);
         Assert.Equal("""{"files":[{"path":"C:\\報告"}],"temporary":false,"version":1,"request_id":"q1","action":"open"}""", text);
     }

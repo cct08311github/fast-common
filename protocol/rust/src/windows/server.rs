@@ -132,14 +132,17 @@ fn serve(channel: &Channel, integrity: u32, receiver: &dyn Receiver, stop: &Even
     }
 }
 
-fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: Until) -> io::Result<()> {
+pub(super) fn converse(channel: &Channel, integrity: u32, receiver: &dyn Receiver, until: Until) -> io::Result<()> {
     let offered = |action: &str| receiver.offers(action);
     let most = if offered("capture") { MOST_WITH_CAPTURE } else { MOST };
-    let text = channel.receive(most, until)?;
-    // Windows knows the caller only after something has been read. Nothing has been done with it yet.
-    if integrity_of_caller(channel.handle())? != integrity {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
+    // Windows knows the caller only after something has been read: the length is enough, so that the text of a caller
+    // that gets no answer is not taken in.
+    let text = channel.receive_after(most, until, || {
+        if integrity_of_caller(channel.handle())? != integrity {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    })?;
     let caller = process_of_caller(channel.handle())?;
     let request = match text {
         None => Err(crate::Refusal { id: String::new(), code: crate::Code::TOO_LARGE }),

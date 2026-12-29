@@ -19,12 +19,16 @@ public sealed partial class StandardRequest
     /// </summary>
     public Request Request { get; }
 
-    /// <summary>Gives the answer that the caller waits for. Then the window is shown.</summary>
+    /// <summary>
+    /// Gives the answer that the caller waits for, also when the request cannot be carried out. Then the window is shown.
+    /// Until then nothing in the program may print, not even a native library.
+    /// </summary>
     public void Reply(Answer answer) => Write(_output, answer.ToText(Request.Id));
 
     /// <summary>
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
-    /// to do but to end with the exit code.
+    /// to do but to end with the exit code. Call this first when the program starts, before anything has used standard
+    /// input or output. The program has neither from then on, and keeps both handles open until it ends.
     /// </summary>
     public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
         Read(program, offered, Take);
@@ -37,21 +41,17 @@ public sealed partial class StandardRequest
         FileStream source, answers;
         try
         {
-            var (input, output) = Owners(take(inputNumber), take(outputNumber));
-            if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
+            nint first = take(inputNumber), second = take(outputNumber);
+            if (Kept(first) is not { } input || Kept(second) is not { } output || GetFileType(input) != pipe) return (null, notAsked);
             source = new FileStream(input, FileAccess.Read, 0);
             answers = new FileStream(output, FileAccess.Write, 0);
         }
         // Without a usable standard input and output, nobody has asked and nobody can be answered.
         catch (Exception e) when (e is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException) { return (null, notAsked); }
         var most = offered("capture") ? Format.MostWithCapture : Format.Most;
-        // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
-        // the stream under it could hang: when the time is up, both are left behind and there is only to end.
-        var reading = Task.Run(async () =>
-        {
-            using var stream = source;
-            return await stream.ReceiveAll(most, CancellationToken.None);
-        });
+        // A caller that does not close its end must not keep this program. The read cannot be called off: when the time is
+        // up, it is left behind and there is only to end.
+        var reading = Task.Run(() => source.ReceiveAll(most, CancellationToken.None));
         var left = PipeClient.Exchange - clock.Elapsed;
         byte[]? text;
         try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
@@ -85,18 +85,15 @@ public sealed partial class StandardRequest
     }
 
     /// <summary>
-    /// Closing tells the caller that the answer is complete. A caller that does not read does not keep this program
-    /// longer than an exchange may take.
+    /// Writes the text with its length in front, which tells the caller where it ends. A caller that does not read does
+    /// not keep this program longer than an exchange may take.
     /// </summary>
     private static void Write(FileStream output, byte[] text)
     {
         // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
         var writing = new Thread(() =>
         {
-            try
-            {
-                using (output) output.Write(text);
-            }
+            try { output.Send(text, CancellationToken.None).GetAwaiter().GetResult(); }
             // A caller that is gone does not matter to the window, and nothing may end the program from this thread.
             catch (Exception) { }
         }) { IsBackground = true };
@@ -104,7 +101,7 @@ public sealed partial class StandardRequest
         writing.Join(PipeClient.Exchange);
     }
 
-    /// <summary>Takes standard input or output over: nothing else in this program uses it from now on.</summary>
+    /// <summary>Takes standard input or output over: code that asks for it later is told that there is none.</summary>
     private static nint Take(int number)
     {
         var handle = GetStdHandle(number);
@@ -113,31 +110,20 @@ public sealed partial class StandardRequest
     }
 
     /// <summary>
-    /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started
-    /// later gets either; otherwise the caller would never see the end of the answer.
+    /// A file for a handle that was taken over, which no program started later gets. It is never closed: C runtimes,
+    /// Console and other libraries in the program note its number by themselves, and once the number of a closed handle
+    /// belongs to a file, what they write would end up in that file. Null when there is no handle.
     /// </summary>
-    internal static (SafeFileHandle? Input, SafeFileHandle? Output) Owners(nint input, nint output)
+    private static SafeFileHandle? Kept(nint handle)
     {
-        if (output == input && output is not (0 or -1))
-        {
-            const nint thisProcess = -1;
-            const uint sameAccess = 2;
-            if (DuplicateHandle(thisProcess, input, thisProcess, out output, 0, 0, sameAccess) == 0) throw new Win32Exception();
-        }
-        return (Own(input), Own(output));
-
-        static SafeFileHandle? Own(nint handle)
-        {
-            if (handle is 0 or -1) return null;
-            const uint inherit = 1;
-            return SetHandleInformation(handle, inherit, 0) != 0 ? new SafeFileHandle(handle, true) : throw new Win32Exception();
-        }
+        const uint inherit = 1;
+        if (handle is 0 or -1) return null;
+        if (SetHandleInformation(handle, inherit, 0) == 0) throw new Win32Exception();
+        return new SafeFileHandle(handle, ownsHandle: false);
     }
 
     [LibraryImport("kernel32")] private static partial nint GetStdHandle(int number);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetStdHandle(int number, nint handle);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
-    [LibraryImport("kernel32", SetLastError = true)]
-    private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }

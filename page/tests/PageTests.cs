@@ -58,7 +58,7 @@ public sealed class PageTests(ITestOutputHelper log)
     {
         byte[] pad = Convert.FromHexString("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A");
         byte[] id = new byte[16], allowed = [0xFC, 0xFF, 0xFF, 0xFF];
-        byte[] padded = [.. Encoding.ASCII.GetBytes(password), .. pad];
+        byte[] padded = [.. Encoding.Latin1.GetBytes(password), .. pad];
         padded = padded[..32];
         var owner = Rc4(MD5.HashData(padded)[..5], padded);
         var key = MD5.HashData([.. padded, .. owner, .. allowed, .. id])[..5];
@@ -189,6 +189,20 @@ public sealed class PageTests(ITestOutputHelper log)
         }));
         Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
         Assert.Equal((255, 255, 255), Color(pixels, Side, 900, 100));
+    }
+
+    [Fact]
+    public async Task A_password_of_other_letters_or_of_great_length_does_no_harm()
+    {
+        var document = Document(0, "0 g", "/Type1 /BaseFont /Helvetica", password: "caf\u00e9");
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Password, talk.Open("\u5bc6\u78bc").Failure);
+            // The most that its length in front can say, and one more, of which nothing is sent.
+            Assert.Equal(PageFailure.Password, talk.Open(new string('x', ushort.MaxValue)).Failure);
+            Assert.Throws<OverflowException>(() => talk.Open(new string('x', ushort.MaxValue + 1)));
+            Assert.NotNull(talk.Open("caf\u00e9").Pages);
+        }));
     }
 
     [Fact]
@@ -695,6 +709,24 @@ public sealed class PageTests(ITestOutputHelper log)
             Assert.Null(talk.Draw(part with { Page = 1 }, next));
         }));
         Assert.Equal((0, 0, 255), (next[(900 * Side + 100) * 4], next[(900 * Side + 100) * 4 + 1], next[(900 * Side + 100) * 4 + 2]));
+    }
+
+    [Fact]
+    public void A_picture_that_comes_after_the_stop_is_dropped()
+    {
+        // More than one block of the talk. After the stop the reader sends the picture anyway, and then draws again.
+        var part = new PagePart(0, 0, 0, 200, 100, 200, 100, 0);
+        var sent = Enumerable.Repeat((byte)7, 200 * 100 * 4).ToArray();
+        using var output = new MemoryStream([(byte)Say.StillWanted, (byte)Say.Answer, .. sent, (byte)Say.Answer, .. sent]);
+        using var input = new MemoryStream();
+        var talk = new PageTalk(input, output, 1, (_, _) => false);
+        var pixels = new byte[sent.Length];
+        Assert.Equal(PageFailure.Stopped, talk.Draw(part, pixels, new CancellationToken(true)));
+        Assert.Equal(0, input.ToArray()[^1]);
+        Assert.All(pixels, b => Assert.Equal(0, b));
+        Assert.Null(talk.Draw(part, pixels));
+        Assert.Equal(sent, pixels);
+        Assert.Equal(output.Length, output.Position);
     }
 
     [Fact]

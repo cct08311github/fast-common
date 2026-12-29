@@ -1,12 +1,13 @@
 //! What a program does when it is started with `--request`.
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::windows::io::OwnedHandle;
+use std::mem::ManuallyDrop;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::ptr::null_mut;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -17,7 +18,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 
 use super::client::{limit, pass_on, Failed};
 use super::{ok, owned, raw, EXCHANGE};
-use crate::{Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
+use crate::{frame, Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// What came through standard input.
 // Made once in the life of a program, so the room that the request takes does not matter.
@@ -30,14 +31,15 @@ pub enum Incoming {
     Mine(Request, Reply),
 }
 
-/// The answer that the caller waits for.
+/// The answer that the caller waits for. It is sent also when the request cannot be carried out. Until then nothing in the
+/// program may print, not even a native library.
 pub struct Reply {
     id: String,
-    output: File,
+    output: ManuallyDrop<File>,
 }
 
 impl Reply {
-    /// Writes the answer and closes the output, which tells the caller that it is complete.
+    /// Writes the answer with its length in front, which tells the caller where it ends.
     /// A caller that does not read does not keep this program longer than an exchange may take.
     pub fn send(self, answer: &Answer) {
         let (mut output, text) = (self.output, answer.to_text(&self.id));
@@ -45,8 +47,9 @@ impl Reply {
         let (done, written) = mpsc::channel();
         let writing = std::thread::Builder::new().spawn(move || {
             // A caller that is gone does not matter to the window.
-            _ = output.write_all(&text);
-            drop(output);
+            _ = frame::length_of(&text)
+                .and_then(|length| output.write_all(&length))
+                .and_then(|()| output.write_all(&text));
             _ = done.send(());
         });
         // Without a thread there is no answer.
@@ -57,27 +60,26 @@ impl Reply {
     }
 }
 
-/// Reads the request and, when this program is already open, passes it on.
+/// Reads the request and, when this program is already open, passes it on. Call this first when the program starts,
+/// before anything has used standard input or output. The program has neither from then on, and keeps both handles open
+/// until it ends.
 pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming {
     let start = Instant::now();
     let (Ok(input), Ok(output)) = (take(STD_INPUT_HANDLE), take(STD_OUTPUT_HANDLE)) else {
         return Incoming::Done(2);
     };
-    let Ok((input, output)) = owners(input, output) else {
-        return Incoming::Done(2);
-    };
     // SAFETY: the handle is open.
-    if unsafe { GetFileType(raw(&input)) } != FILE_TYPE_PIPE {
+    if unsafe { GetFileType(input.as_raw_handle()) } != FILE_TYPE_PIPE {
         return Incoming::Done(2);
     }
-    let reply = |id: String| Reply { id, output: File::from(output) };
+    let reply = |id: String| Reply { id, output };
     let most = if offered("capture") { MOST_WITH_CAPTURE } else { MOST };
     // A caller that does not close its end must not keep this program. The read cannot be called off, so it gets a
     // thread, which is left behind when the time is up: then there is only to end.
     let (done, read) = mpsc::channel();
     let reading = std::thread::Builder::new().spawn(move || {
         let mut text = Vec::new();
-        let read = File::from(input).take(most as u64 + 1).read_to_end(&mut text);
+        let read = (&*input).take(most as u64 + 1).read_to_end(&mut text);
         _ = done.send(read.map(|_| text));
     });
     let Ok(reading) = reading else {
@@ -148,44 +150,23 @@ fn another_one_runs() -> io::Result<bool> {
     }
 }
 
-/// Takes standard input or output over: nothing else in this program uses it from now on.
-fn take(which: STD_HANDLE) -> io::Result<HANDLE> {
+/// Takes standard input or output over: code that asks for it later is told that there is none, and no program started
+/// later gets it.
+///
+/// The handle is never closed. C runtimes and other libraries in the program note its number by themselves, and once the
+/// number of a closed handle belongs to a file, what they write would end up in that file.
+fn take(which: STD_HANDLE) -> io::Result<ManuallyDrop<File>> {
     // SAFETY: only this function takes it, and whoever asks for it later is told that there is none.
-    unsafe {
+    let handle = unsafe {
         let handle = GetStdHandle(which);
         ok(SetStdHandle(which, null_mut()))?;
-        Ok(handle)
-    }
-}
-
-/// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started later
-/// gets either; otherwise the caller would never see the end of the answer.
-fn owners(input: HANDLE, output: HANDLE) -> io::Result<(OwnedHandle, OwnedHandle)> {
-    // SAFETY: taken over by `take`, so nobody else closes them.
-    let first = unsafe { owned(input) }?;
-    let second = if output == input {
-        first.try_clone()?
-    } else {
-        // SAFETY: as above, and it is another one.
-        unsafe { owned(output) }?
+        handle
     };
-    for handle in [&first, &second] {
-        // SAFETY: the handle is open.
-        ok(unsafe { SetHandleInformation(raw(handle), HANDLE_FLAG_INHERIT, 0) })?;
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(io::ErrorKind::NotFound.into());
     }
-    Ok((first, second))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::windows::io::IntoRawHandle;
-
-    use super::{owners, raw};
-
-    #[test]
-    fn one_handle_for_both_does_not_get_two_owners() {
-        let handle = std::fs::File::open(std::env::current_exe().unwrap()).unwrap().into_raw_handle();
-        let (input, output) = owners(handle, handle).unwrap();
-        assert_ne!(raw(&input), raw(&output));
-    }
+    // SAFETY: only its flags are changed.
+    ok(unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) })?;
+    // SAFETY: an open handle, which is never closed here.
+    Ok(ManuallyDrop::new(unsafe { File::from_raw_handle(handle) }))
 }

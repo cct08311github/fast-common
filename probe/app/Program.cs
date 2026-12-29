@@ -13,6 +13,8 @@ internal static class Program
     public static int Main(string[] args)
     {
         if (!OperatingSystem.IsWindows()) return 1;
+        // What is tried outside the container loads libraries too: a failure must not wait for someone to close a message.
+        Attempts.ShowNoErrors();
         switch (args)
         {
             // For the automatic checks: only the first part, written to a file. 0 when both kinds of container hold.

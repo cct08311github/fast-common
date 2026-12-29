@@ -9,7 +9,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use fast_sandbox::{forget, start, Child, Kind, Launch, Step};
-use windows_sys::Win32::Foundation::{GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{
+    GetLastError, SetHandleInformation, ERROR_ALREADY_EXISTS, ERROR_WRITE_PROTECT, HANDLE_FLAG_INHERIT,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -38,6 +40,12 @@ impl Drop for Link {
     fn drop(&mut self) {
         _ = std::fs::remove_dir(&self.0);
     }
+}
+
+/// The tests that open folders take turns: one of them keeps the others out of every folder for a while.
+fn one_folder_test() -> std::sync::MutexGuard<'static, ()> {
+    static FOLDERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The example next to this test program.
@@ -130,13 +138,14 @@ fn it_does_not_get_the_variables_of_the_user() {
     for kind in [Kind::Strict, Kind::Ordinary] {
         let (code, output) = run("Fast.Test.Environment", kind, b"environment\n");
         let output = String::from_utf8(output).unwrap();
-        println!("{output}");
         assert_eq!(code, 0, "{kind:?}");
-        let mut names: Vec<&str> = output.lines().map(|l| l.split_once('=').map_or(l, |(name, _)| name)).collect();
+        // Names only, here and below: the logs of the tests are public, and a value that got through may name the user.
+        let mut names: Vec<&str> = output.lines().map(|l| l.split_once('=').map_or("?", |(name, _)| name)).collect();
         names.sort_unstable_by_key(|name| name.to_ascii_uppercase());
-        assert_eq!(names, ["LOCALAPPDATA", "PATH", "SystemRoot", "TEMP", "TMP", "windir"], "{output}");
+        println!("{kind:?}: {names:?}");
+        assert_eq!(names, ["LOCALAPPDATA", "PATH", "SystemRoot", "TEMP", "TMP", "windir"]);
         // Windows puts the folder of the container in place of what was given.
-        assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{output}");
+        assert!(output.to_ascii_lowercase().contains(r"\packages\fast.test.environment\ac"), "{kind:?}");
     }
 }
 
@@ -341,6 +350,7 @@ fn libraries_for_windows_do_not_load() {
 
 #[test]
 fn a_folder_can_be_opened_for_reading_only() {
+    let _turn = one_folder_test();
     let _forgotten = Forgotten("Fast.Test.Folder");
     let folder = std::env::temp_dir().join(format!("fast-sandbox-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inner")).unwrap();
@@ -372,8 +382,8 @@ fn a_folder_can_be_opened_for_reading_only() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
 
     // While another one is changing the rules of a folder, a start that has nothing to change goes ahead. One that has
-    // waits, and then gives up. The holder is a thread of its own, because the one that holds a mutex gets it again. It
-    // is in this test, as the only one that opens folders when all of them run.
+    // waits, and then gives up. The holder is a thread of its own, because the one that holds a mutex gets it again. The
+    // other tests that open folders wait for this one.
     let fresh = folder.with_extension("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
     let turn: Vec<u16> = format!(r"Global\Fast.Sandbox.Folder.{}", user()).encode_utf16().chain([0]).collect();
@@ -426,6 +436,7 @@ fn a_folder_can_be_opened_for_reading_only() {
 /// program lies there too, as that of a tool on a removable drive does.
 #[test]
 fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
+    let _turn = one_folder_test();
     let Some(place) = std::env::var_os("FAST_SANDBOX_FAT") else {
         // Written past the capture of the tests, so that it is seen when they pass.
         writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_FAT names no folder on a FAT drive").unwrap();
@@ -463,6 +474,30 @@ fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
         ]
     );
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The right cannot be written there, and the reason is not taken for a wrong request. FAST_SANDBOX_READONLY names a
+/// folder on a drive with rules that is protected against writing and has not given the right before.
+#[test]
+fn a_folder_on_a_drive_that_cannot_be_written_says_so() {
+    let _turn = one_folder_test();
+    let Some(folder) = std::env::var_os("FAST_SANDBOX_READONLY").map(PathBuf::from) else {
+        // Written past the capture of the tests, so that it is seen when they pass.
+        writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_READONLY names no folder").unwrap();
+        return;
+    };
+    let _forgotten = Forgotten("Fast.Test.ReadOnly");
+    let program = child();
+    let launch = Launch {
+        program: &program,
+        container: "Fast.Test.ReadOnly",
+        kind: Kind::Strict,
+        memory: MEMORY,
+        folder: Some(&folder),
+    };
+    let failure = start(&launch).err().expect("started");
+    println!("{failure}");
+    assert_eq!((failure.step, failure.code), (Step::Folder, ERROR_WRITE_PROTECT));
 }
 
 fn closed_mutex(name: &[u16]) -> OwnedHandle {

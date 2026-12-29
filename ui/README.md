@@ -22,8 +22,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   target. Draw with `renderer.draw(&target, &shapes)` between `BeginDraw` and `EndDraw`.
 - Mouse: `Move`, `Down`, `Up`, `Leave`, and `DoubleClick` (the window class needs `CS_DBLCLKS`). Keep the capture
   from press to release.
-- Wheel: `Event::Wheel` is `GET_WHEEL_DELTA_WPARAM / 120`, positive towards the start as in Windows. Set each list's
-  `wheel` to `d2d::wheel_step()`.
+- Wheel: `Event::Wheel` is `GET_WHEEL_DELTA_WPARAM` divided by 120.0, not as whole numbers, positive towards the
+  start as in Windows. Set each list's `wheel` to `d2d::wheel_step()`.
 - Focus: keep one focus order (`next_focus`) and set each widget's `focus`. Buttons take Enter and Space only while
   focused. A held key repeats: pass on no repeat of Enter or Space that would press a button. Offer a shortcut for a
   toast's action and call `take_action`.
@@ -36,10 +36,13 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   nothing and is not kept. A mouse press likewise does nothing unless the last painting showed that item (or the empty
   list's button) there, as after new data, a scroll, a move or `reset`, on the press and on the release. A painting
   counts for the selected row also where that row is scrolled out of view, so Enter then opens an item that replaced it
-  there. While a list has no room for a row, its scroll position is kept.
+  there: never bind what cannot be undone, such as deleting or overwriting, straight to Enter. `row_at` says which row
+  lies there, whether it has been painted or not: a context menu names the item it was opened for, keeps its id, and
+  checks before it acts that the item is still there. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed, also after `reset`; only
-  where the first press was refused, its item not drawn yet, is it a press of its own. If you close the panel on a
-  click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**.
+  where the first press picked nothing, as on an item not drawn yet or on a list still empty, is it a press of its
+  own. If you close the panel on a click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**. Call
+  `appear` each time the panel comes on screen, so that a press from before does not count.
 - Text field: put the EDIT control on `edit_rect()` while `editing()`, style it with `renderer.edit_style`. The field
   never needs the content: set `filled`, and optionally `shown` or `masked`.
 - On top: what happens over a toast or an open command list is for nothing below it; give what is below
@@ -101,7 +104,7 @@ IME.with(|i| i.place(hwnd, caret_rect));   // after every drawing
 // the result arrives during the call and belongs to the document still shown.
 let how = IME.with(|i| i.commit(hwnd));
 if !IME.with(Ime::composing) { /* drop the composed text still shown */ }
-if how == Finish::GivenUp { /* the result may come late, for this document */ }
+if how == Finish::GivenUp { /* the result may come late, for this document: keep it noted until the next composition begins, also when a later call says Ended */ }
 
 // A password field takes the keyboard.
 if !IME.with(|i| i.disable(hwnd)) { /* accept no input in the field */ }

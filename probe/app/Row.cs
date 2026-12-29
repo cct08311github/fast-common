@@ -7,8 +7,6 @@ using Fast.Look;
 
 namespace Fast.Probe;
 
-internal enum Mark { Waiting, Good, Unclear, Bad }
-
 /// <summary>One of the five questions: what to do on the left, what came of it below.</summary>
 internal sealed class Row : Border
 {

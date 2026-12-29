@@ -167,7 +167,8 @@ impl Line {
 
 /// The name of the part and the path within its `src`, or else only the name of the file. A path into a package of
 /// others begins with folders of the computer that built the program, which nobody needs to know. Nor may the folder of
-/// a person be taken for a part.
+/// a person be taken for a part. A full path that Cargo or the compiler did not make may have its last `src` far above
+/// the file, so there only a file directly in it keeps its part.
 fn short(path: &str) -> (&str, &str) {
     let is_slash = |c: char| c == '/' || c == '\\';
     let whole = path.trim_end_matches(is_slash);
@@ -180,7 +181,11 @@ fn short(path: &str) -> (&str, &str) {
             let mut folders = before.rsplit(is_slash).filter(|folder| !folder.is_empty());
             let part = folders.next().unwrap_or_default();
             let above = folders.next().unwrap_or_default();
-            if is_absolute && ["home", "users"].iter().any(|all| above.eq_ignore_ascii_case(all)) {
+            let is_deeper = || after.split(is_slash).filter(|piece| !piece.is_empty()).nth(1).is_some();
+            if is_absolute
+                && (["home", "users"].iter().any(|all| above.eq_ignore_ascii_case(all))
+                    || is_deeper() && !is_of_cargo(before))
+            {
                 break;
             }
             // A drive or nothing at all is no name.
@@ -190,6 +195,19 @@ fn short(path: &str) -> (&str, &str) {
         }
     }
     (whole.rsplit(is_slash).next().unwrap_or_default(), "")
+}
+
+/// Whether these folders of a full path are ones of a package that Cargo keeps for others, or ones that the compiler names
+/// its own library by. Below them, the last `src` of a path is that of a package. Cargo has at least two folders between
+/// its own and that `src`.
+fn is_of_cargo(folders: &str) -> bool {
+    let mut names = folders.split(['/', '\\']).filter(|name| !name.is_empty());
+    if folders.starts_with('/') && names.clone().next() == Some("rustc") {
+        return true;
+    }
+    let mut above = "";
+    names.any(|name| matches!((std::mem::replace(&mut above, name), name), ("registry", "src") | ("git", "checkouts")))
+        && names.nth(1).is_some()
 }
 
 #[cfg(test)]
@@ -249,6 +267,18 @@ mod tests {
         assert_eq!(place(r"C:\Users\someone\src\win\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place(r"d:\USERS\someone\src\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place("/home/someone/app/src/main.rs"), " at=app/main.rs:12\n");
+        // The file is not in the `src` of its package, and one further up holds the folders of a person.
+        assert_eq!(place("/work/src/someone/tool/made.rs"), " at=made.rs:12\n");
+        assert_eq!(place(r"D:\x\src\someone\tool\lib\made.rs"), " at=made.rs:12\n");
+        assert_eq!(place("/x/src/someone/registry/made.rs"), " at=made.rs:12\n");
+        // Folders named as those of Cargo, without the two that it has below them.
+        assert_eq!(place(r"D:\git\checkouts\src\someone\tool\made.rs"), " at=made.rs:12\n");
+        assert_eq!(place("/d/git/checkouts/src/someone/tool/made.rs"), " at=made.rs:12\n");
+        assert_eq!(place("/d/registry/src/one/src/someone/tool/made.rs"), " at=made.rs:12\n");
+        // Modules of a package of others keep their place.
+        assert_eq!(place(r"D:\c\registry\src\index-1\aes-0.9.4\src\a\b.rs"), " at=aes-0.9.4/a/b.rs:12\n");
+        assert_eq!(place("/c/git/checkouts/common-1f/e4/ui/src/a/b.rs"), " at=ui/a/b.rs:12\n");
+        assert_eq!(place("/rustc/3acc79c0c/library/std/src/sys/b.rs"), " at=std/sys/b.rs:12\n");
         assert_eq!(place("/home//someone/src/main.rs"), " at=main.rs:12\n");
         assert_eq!(place(r"C:\Users\\someone\src\frame.rs"), " at=frame.rs:12\n");
         assert_eq!(place("src/main.rs"), " at=main.rs:12\n");

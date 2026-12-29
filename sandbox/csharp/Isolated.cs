@@ -52,6 +52,8 @@ public sealed partial class Isolated : IDisposable
     private readonly SafeWaitHandle _process;
     private readonly SafeFileHandle _job;
     private readonly FileStream _input, _output;
+    // The first Exchange closes the input, so there is nothing that another one could send.
+    private int _exchanged;
 
     private Isolated(in Started started)
     {
@@ -64,7 +66,7 @@ public sealed partial class Isolated : IDisposable
     /// <param name="program">The full path. It gets no arguments; what to do comes through its input.</param>
     /// <param name="container">The name of the container, with a letter or digit at both ends; case does not matter. One program at a time runs in it for each user; starting a second one fails with ERROR_BUSY (170).</param>
     /// <param name="memory">The most memory it may use, in bytes.</param>
-    /// <param name="folder">The folder on this computer with the libraries and data that belong to it. Everything in it can be read from this container from now on. Only a drive that keeps rules about who may read, as NTFS and ReFS do, can be given that right. On FAT32 or exFAT a <see cref="ContainerKind.Strict"/> start with a folder fails at <see cref="StartStep.Folder"/> with ERROR_NOT_SUPPORTED (50), and the user has to put the tool on an NTFS drive. An <see cref="ContainerKind.Ordinary"/> one goes ahead, as its program reads there without the right: also files on that drive that nobody has given it, which is one more reason to use the strict kind.</param>
+    /// <param name="folder">The folder on this computer with the libraries and data that belong to it. Everything in it can be read from this container from now on. Only a drive that keeps rules about who may read, as NTFS and ReFS do, can be given that right. On FAT32 or exFAT a <see cref="ContainerKind.Strict"/> start with a folder fails at <see cref="StartStep.Folder"/> with ERROR_NOT_SUPPORTED (50), and the user has to put the tool on an NTFS drive. An <see cref="ContainerKind.Ordinary"/> one goes ahead, as its program reads there without the right: also files on that drive that nobody has given it, which is one more reason to use the strict kind. The right is inherited from the folder: a file that is moved in later keeps the rules it had, and what has inheritance switched off has its own, so the program may not be able to read these although the start succeeds. A folder without a list of rules (a NULL DACL) fails at <see cref="StartStep.Folder"/> with ERROR_INVALID_ACL (1336).</param>
     public static unsafe Isolated Start(string program, string container, ContainerKind kind, long memory, string? folder = null)
     {
         // A negative number would become a very large one.
@@ -76,7 +78,7 @@ public sealed partial class Isolated : IDisposable
         return step == 0 ? new Isolated(started) : throw new IsolationException((StartStep)step, (int)started.Code);
     }
 
-    /// <summary>Deletes the folder and the registry key that Windows has made for a container. No program may run in it.</summary>
+    /// <summary>Deletes the folder and the registry key that Windows has made for a container. No program may run in it. The right to read a folder that a start has named stays with that folder.</summary>
     public static unsafe bool Forget(string container)
     {
         fixed (char* name = container) return fast_sandbox_forget(name, (nuint)container.Length) == 0;
@@ -86,10 +88,13 @@ public sealed partial class Isolated : IDisposable
     /// Sends the input and collects the output at the same time; one after the other, both programs could wait for each
     /// other for ever. The program is ended when it takes too long, puts out more than <paramref name="most"/> bytes or
     /// its output cannot be read, and the outcome has no exit code then, also when the program was already at its end.
+    /// It closes the input: a second call of either Exchange fails with <see cref="InvalidOperationException"/>.
     /// </summary>
     public async Task<Outcome> Exchange(ReadOnlyMemory<byte> input, int most, TimeSpan limit, CancellationToken stop = default)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(most);
         Check(limit);
+        Once();
         using var clock = CancellationTokenSource.CreateLinkedTokenSource(stop);
         clock.CancelAfter(limit);
         // Reading and writing a pipe cannot be called off, but both return at once when the program is gone.
@@ -106,6 +111,8 @@ public sealed partial class Isolated : IDisposable
         await both.ConfigureAwait(false);
         stop.ThrowIfCancellationRequested();
         var code = !await receiving.ConfigureAwait(false) ? null : await Task.Run(ExitCode, CancellationToken.None).ConfigureAwait(false);
+        // Without an exit code it may still run, with its output closed.
+        if (code is null) End();
         stop.ThrowIfCancellationRequested();
         // Asked after the wait: a program that is ended during it has an exit code as well.
         return new(Copy(output), clock.IsCancellationRequested ? null : code);
@@ -115,10 +122,12 @@ public sealed partial class Isolated : IDisposable
     /// Sends the input while <paramref name="take"/> reads the output, for an output that is too large to be kept. The second
     /// argument gives the exit code, or null when the program still runs, and is to be asked after the end of the output. When
     /// it takes too long the program is ended, so the output stops early, and the result is null whatever was made of it.
+    /// Like the other Exchange it works once.
     /// </summary>
     public async Task<T?> Exchange<T>(ReadOnlyMemory<byte> input, Func<Stream, Func<uint?>, T?> take, TimeSpan limit, CancellationToken stop = default) where T : class
     {
         Check(limit);
+        Once();
         var sending = Task.Run(() => Send(input), CancellationToken.None);
         try { return await Talk((_, output) => take(output, ExitCode), limit, stop).ConfigureAwait(false); }
         finally
@@ -172,17 +181,21 @@ public sealed partial class Isolated : IDisposable
 
     /// <summary>Sends the parts of one question and returns its answer, which has its length in front as 32 bits.</summary>
     /// <param name="question">Nothing to wait for what the program says by itself when it is ready.</param>
-    public Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default) => Talk((input, output) =>
+    public Task<byte[]?> Ask(IReadOnlyList<ReadOnlyMemory<byte>> question, int most, TimeSpan limit, CancellationToken stop = default)
     {
-        foreach (var part in question) input.Write(part.Span);
-        var head = new byte[4];
-        output.ReadExactly(head);
-        var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
-        if (length > most) return null;
-        var answer = new byte[length];
-        output.ReadExactly(answer);
-        return answer;
-    }, limit, stop);
+        ArgumentOutOfRangeException.ThrowIfNegative(most);
+        return Talk((input, output) =>
+        {
+            foreach (var part in question) input.Write(part.Span);
+            var head = new byte[4];
+            output.ReadExactly(head);
+            var length = BinaryPrimitives.ReadUInt32LittleEndian(head);
+            if (length > most) return null;
+            var answer = new byte[length];
+            output.ReadExactly(answer);
+            return answer;
+        }, limit, stop);
+    }
 
     /// <summary>
     /// Waits for work on the pipes until the clock ends the program, and after that only for <see cref="Grace"/>: even a
@@ -195,6 +208,14 @@ public sealed partial class Isolated : IDisposable
         if (await Task.WhenAny(work, Task.Delay(Timeout.InfiniteTimeSpan, clock)).ConfigureAwait(false) != work)
             await Task.WhenAny(work, Task.Delay(Grace, CancellationToken.None)).ConfigureAwait(false);
         return work.IsCompleted;
+    }
+
+    private void Once()
+    {
+        ObjectDisposedException.ThrowIf(_job is { IsClosed: true }, this);
+        // A callback of Talk may have closed the input, and then nothing could be sent either.
+        if (Interlocked.Exchange(ref _exchanged, 1) != 0 || _input is { CanWrite: false })
+            throw new InvalidOperationException("The input has been sent or closed already.");
     }
 
     /// <summary>A time that the timers cannot take would be read as another one, or as no limit at all.</summary>
@@ -227,6 +248,8 @@ public sealed partial class Isolated : IDisposable
         {
             // The program ended before it had read everything. Its exit code says whether that is a failure.
         }
+        // Disposed of after the time was up, while this still waited to run. Nobody may be left to see what it throws.
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>False when not all of the output was taken: there was more than <paramref name="most"/>, or reading failed.</summary>
@@ -331,7 +354,7 @@ public sealed partial class Isolated : IDisposable
     private static unsafe partial uint fast_sandbox_start_2(char* program, nuint programLength, char* container, nuint containerLength, uint kind, nuint memory, char* folder, nuint folderLength, Started* started);
     [LibraryImport("fast_sandbox")]
     private static unsafe partial uint fast_sandbox_forget(char* container, nuint containerLength);
-    [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
-    [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
-    [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);
 }

@@ -7,6 +7,7 @@ only the rule and the place, because its own output may be public too.
 """
 
 import argparse
+import array
 import bisect
 import codecs
 import fnmatch
@@ -56,11 +57,22 @@ KEY_FORMS = "|".join(
     )
 )
 
-# What may stand before a path from the root: no letter of a longer path or of a web address. A compiler's option
-# of one letter and the name of this machine are not part of one.
-BEFORE_A_ROOT = (
-    r"(?:(?<![A-Za-z0-9_.])|(?<=-[A-Za-z])(?<![^\s\"'`=,]-[A-Za-z])|(?<=file://localhost))"
-)
+# A compiler's option of one letter, -isystem, -iquote or -idirafter, also inside brackets or a list with `;`.
+# What follows it is not part of its name. A written line end or tab may stand right before it.
+OPTION = "(?:" + "|".join(
+    rf"(?<={name})(?:(?<![^\s\"'`=,;(\[{{]{name})|(?<=\\[ntr]{name}))"
+    for name in ("-[A-Za-z]", "-isystem", "-iquote", "-idirafter")
+) + ")"
+# What may stand before a path from the root: no letter of a longer path or of a web address. Such an option and the
+# name of this machine are not part of one.
+# What follows begins with a slash or a backslash. Asked for first, so that the rest is tried at few places.
+BEFORE_A_ROOT = rf"(?=[/\\])(?:(?<![A-Za-z0-9_.])|{OPTION}|(?<=file://localhost))"
+# Slashes may be written with backslashes before them, as JSON does. The boundary then stands before those, so that
+# a web address written that way is left alone.
+ESCAPED_ROOT = BEFORE_A_ROOT + r"(?<!\\)"
+ESCAPED = r"\\{1,8}/"
+# Between the folders of a path with a drive letter.
+BETWEEN = r"(?:\\{1,8}|\\{0,8}/)"
 
 RULES = {
     "secret": re.compile(KEY_FORMS),
@@ -75,13 +87,18 @@ RULES = {
     # A user name may be in any language. The \b after the names that are fine stays Unicode, so a longer one is not,
     # and neither is one that goes on after a dot or a hyphen.
     "home-folder": re.compile(
-        BEFORE_A_ROOT + r"/(?:Users|home)/(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
-        r"|" + BEFORE_A_ROOT + r"(?:/mnt)?/[a-z]/Users/(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
+        r"(?:" + BEFORE_A_ROOT + r"/(?:Users|home)/|" + ESCAPED_ROOT + ESCAPED + r"(?:Users|home)" + ESCAPED + r")"
+        r"(?!(?:runner|user|x|u|me|name|someone|Shared)\b(?![.-]\w))[^\W_][\w.-]*"
+        r"|(?:" + BEFORE_A_ROOT + r"(?:/mnt)?/[a-z]/Users/|" + ESCAPED_ROOT + r"(?:" + ESCAPED + r"mnt)?" + ESCAPED
+        + r"[a-z]" + ESCAPED + r"Users" + ESCAPED + r")"
+        r"(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\W_][\w.-]*"
         # As macOS writes it, it may follow anything, as a linker's option does. Check.text leaves out web addresses.
         r"|(?-i:/Volumes/)[^\W_][\w.-]*"
         # In other letters, the boundary leaves the path of a web address alone.
         r"|(?<![A-Za-z0-9_.-])/Volumes/[^\W_][\w.-]*"
-        r"|(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\\/\s\"'`<>|*?{}$%]+",
+        # The letter of a written line end or tab may stand right before the drive.
+        r"|(?=[A-Za-z]:)(?:(?<![A-Za-z0-9])|(?<=\\[ntr])|" + OPTION + r")[A-Za-z]:" + BETWEEN + r"Users" + BETWEEN
+        + r"(?!(?:Public|Private|Default|runneradmin|user|x|me|name|someone)\b(?![.-]\w))[^\\/\s\"'`<>|*?{}$%]+",
         re.I,
     ),
     "project-link": re.compile(r"claude\.ai/(?:code/)?(?:project|chat|share)/", re.I),
@@ -121,13 +138,24 @@ XML_PARTS = (".xml", ".rels", ".vml", ".psmdcp")
 # One attribute of a tag. Only from where its name begins, so that a long word takes no longer.
 NAMED_ATTRIBUTE = re.compile(r"""(?<![\w:.-])([\w:.-]+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 AUTHOR_ATTRIBUTE = re.compile(r"(?:^|[:.-])(?:author|userName)$", re.I)
-# The people of comments, in Excel and PowerPoint, and those who share an Excel workbook.
-PERSON_TAG = re.compile(r"<(?:[\w.-]+:)?(?:person|cmAuthor|author|userInfo)\s", re.I)
+# The people of comments, in Excel, PowerPoint and Visio, those who share an Excel workbook and those with views in it.
+PERSON_TAG = re.compile(r"<(?:[\w.-]+:)?(?:person|cmAuthor|author|userInfo|customWorkbookView|AuthorEntry)\s", re.I)
 ATTRIBUTE = re.compile(r"""\s(?!xmlns)[\w:.-]+\s*=\s*(?:"([^"<]*)"|'([^'<]*)')""")
 # Every repeat has a bound, so that no file takes long. The end is not asked for: a longer author is one as well.
 PDF_PERSON = re.compile(
     rb"/Author\s{0,100}(?:(\()|<([0-9A-Fa-f\s]{1,4000}))"
     rb"|<dc:creator(?:\s[^<>]{0,500})?>\s*(?:<rdf:\w{1,20}(?:\s[^<>]{0,500})?>\s*){0,5}([^<\s][^<]{0,999})", re.S
+)
+# The names that XMP lists for a creator: every item, up to where the element ends.
+PDF_XMP = re.compile(
+    rb"<(/?)dc:creator(?:\s[^<>]{0,500}?)?(/?)>|<rdf:li(?:\s[^<>]{0,500})?(?<!/)>\s*([^<\s][^<]{0,999})", re.S
+)
+PDF_HEADER = re.compile(rb"%PDF-\d")
+# How pictures and packed files begin. A small one may by chance read as text.
+PICTURE_OR_PACKED = re.compile(
+    rb"\x89PNG\r\n|\xff\xd8\xff|GIF8[79]a|BM.{4}\0\0\0\0|II\*\0|MM\0\*|RIFF.{4}WEBP|\0\0\x01\0"
+    rb"|PK\x03\x04|PK\x05\x06|\x1f\x8b\x08|7z\xbc\xaf\x27\x1c|Rar!\x1a\x07|\xfd7zXZ\0|BZh[1-9]1AY&SY|\x28\xb5\x2f\xfd|MSCF\0\0\0\0",
+    re.S,
 )
 # What may open or close a string of a PDF, or is escaped in it.
 PDF_PARENTHESIS = re.compile(rb"\\.|[()]", re.S)
@@ -154,6 +182,70 @@ ESCAPE = re.compile(
 # A line end, a tab or a return written as an escape, also one escaped again. Read from its first backslash only,
 # so that a long row of them takes no longer.
 SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
+
+
+# The control codes of a terminal, with the escape as it is or written out: the sequences that begin `ESC [`, with
+# colours among them, the choice of a character set and `ESC ]` up to what ends it. No part may be the `\`, `%` or
+# `&` that begins another way of writing a character.
+def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+", slashes=("", ""), titles=True, end=""):
+    """The pattern, for an escape that stands as one of `bare` or as backslashes and one of `written`."""
+    title = (
+        rf"|\]{inside}{{0,2000}}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007{end})"
+        # No backslash may follow what ends it, as that one could no longer begin a code.
+        rf"|(?:(?:{bare})\\{slashes[0]}|(?<!\\)\\+{written}\\\\{slashes[1]})(?!\\))"
+    )
+    return rf"(?:{bare}|{before}{written})(?:\[[0-?]{{0,40}}[ -$'-/]{{0,4}}[@-\[\]-~]|[()][AB0]{title if titles else ''})"
+
+
+USUAL_ESCAPE = (r"\x1b", r"(?:x1[bB]|u001[bB]|033|e)")
+# As other tools write it: `cat -v`, pytest, printf and the shell among them.
+OTHER_ESCAPE = (r"\x1b|\^\[|#x1[bB]", r"(?:x1[bB]|u001[bB]|0?33|[eE])")
+OTHER_SIGN = re.compile(r"\^\[|#x1[bB]|\\(?:33|E)")
+CODE = control_code(*USUAL_ESCAPE)
+# A written code that takes only the last backslash before it. Those before may be the slashes of a path.
+LAST_CODE = control_code(*USUAL_ESCAPE, before=r"\\")
+# Text within `ESC ]` ends where the next one begins, so that openings without an end take no longer.
+OTHER_INSIDE = r"(?:(?!\^\[\]|#x1[bB]\])[^\x07\x1b\\\n])"
+OTHER_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE)
+OTHER_LAST_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE, before=r"\\")
+# Once more for the text within `ESC ]`, which may end in further ways: `ESC` written `\u{1b}`, the backslash of
+# `ESC \\` twice or, behind an escape that is written out, once, and `^[\\` before what reads like another end.
+TITLE_ESCAPE = (OTHER_ESCAPE[0], r"(?:x1[bB]|u001[bB]|u\{0{0,4}1[bB]\}|0?33|[eE])")
+TITLE_SIGN = re.compile(rf"(?:{OTHER_ESCAPE[0]}|\\{TITLE_ESCAPE[1]})\]")
+TITLE_INSIDE = r"(?:(?!\^\[[\]\\]|#x1[bB][\]\\])[^\x07\x1b\\\n])"
+TITLE_SLASHES = (r"{1,2}", r"?")
+TITLE_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, slashes=TITLE_SLASHES, end=r"|u\{0{0,5}7\}")
+TITLE_LAST_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, before=r"\\", slashes=TITLE_SLASHES, end=r"|u\{0{0,5}7\}")
+# One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
+TRAIL = "%[89ABab][0-9A-Fa-f]"
+PERCENT = (
+    rf"%[0-7][0-9A-Fa-f]|%[CDcd][0-9A-Fa-f]{TRAIL}|%[Ee][0-9A-Fa-f](?:{TRAIL}){{2}}|%[Ff][0-4](?:{TRAIL}){{3}}"
+)
+# Everything that may hide a thing or join what stands before it. The second one takes out written line ends and tabs
+# as well, which also cuts a path written with backslashes, so both are searched.
+SPACES = re.compile(rf"(?P<space>{SPACE_ESCAPE.pattern})")
+
+
+class Codes:
+    """What finds the control codes of one kind, alone and along with everything else that may hide a thing."""
+
+    def __init__(self, code, last):
+        self.alone = re.compile(rf"(?P<code>{code})")
+        self.hidden = re.compile(rf"(?P<code>{code})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
+        self.and_spaces = re.compile(rf"{SPACES.pattern}|{self.hidden.pattern}")
+        self.but_backslashes = re.compile(rf"(?P<code>{last})|(?P<percent>{PERCENT})|{ESCAPE.pattern}")
+
+
+USUAL = Codes(CODE, LAST_CODE)
+# Read besides the usual ones, never instead: `^[` is common in expressions, where it begins no code.
+OTHER = Codes(OTHER_CODE, OTHER_LAST_CODE)
+TITLE = Codes(TITLE_CODE, TITLE_LAST_CODE)
+# And with titles left as they are: what ends one may take the backslash of the code that follows.
+NOT_TITLES = Codes(
+    control_code(*TITLE_ESCAPE, titles=False), control_code(*TITLE_ESCAPE, before=r"\\", titles=False)
+)
+# Without the control codes, as what looks like one may be the beginning of a thing.
+NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
 
 
 class Git:
@@ -209,17 +301,23 @@ class Allowed:
 
     def __init__(self, text=""):
         self.reviewed, self.lines = [], []
-        for number, line in enumerate(text.splitlines(), 1):
+        # Some editors begin a file with a mark.
+        for number, line in enumerate(text.removeprefix("\ufeff").splitlines(), 1):
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
             parts = line.split(None, 2)
+            wrong = f"public-check: {ALLOW_FILE} line {number} is not understood"
             if parts[0] == "reviewed" and len(parts) == 2 and re.fullmatch(r"[0-9a-f]{40}", parts[1]):
                 self.reviewed.append(parts[1])
             elif len(parts) == 3 and (parts[0] in RULES or parts[0] in ("email", "author", "file-name")):
-                self.lines.append((parts[0], parts[1], re.compile(parts[2])))
+                try:
+                    self.lines.append((parts[0], parts[1], re.compile(parts[2])))
+                except (re.error, OverflowError, RecursionError):
+                    # Without the traceback, which would show the line.
+                    raise SystemExit(wrong) from None
             else:
-                raise SystemExit(f"public-check: {ALLOW_FILE} line {number} is not understood")
+                raise SystemExit(wrong)
 
     def __call__(self, rule, path, found):
         return any(
@@ -252,8 +350,9 @@ def read_terms(git):
         else:
             beside = (place / "private-terms.txt" for place in places_of_terms(git))
             file = next((file for file in beside if file.is_file()), None)
-        text = file.read_text("utf-8-sig") if file else ""
-    terms = [line.strip() for line in text.splitlines()]
+        text = file.read_text("utf-8") if file else ""
+    # Some editors and shells put a mark before the text, and it would be a part of the first term.
+    terms = [line.strip() for line in text.lstrip("\ufeff").splitlines()]
     return [term for term in terms if term and not term.startswith("#")]
 
 
@@ -266,7 +365,8 @@ def term_pattern(term):
     pattern = spelled(term)
     # A short Latin name must not match inside another word; Chinese has no word boundaries.
     before, after = r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])"
-    if len(term) > 3:
+    # Digits alone turn up by chance inside hashes, and a private term has no exception.
+    if len(term) > 3 and not "".join(term.split()).isdigit():
         # Names in programs join words: someAcmeClient, ACMEClient. Three letters would be found in any long key.
         # A number beside a name is not part of it either: 2acme, ACME2, Acme1Client.
         before = rf"(?:{before}|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[0-9])(?=[a-z])|(?<=[A-Za-z])(?=[0-9])))"
@@ -309,21 +409,51 @@ class Check:
 
             return found
 
-        def allowed(rule, what):
-            return self.allowed(rule, path, what)
+        # Where the exceptions held in the text as it stands, by rule and from left to right.
+        held = {}
+
+        def allowed(rule, match):
+            fine = self.allowed(rule, path, match[0])
+            if fine:
+                held.setdefault(rule, []).append(match.span())
+            return fine
 
         self.search(text, binary, lines_of(text), allowed)
-        # Escapes hide a word, or their letter joins what follows. Restoring them keeps every line in its place.
-        if not binary and ("\\" in text or "&#" in text):
-            plain = ESCAPE.sub(restored, text)
+        # A control code, a percent sign or an escape hides a word, or its letter joins what follows.
+        if not binary and any(sign in text for sign in ("\\", "&#", "%", "\x1b", "^[", "#x1")):
+            # Found once and only when asked for, as one address may hold very many paths.
+            done, webs, percents, escapes = {text}, None, None, None
+            for form, where in restored_forms(text):
+                if form in done:
+                    continue
+                done.add(form)
 
-            def allowed_restored(rule, what):
-                # An exception may have been written for what the escape's letter is read as a part of.
-                return allowed(rule, what) or any(allowed(rule, c + what) and f"\\{c}{what}" in text for c in "ntr")
+                def allowed_restored(rule, match, where=where):
+                    nonlocal webs, percents, escapes
+                    if self.allowed(rule, path, match[0]):
+                        return True
+                    start, end = where(match.start())[0], where(match.end() - 1)[1]
+                    # An exception may have been written for what stands at this very place.
+                    spans = held.get(rule, [])
+                    before = bisect.bisect_right(spans, (start, len(text))) - 1
+                    if before >= 0 and end <= spans[before][1]:
+                        return True
+                    # In the path of a web address, slashes written with percent signs are its own, like any other.
+                    if rule != "home-folder" or not match[0].lstrip("\\").startswith("/"):
+                        return False
+                    webs = web_paths(text) if webs is None else webs
+                    before = bisect.bisect_right(webs, (start, len(text))) - 1
+                    if before < 0 or start >= webs[before][1]:
+                        return False
+                    # Only percent signs belong to an address. A character written any other way is read as it is.
+                    if percents is None:
+                        percents = array.array("q", (sign.start() for sign in re.finditer("%", text)))
+                        escapes = array.array("q", (escape.end() for escape in ESCAPE.finditer(text)))
+                    at = webs[before][0]
+                    sign, escape = bisect.bisect_left(percents, at), bisect.bisect_right(escapes, at)
+                    return sign < len(percents) and percents[sign] < end and (escape == len(escapes) or escapes[escape] > end)
 
-            for form in dict.fromkeys((plain, SPACE_ESCAPE.sub(" ", plain))):
-                if form != text:
-                    self.search(form, binary, lines_of(form), allowed_restored)
+                self.search(form, binary, lines_of(form), allowed_restored)
         return hit
 
     def search(self, text, binary, found, allowed):
@@ -335,7 +465,7 @@ class Check:
                     before = bisect.bisect_right(webs, (match.start(),)) - 1
                     if before >= 0 and match.start() < webs[before][1]:
                         continue
-                if not allowed(rule, match[0]):
+                if not allowed(rule, match):
                     found(rule, match.start())
         # Compressed bytes look like short words and addresses now and then.
         if not binary:
@@ -345,7 +475,7 @@ class Check:
     def addresses(self, text, found, allowed):
         for match in EMAIL.finditer(text):
             fine = RESERVED_HOST.search(match[1]) or NOT_A_PERSON.search(match[0]) or COMMIT_EMAIL.fullmatch(match[0])
-            if not fine and not allowed("email", match[0]):
+            if not fine and not allowed("email", match):
                 found("email", match.start())
 
     def words(self, text, binary, found):
@@ -383,25 +513,29 @@ class Check:
             return self.office(content, path, shown)
         texts, binary = decoded(content)
         # Readers accept some bytes before the mark of a PDF.
-        pdf = content.find(b"%PDF", 0, 1024) >= 0
+        # What only begins with %PDF is read as a PDF too, and as the text it may be.
+        pdf = PDF_HEADER.search(content, 0, 1024) or content.startswith(b"%PDF")
         marked = content.startswith(tuple(mark for mark, _ in MARKS))
         if pdf:
             for match in PDF_PERSON.finditer(content):
                 if match[1]:
                     raw = pdf_string(content, match.end(1))
+                    # A tool may write its name in parentheses, which are then escaped.
+                    if TOOL_AUTHOR.match(pdf_name(raw).replace("\\(", "(").replace("\\)", ")").strip()):
+                        continue
                 else:
                     raw = match[3] or bytes.fromhex((digits := "".join(match[2].decode().split())) + "0" * (len(digits) % 2))
-                if raw[:2] in (b"\xfe\xff", b"\xff\xfe"):
-                    name = raw.decode("utf-16", "replace")
-                else:
-                    # XML and many programs write UTF-8; any bytes can be read as Latin-1.
-                    name = strictly(raw, "utf-8-sig")
-                    name = raw.decode("latin-1") if name is None else name
-                self.author(name, path, shown)
-        if binary or pdf:
+                self.author(pdf_name(raw), path, shown)
+            listed = False
+            for match in PDF_XMP.finditer(content):
+                if match[3] is None:
+                    listed = not match[1] and not match[2]
+                elif listed:
+                    self.author(pdf_name(match[3]), path, shown)
+        if pdf or to_look_at(content, texts, binary):
             self.unseen.append(shown)
         # A text may only name the format, so only a file that begins as a PDF does is not searched for addresses.
-        binary = binary or content.startswith(b"%PDF")
+        binary = binary or bool(PDF_HEADER.match(content))
         for number, text in enumerate(texts):
             # What a mark says is text, even when not all of it fits.
             self.text(text, path, shown, binary and not (marked and number == 0))
@@ -437,11 +571,12 @@ class Check:
                         continue
                     # Pictures, and whole files inside this one.
                     self.file(content, inside, place)
-                    # XML under another ending is read as XML as well.
+                    # XML under another ending is read as XML as well. Its exceptions go by its own path, so its own
+                    # place is printed.
                     texts, binary = decoded(content)
                     for text in () if binary else texts:
                         if text.lstrip("\ufeff \t\r\n").startswith("<"):
-                            self.part(text, inside, shown, place, properties)
+                            self.part(text, inside, place, place, properties)
         except (zipfile.BadZipFile, zlib.error, lzma.LZMAError, NotImplementedError, RuntimeError, EOFError, OSError, ValueError):
             self.report("unreadable", shown)
 
@@ -451,15 +586,18 @@ class Check:
             self.xml(form, path, shown, place, properties)
 
     def xml(self, text, path, shown, place, properties):
-        for pattern in (OFFICE_PERSON, OFFICE_PROPERTY) if properties else (OFFICE_PERSON,):
-            for match in pattern.finditer(text):
-                self.author(html.unescape(next(filter(None, match.groups()))), path, shown)
+        # Taking the tags away takes comments and processing instructions with them, so those are read on their own
+        # too. A name may also stand behind one, or inside one.
+        bodies = dict.fromkeys((text, *asides(text)))
+        for body in bodies:
+            for pattern in (OFFICE_PERSON, OFFICE_PROPERTY) if properties else (OFFICE_PERSON,):
+                for match in pattern.finditer(body):
+                    self.author(html.unescape(next(filter(None, match.groups()))), path, shown)
         for name in attribute_authors(text):
             self.author(html.unescape(name), path, shown)
         # Word splits a sentence over many elements, and cells of a table must not run into one word.
         # A space, not a line end, so that both give a finding the same line.
-        # Taking the tags away takes comments and processing instructions with them, so those are read on their own too.
-        for body in dict.fromkeys((text, *asides(text))):
+        for body in bodies:
             for between in ("", " "):
                 self.text(html.unescape(TAG.sub(between, body)), path, place)
         # Links, names of pictures and the like.
@@ -664,6 +802,124 @@ def restored(escape):
         return escape[0]
     # A line end written as an escape ends no line.
     return " " if code == 10 else chr(code)
+
+
+def unhidden(text, hidden, code=" "):
+    """The text with what `hidden` finds written as the one character it stands for, a control code as `code`, and
+    a function that says where a character of that was in the text. No line ends come or go."""
+    pieces, at, length = [], 0, 0
+    # Where each replacement begins and ends, in the new text and in the old one. Arrays, as there may be very many.
+    begins, ends, froms, tos = (array.array("q") for _ in range(4))
+    for match in hidden.finditer(text):
+        kind = match.lastgroup
+        if kind == "code":
+            plain = code
+        elif kind == "space":
+            plain = " "
+        elif kind == "percent":
+            try:
+                plain = bytes.fromhex(match[0].replace("%", "")).decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            plain = " " if plain in "\r\n" else plain
+        else:
+            plain = restored(ESCAPE.match(match[0]))
+        if plain == match[0]:
+            continue
+        pieces += [text[at : match.start()], plain]
+        length += match.start() - at
+        begins.append(length)
+        length += len(plain)
+        ends.append(length)
+        froms.append(match.start())
+        at = match.end()
+        tos.append(at)
+
+    def where(index):
+        before = bisect.bisect_right(begins, index) - 1
+        if before < 0:
+            return index, index + 1
+        if index < ends[before]:
+            return froms[before], tos[before]
+        start = tos[before] + index - ends[before]
+        return start, start + 1
+
+    pieces.append(text[at:])
+    return "".join(pieces), where
+
+
+def kinds_of(text):
+    """The kinds of control codes to read a text with."""
+    signs = ((OTHER_SIGN, OTHER), (TITLE_SIGN, TITLE), (TITLE_SIGN, NOT_TITLES))
+    return [USUAL, *(codes for sign, codes in signs if sign.search(text))]
+
+
+def restored_forms(text):
+    """Every way in which the text is read besides as it stands, each with its `where`, one at a time."""
+    ways, spacing, coded = [], [], False
+    for codes in kinds_of(text):
+        ways += [(codes.hidden, " "), (codes.and_spaces, " ")]
+        spacing.append(codes.and_spaces)
+        if codes.alone.search(text):
+            coded = True
+            # A colour code may also stand in the middle of a word, as where a search marks what it found.
+            ways += [(codes.hidden, ""), (codes.and_spaces, "")]
+            if "\\" in text:
+                ways.append((codes.but_backslashes, ""))
+    if coded or "%" in text:
+        ways += [(hidden, " ") for hidden in NO_CODES]
+    for hidden, code in ways:
+        form, where = unhidden(text, hidden, code)
+        yield form, where
+        # A backslash may itself have been written another way, so the line ends are taken out once more.
+        if hidden not in spacing and "\\" in form:
+            yield composed(form, where, SPACES)
+    # An escape may itself have been written with percent signs or as a character of markup or program code. Its
+    # control code is seen only after that. A real escape elsewhere in the text says nothing about these.
+    form, where = unhidden(text, NO_CODES[0])
+    if form.count("\x1b") > text.count("\x1b"):
+        for codes in kinds_of(form):
+            for code in (" ", ""):
+                again, within = composed(form, where, codes.alone, code)
+                yield again, within
+                if "\\" in again:
+                    yield composed(again, within, SPACES)
+
+
+def composed(form, where, hidden, code=" "):
+    """What `unhidden` makes of an already restored text, and where its characters were at first."""
+    again, within = unhidden(form, hidden, code)
+
+    def first(index):
+        start, end = within(index)
+        return where(start)[0], where(end - 1)[1]
+
+    return again, first
+
+
+def web_paths(text):
+    """Where the web addresses of a text run, up to what they ask for or to the control code that follows them."""
+    # An escape written with a backslash, or as markup writes it, has ended the address or the path by itself.
+    ends = r"[?#\x1b]|\^\[|%07|%1[bB]"
+    return [(web.start(), web.start() + len(re.split(ends, web[0])[0])) for web in WEB_ADDRESS.finditer(text)]
+
+
+def pdf_name(raw):
+    """What the bytes of a name in a PDF say."""
+    if raw[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        return raw.decode("utf-16", "replace")
+    # XML and many programs write UTF-8; any bytes can be read as Latin-1.
+    name = strictly(raw, "utf-8-sig")
+    return raw.decode("latin-1") if name is None else name
+
+
+def to_look_at(content, texts, binary):
+    """Whether a person has to look at it, because what it shows may not be among its letters."""
+    if binary or PICTURE_OR_PACKED.match(content):
+        return True
+    # A mark may be chance, and then what follows reads as text with many control characters.
+    marked = content.startswith(tuple(mark for mark, _ in MARKS))
+    return marked and len(CONTROL.findall(texts[0])) * 10 > len(texts[0])
 
 
 def decoded(content):
