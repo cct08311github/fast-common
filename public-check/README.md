@@ -68,6 +68,7 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 ## 擋不住的
 
 - 這個檢查防的是不小心推出去。擋得住的是本文逐項列出的寫法；沒有列出的寫法，以及刻意混用兩種以上來隱藏的內容，不保證擋得住，仍要人看。
+- 標題或連結的控制碼插在金鑰、字詞或路徑正中間時，會盡量找，但不保證每種寫法都擋得住。
 - 網址路徑裡的資料夾名稱不當成使用者資料夾，直接寫出或用百分號寫都一樣。
 - Git LFS 只檢查儲存庫裡的指標檔，LFS 的內容不查。
 - 設定 `core.hooksPath` 之後，原本放在 `.git/hooks` 的 hook（包括 Git LFS 的 `pre-push`）不再執行。

@@ -1607,6 +1607,15 @@ class Hidden(unittest.TestCase):
                     text = f"AC{escape}]0;t{escape}\\{rest}"
                     self.assertEqual(self.text(text, terms=["AC" + rest]), {("private-term 1", "a.txt:1")})
 
+    def test_a_title_that_ends_in_a_bell_written_in_braces(self):
+        # The escape written one way and the bell as Rust writes it.
+        for name in ("x1b", "x1B", "u001b", "033", "33", "e", "E"):
+            for bell in ("\\u{7}", "\\u{07}"):
+                for rule, thing, at in (("secret", SAMPLE, 5), ("private-term 1", "ACME", 2)):
+                    with self.subTest(rule, escape=name, bell=bell):
+                        text = f"{thing[:at]}\\{name}]0;t{bell}{thing[at:]}"
+                        self.assertEqual(self.text(text, terms=["ACME"]), {(rule, "a.txt:1")})
+
     def test_the_one_backslash_behind_a_written_escape(self):
         written = ("x1b", "x1B", "u001b", "u{1b}", "033", "33", "e", "E")
         for escape in ("\\" + name for name in written):

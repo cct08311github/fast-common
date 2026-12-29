@@ -187,10 +187,10 @@ SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
 # The control codes of a terminal, with the escape as it is or written out: the sequences that begin `ESC [`, with
 # colours among them, the choice of a character set and `ESC ]` up to what ends it. No part may be the `\`, `%` or
 # `&` that begins another way of writing a character.
-def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+", slashes=("", ""), titles=True):
+def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+", slashes=("", ""), titles=True, end=""):
     """The pattern, for an escape that stands as one of `bare` or as backslashes and one of `written`."""
     title = (
-        rf"|\]{inside}{{0,2000}}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007)"
+        rf"|\]{inside}{{0,2000}}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007{end})"
         # No backslash may follow what ends it, as that one could no longer begin a code.
         rf"|(?:(?:{bare})\\{slashes[0]}|(?<!\\)\\+{written}\\\\{slashes[1]})(?!\\))"
     )
@@ -214,8 +214,8 @@ TITLE_ESCAPE = (OTHER_ESCAPE[0], r"(?:x1[bB]|u001[bB]|u\{0{0,4}1[bB]\}|0?33|[eE]
 TITLE_SIGN = re.compile(rf"(?:{OTHER_ESCAPE[0]}|\\{TITLE_ESCAPE[1]})\]")
 TITLE_INSIDE = r"(?:(?!\^\[[\]\\]|#x1[bB][\]\\])[^\x07\x1b\\\n])"
 TITLE_SLASHES = (r"{1,2}", r"?")
-TITLE_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, slashes=TITLE_SLASHES)
-TITLE_LAST_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, before=r"\\", slashes=TITLE_SLASHES)
+TITLE_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, slashes=TITLE_SLASHES, end=r"|u\{0{0,5}7\}")
+TITLE_LAST_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, before=r"\\", slashes=TITLE_SLASHES, end=r"|u\{0{0,5}7\}")
 # One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
 TRAIL = "%[89ABab][0-9A-Fa-f]"
 PERCENT = (
