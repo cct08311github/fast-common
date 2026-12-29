@@ -15,6 +15,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::{ok, owned, raw};
+use crate::frame;
 
 /// Something that is either set or not, and stays so.
 pub struct Event(OwnedHandle);
@@ -80,8 +81,7 @@ impl Channel {
     }
 
     pub fn send(&self, text: &[u8], until: Until) -> io::Result<()> {
-        let length = u32::try_from(text.len()).map_err(io::Error::other)?;
-        self.write(&length.to_le_bytes(), until)?;
+        self.write(&frame::length_of(text)?, until)?;
         self.write(text, until)
     }
 
@@ -97,21 +97,7 @@ impl Channel {
         until: Until,
         check: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<Option<Vec<u8>>> {
-        const PART: usize = 64 * 1024;
-        let mut length = [0; 4];
-        self.read(&mut length, until)?;
-        let length = u32::from_le_bytes(length) as usize;
-        check()?;
-        if length > most {
-            return Ok(None);
-        }
-        let mut text = Vec::new();
-        while text.len() < length {
-            let old = text.len();
-            text.resize(length.min(old + PART), 0);
-            self.read(&mut text[old..], until)?;
-        }
-        Ok(Some(text))
+        frame::receive(most, |place| self.read(place, until), check)
     }
 
     /// Waits until the other end has closed. What was sent is lost when this end closes first.

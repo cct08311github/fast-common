@@ -24,9 +24,8 @@ public sealed partial class StandardRequest
 
     /// <summary>
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
-    /// to do but to end with the exit code. Call this first when the program starts, before anything has asked for
-    /// standard input, output or error: a writer or handle that was got before must not be used any more. What the C
-    /// runtime has noted of them itself is turned to NUL too.
+    /// to do but to end with the exit code. Call this first when the program starts, before anything has used standard
+    /// input or output. The program has neither from then on, and keeps both handles open until it ends.
     /// </summary>
     public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
         Read(program, offered, Take);
@@ -40,28 +39,16 @@ public sealed partial class StandardRequest
         try
         {
             nint first = take(inputNumber), second = take(outputNumber);
-            // A Console.In or Console.Out that was asked for before holds on to a number that is closed later, so that
-            // reading or writing could meet a file that got the number since.
-            Console.SetIn(TextReader.Null);
-            Console.SetOut(TextWriter.Null);
-            // Before anything can close them.
-            LeaveSharedError(first, second);
-            LeaveRuntimeHandles(first, second);
-            var (input, output) = Owners(first, second);
-            if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
+            if (Kept(first) is not { } input || Kept(second) is not { } output || GetFileType(input) != pipe) return (null, notAsked);
             source = new FileStream(input, FileAccess.Read, 0);
             answers = new FileStream(output, FileAccess.Write, 0);
         }
         // Without a usable standard input and output, nobody has asked and nobody can be answered.
         catch (Exception e) when (e is Win32Exception or IOException or ArgumentException or UnauthorizedAccessException) { return (null, notAsked); }
         var most = offered("capture") ? Format.MostWithCapture : Format.Most;
-        // A caller that does not close its end must not keep this program. The read cannot be called off, and closing
-        // the stream under it could hang: when the time is up, both are left behind and there is only to end.
-        var reading = Task.Run(async () =>
-        {
-            using var stream = source;
-            return await stream.ReceiveAll(most, CancellationToken.None);
-        });
+        // A caller that does not close its end must not keep this program. The read cannot be called off: when the time is
+        // up, it is left behind and there is only to end.
+        var reading = Task.Run(() => source.ReceiveAll(most, CancellationToken.None));
         var left = PipeClient.Exchange - clock.Elapsed;
         byte[]? text;
         try { text = reading.WaitAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero).GetAwaiter().GetResult(); }
@@ -95,18 +82,15 @@ public sealed partial class StandardRequest
     }
 
     /// <summary>
-    /// Closing tells the caller that the answer is complete. A caller that does not read does not keep this program
-    /// longer than an exchange may take.
+    /// Writes the text with its length in front, which tells the caller where it ends. A caller that does not read does
+    /// not keep this program longer than an exchange may take.
     /// </summary>
     private static void Write(FileStream output, byte[] text)
     {
         // The write cannot be called off, so it gets a thread, which is left behind when the time is up.
         var writing = new Thread(() =>
         {
-            try
-            {
-                using (output) output.Write(text);
-            }
+            try { output.Send(text, CancellationToken.None).GetAwaiter().GetResult(); }
             // A caller that is gone does not matter to the window, and nothing may end the program from this thread.
             catch (Exception) { }
         }) { IsBackground = true };
@@ -114,7 +98,7 @@ public sealed partial class StandardRequest
         writing.Join(PipeClient.Exchange);
     }
 
-    /// <summary>Takes standard input or output over: nothing else in this program uses it from now on.</summary>
+    /// <summary>Takes standard input or output over: code that asks for it later is told that there is none.</summary>
     private static nint Take(int number)
     {
         var handle = GetStdHandle(number);
@@ -123,183 +107,20 @@ public sealed partial class StandardRequest
     }
 
     /// <summary>
-    /// A caller may give one handle as standard output, or input, and as standard error. Its number would go to whatever
-    /// is opened after it is closed, and an error message with it, so this program then has no standard error.
+    /// A file for a handle that was taken over, which no program started later gets. It is never closed: C runtimes,
+    /// Console and other libraries in the program note its number by themselves, and once the number of a closed handle
+    /// belongs to a file, what they write would end up in that file. Null when there is no handle.
     /// </summary>
-    private static void LeaveSharedError(nint input, nint output)
+    private static SafeFileHandle? Kept(nint handle)
     {
-        const int errorNumber = -12;
-        var error = GetStdHandle(errorNumber);
-        if (error != input && error != output) return;
-        // There is nothing to do when this fails.
-        _ = SetStdHandle(errorNumber, 0);
-        // A Console.Error that was asked for before holds on to the number.
-        Console.SetError(TextWriter.Null);
-    }
-
-    /// <summary>What it takes to replace a note of one C runtime.</summary>
-    private unsafe struct Runtime
-    {
-        public delegate* unmanaged[Cdecl]<int, nint> GetOsfHandle;
-        public delegate* unmanaged[Cdecl]<byte*, int, int> Open;
-        public delegate* unmanaged[Cdecl]<int, int, int> Dup2;
-        public delegate* unmanaged[Cdecl]<int, int> Close;
-    }
-
-    /// <summary>The C runtime in this module. A module without all four functions is none.</summary>
-    private static unsafe Runtime? In(nint module)
-    {
-        if (!NativeLibrary.TryGetExport(module, "_get_osfhandle", out var get) || !NativeLibrary.TryGetExport(module, "_open", out var open)
-            || !NativeLibrary.TryGetExport(module, "_dup2", out var dup2) || !NativeLibrary.TryGetExport(module, "_close", out var close)) return null;
-        return new Runtime
-        {
-            GetOsfHandle = (delegate* unmanaged[Cdecl]<int, nint>)get,
-            Open = (delegate* unmanaged[Cdecl]<byte*, int, int>)open,
-            Dup2 = (delegate* unmanaged[Cdecl]<int, int, int>)dup2,
-            Close = (delegate* unmanaged[Cdecl]<int, int>)close,
-        };
-    }
-
-    /// <summary>Every module that the process has loaded.</summary>
-    private static unsafe nint[] Modules()
-    {
-        const nint thisProcess = -1;
-        var modules = new nint[256];
-        while (true)
-        {
-            var size = (uint)(modules.Length * sizeof(nint));
-            uint needed;
-            fixed (nint* list = modules)
-                if (K32EnumProcessModules(thisProcess, list, size, out needed) == 0) throw new Win32Exception();
-            var count = (int)(needed / (uint)sizeof(nint));
-            if (needed <= size) return modules[..count];
-            // Far more than any process has.
-            if (count > 1 << 16) throw new Win32Exception();
-            // Another thread can load some in between.
-            modules = new nint[count + 64];
-        }
-    }
-
-    /// <summary>Puts NUL where this C runtime notes one of the two handles, and says whether it did.</summary>
-    private static unsafe bool Turn(Runtime runtime, nint input, nint output)
-    {
-        var turned = false;
-        for (var number = 0; number < 3; number++)
-        {
-            var handle = runtime.GetOsfHandle(number);
-            // -2 stands for none.
-            if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
-            TurnToNul(runtime, number, handle);
-            turned = true;
-        }
-        return turned;
-    }
-
-    /// <summary>STARTUPINFOW.</summary>
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct StartupInfo
-    {
-        public uint Size;
-        public nint Reserved, Desktop, Title;
-        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
-        public ushort Show, Reserved2Size;
-        public nint Reserved2, Input, Output, Error;
-    }
-
-    /// <summary>
-    /// Whoever started this program can hand it the handles for its C runtimes, as _spawn of the C runtime does. A
-    /// runtime reads their number first, so none that is loaded from now on notes one of them.
-    /// </summary>
-    private static void ForgetHandedOnHandles()
-    {
-        GetStartupInfoW(out var startup);
-        // It points into the parameters of this process, which has room for the number, at any place.
-        if (startup.Reserved2Size >= 4 && startup.Reserved2 != 0) Marshal.WriteInt32(startup.Reserved2, 0);
-    }
-
-    /// <summary>
-    /// Each C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
-    /// through those notes. Where a note of a runtime that the process has loaded holds a handle that is closed later,
-    /// NUL takes its place. A runtime that is loaded later notes none of the two.
-    /// </summary>
-    // A DLL that was loaded before and has a runtime inside that it does not export keeps its notes, which cannot be
-    // reached from here. The native build of .NET links ucrtbase.dll, not a copy of it.
-    private static void LeaveRuntimeHandles(nint input, nint output)
-    {
-        const int inputNumber = -10, outputNumber = -11, errorNumber = -12;
-        const uint fromAddress = 4;
-        ForgetHandedOnHandles();
-        // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
-        var error = GetStdHandle(errorNumber);
-        var turned = false;
-        foreach (var found in Modules())
-        {
-            // Held, so that no other thread unloads it meanwhile. One that is gone already needs nothing.
-            if (GetModuleHandleExW(fromAddress, found, out var held) == 0) continue;
-            try
-            {
-                if (In(held) is { } runtime) turned |= Turn(runtime, input, output);
-            }
-            finally { _ = FreeLibrary(held); }
-        }
-        if (turned && (SetStdHandle(inputNumber, 0) == 0 || SetStdHandle(outputNumber, 0) == 0 || SetStdHandle(errorNumber, error) == 0))
-            throw new Win32Exception();
-    }
-
-    /// <summary>The handle stays open: the C runtime closes it on the way, which is refused while it is protected.</summary>
-    private static unsafe void TurnToNul(Runtime runtime, int number, nint handle)
-    {
-        const uint protect = 2;
-        const int readOnly = 0, writeOnly = 1, noInherit = 0x80, binary = 0x8000;
-        if (GetHandleInformation(handle, out var flags) == 0 || SetHandleInformation(handle, protect, protect) == 0) throw new Win32Exception();
-        bool done;
-        try
-        {
-            int nul;
-            fixed (byte* path = "NUL\0"u8) nul = runtime.Open(path, (number == 0 ? readOnly : writeOnly) | binary | noInherit);
-            // The C runtime ignores that it could not close the handle.
-            done = nul >= 0 && runtime.Dup2(nul, number) == 0;
-            if (nul >= 0) _ = runtime.Close(nul);
-        }
-        finally
-        {
-            // A handle that stayed protected could not be closed, and the caller would wait for the end of the answer.
-            if (SetHandleInformation(handle, protect, flags & protect) == 0) throw new Win32Exception();
-        }
-        if (!done) throw new Win32Exception();
-    }
-
-    /// <summary>
-    /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started
-    /// later gets either; otherwise the caller would never see the end of the answer.
-    /// </summary>
-    internal static (SafeFileHandle? Input, SafeFileHandle? Output) Owners(nint input, nint output)
-    {
-        if (output == input && output is not (0 or -1))
-        {
-            const nint thisProcess = -1;
-            const uint sameAccess = 2;
-            if (DuplicateHandle(thisProcess, input, thisProcess, out output, 0, 0, sameAccess) == 0) throw new Win32Exception();
-        }
-        return (Own(input), Own(output));
-
-        static SafeFileHandle? Own(nint handle)
-        {
-            if (handle is 0 or -1) return null;
-            const uint inherit = 1;
-            return SetHandleInformation(handle, inherit, 0) != 0 ? new SafeFileHandle(handle, true) : throw new Win32Exception();
-        }
+        const uint inherit = 1;
+        if (handle is 0 or -1) return null;
+        if (SetHandleInformation(handle, inherit, 0) == 0) throw new Win32Exception();
+        return new SafeFileHandle(handle, ownsHandle: false);
     }
 
     [LibraryImport("kernel32")] private static partial nint GetStdHandle(int number);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetStdHandle(int number, nint handle);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
-    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetHandleInformation(nint handle, out uint flags);
-    [LibraryImport("kernel32", SetLastError = true)] private static unsafe partial int K32EnumProcessModules(nint process, nint* modules, uint size, out uint needed);
-    [LibraryImport("kernel32")] private static partial int GetModuleHandleExW(uint flags, nint address, out nint module);
-    [LibraryImport("kernel32")] private static partial int FreeLibrary(nint module);
-    [LibraryImport("kernel32")] private static partial void GetStartupInfoW(out StartupInfo startup);
-    [LibraryImport("kernel32", SetLastError = true)]
-    private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }

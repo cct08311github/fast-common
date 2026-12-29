@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Claude，2026-12-29 18:10，分支 `claude/project-thread-b0sqt4`。第十輪（`5123d65`）審完，沒有中風險以上；查證與送審前獨立審查發現的都已修，補審與檢查通過後送第十一輪。
+**接力棒：** 進行中，Claude，2026-12-29 23:20，分支 `claude/project-thread-b0sqt4`。第十輪（`5123d65`）審完，沒有中風險以上；送審前請 Fable 檢視架構，把 `--request` 交回答案的方式改簡單（見 [reviews/65332d9.md](reviews/65332d9.md)），補審與檢查通過後送第十一輪。
 
 **主線這一版尚未完成全版審查（2026-12-28）：** 使用者決定這一次先合併到 `main`（[PR 15](https://github.com/cct08311github/fast-common/pull/15)）、之後補審，不是審查通過。**不可從這一版發佈**。補審與修正在 `claude/project-thread-b0sqt4` 進行，它已含 `main` 的全部內容。
 
@@ -94,7 +94,7 @@
   - `log`、`protocol`：C# 組件的系統元件只從 Windows 系統資料夾載入。這是組件層級的設定：用專案參考沒有影響；若把原始檔直接編進工具自己的組件，工具的其他 DLL 要自己註明搜尋位置。
   - `public-check`：換版後可能出現新的發現。
 - 第九輪之後：
-  - `protocol`：用 `--request` 啟動的工具，要最先呼叫 `StandardRequest.Read`／`from_input`，在載入任何自帶 C 執行期的程式庫之前；呼叫後 `Console.In`、`Console.Out` 與 C 執行期的標準輸入輸出都改成不輸出。
+  - `protocol`：`--request` 的答案改成前面有 4 位元組長度，和具名管道相同；程式不再關閉標準輸入與輸出，呼叫端照長度讀完就好。工具的程式不用改，但呼叫端與被呼叫端都要換到這一版：FastPdf 1.8.0、1.8.1 用的是舊格式，不要用 `--request` 呼叫它們。工具仍要最先呼叫 `StandardRequest.Read`／`from_input`。
   - `public-check`：換版後可能出現新的發現。
 - 三支 `pack.ps1` 開始時會刪掉 `$Output` 下自己的成品資料夾，先用 `.part` 結尾的名稱建置，全部檢查通過才改成正式名稱，所以失敗或中斷都不會留下像成品的東西。它們會先檢查環境：Rust 版本與 `rust-toolchain.toml` 不同、上層資料夾或 Cargo home 有另一份 Cargo 設定檔、或設了會改變建置的環境變數時停下。放在有 `.cargo/config.toml` 的儲存庫裡當子模組時，要另外取出一份再打包。
 

@@ -122,61 +122,30 @@ public sealed class PipeTests
     public void AStandardHandleThatIsNotOneEndsWithTwo()
     {
         OnlyOnWindows();
-        // Asking for a reader reads nothing.
-        var (reader, writer) = (Console.In, Console.Out);
-        try { Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => number == -10 ? 0x7ffffff0 : 0x7ffffff4)); }
-        finally
-        {
-            Console.SetIn(reader);
-            Console.SetOut(writer);
-        }
+        Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => number == -10 ? 0x7ffffff0 : 0x7ffffff4));
     }
 
-    /// <summary>Files stand in for the handles: they are no pipe, so nothing is read after they were taken.</summary>
     [Theory]
-    // Which of two files is standard input, output and error.
-    [InlineData(0, 1, 1, true)]
-    [InlineData(0, 1, 0, true)]
-    [InlineData(0, 0, 0, true)]
-    [InlineData(0, 1, 2, false)]
-    public void AStandardErrorThatIsOneOfTheTwoIsLeft(int input, int output, int error, bool left)
+    // What is printed, as the length that is said, and how much of the text and of what follows it is there.
+    [InlineData(5, 5, 0, true)]
+    [InlineData(70_000, 70_000, 4, true)]
+    [InlineData(5, 4, 0, false)]
+    [InlineData(100_001, 0, 0, false)]
+    [InlineData(-1, 5, 0, false)]
+    public async Task ATextCountsWhenAllThatItsLengthSaysIsThere(int said, int there, int more, bool counts)
     {
-        OnlyOnWindows();
-        const int errorNumber = -12;
-        // StandardRequest closes those that it takes.
-        var files = Enumerable.Range(0, 3).Select(i =>
-        {
-            var file = File.OpenHandle(ThisFile);
-            var handle = file.DangerousGetHandle();
-            file.SetHandleAsInvalid();
-            return handle;
-        }).ToArray();
-        var (mine, writer, said) = (GetStdHandle(errorNumber), Console.Error, new StringWriter());
-        // Standard input and output are left in every case, as they are closed later.
-        var (printer, printed) = (Console.Out, new StringWriter());
-        var reader = Console.In;
-        try
-        {
-            Console.SetError(said);
-            Console.SetOut(printed);
-            Console.SetIn(new StringReader("x"));
-            Assert.NotEqual(0, SetStdHandle(errorNumber, files[error]));
-            Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => files[number == -10 ? input : output]));
-            Assert.Equal(left ? 0 : files[error], GetStdHandle(errorNumber));
-            Console.Error.Write("x");
-            Assert.Equal(left ? "" : "x", said.ToString());
-            Console.Out.Write("x");
-            Assert.Equal("", printed.ToString());
-            Assert.Equal(-1, Console.In.Read());
-        }
-        finally
-        {
-            _ = SetStdHandle(errorNumber, mine);
-            Console.SetError(writer);
-            Console.SetOut(printer);
-            Console.SetIn(reader);
-            foreach (var i in Enumerable.Range(0, 3).Except([input, output])) new SafeFileHandle(files[i], true).Dispose();
-        }
+        var printed = new MemoryStream([.. BitConverter.GetBytes(said), .. new byte[there + more]]);
+        byte[]? text;
+        try { text = await printed.Receive(100_000, TestContext.Current.CancellationToken); }
+        catch (EndOfStreamException) { text = null; }
+        Assert.Equal(counts ? said : null, text?.Length);
+    }
+
+    [Fact]
+    public async Task ATextWithoutItsLengthIsNone()
+    {
+        var printed = new MemoryStream(new Answer(Code.Taken).ToText("r1"));
+        Assert.Null(await printed.Receive(Format.Most, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -516,8 +485,8 @@ public sealed class PipeTests
         const int errorNumber = -12;
         using var error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         var mine = GetStdHandle(errorNumber);
-        var request = new Request("deaf", new WordAction([.. Enumerable.Repeat(Files[0], 10_000)]));
-        Environment.SetEnvironmentVariable("FAST_PEER_DEAF", "1");
+        var request = new Request("r1", new WordAction([.. Enumerable.Repeat(Files[0], 10_000)]));
+        Environment.SetEnvironmentVariable("FAST_PEER_SAYS", "whole");
         var clock = Stopwatch.StartNew();
         try
         {
@@ -529,7 +498,7 @@ public sealed class PipeTests
         finally
         {
             _ = SetStdHandle(errorNumber, mine);
-            Environment.SetEnvironmentVariable("FAST_PEER_DEAF", null);
+            Environment.SetEnvironmentVariable("FAST_PEER_SAYS", null);
         }
         error.DisposeLocalCopyOfClientHandle();
         var said = new StreamReader(error).ReadToEndAsync(stop);
@@ -606,18 +575,6 @@ public sealed class PipeTests
         finally { if (!process.HasExited) process.Kill(); }
     }
 
-    [Fact]
-    public void OneHandleForBothDoesNotGetTwoOwners()
-    {
-        OnlyOnWindows();
-        var handle = File.OpenHandle(ThisFile, share: FileShare.ReadWrite | FileShare.Delete);
-        // Its owner from here on is one of the two below.
-        handle.SetHandleAsInvalid();
-        var (input, output) = StandardRequest.Owners(handle.DangerousGetHandle(), handle.DangerousGetHandle());
-        using (input)
-        using (output) Assert.NotEqual(input!.DangerousGetHandle(), output!.DangerousGetHandle());
-    }
-
     private static async Task TheSecondProcessSaysThatThereWasNoAnswer(string file)
     {
         var stop = TestContext.Current.CancellationToken;
@@ -627,9 +584,11 @@ public sealed class PipeTests
         {
             await process.StandardInput.BaseStream.WriteAsync(status.ToText().Text!, stop);
             process.StandardInput.Close();
-            var printed = await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            var printed = process.StandardOutput.BaseStream;
+            using var answer = JsonDocument.Parse((await printed.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(15), stop))!);
+            // Nothing follows it.
+            Assert.Equal(0, await printed.ReadAsync(new byte[1], stop).AsTask().WaitAsync(TimeSpan.FromSeconds(10), stop));
             await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
-            using var answer = JsonDocument.Parse(printed);
             Assert.Equal((9, "printed", 0), (answer.RootElement.GetProperty("code").GetInt32(), answer.RootElement.GetProperty("request_id").GetString(), process.ExitCode));
         }
         finally { if (!process.HasExited) process.Kill(); }
@@ -675,140 +634,63 @@ public sealed class PipeTests
         finally { if (!process.HasExited) process.Kill(); }
     }
 
-    /// <summary>
-    /// What C code would write after the take-over goes to NUL, and the noted handles are closed all the same: the output
-    /// ends while the program still runs.
-    /// </summary>
+    /// <summary>The program keeps the two handles that it was given: after the answer its output goes on until it ends.</summary>
     [Theory]
-    [InlineData("FAST_PEER_CSHARP", false)]
-    [InlineData("FAST_PEER_CSHARP", true)]
-    [InlineData("FAST_PEER_RUST", false)]
-    [InlineData("FAST_PEER_RUST", true)]
-    public async Task TheHandlesThatTheCRuntimeNotedAreTurnedToNul(string variable, bool shared)
+    [InlineData("FAST_PEER_CSHARP", FastProgram.FastPdf)]
+    [InlineData("FAST_PEER_RUST", FastProgram.FastVault)]
+    public async Task TheOutputEndsOnlyWithTheProgram(string variable, FastProgram program)
     {
         OnlyOnWindows();
         var file = Environment.GetEnvironmentVariable(variable);
         Assert.SkipWhen(file is null, $"{variable} names the program to start.");
         var stop = TestContext.Current.CancellationToken;
-        var start = new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        start.Environment["FAST_PEER_CRT"] = shared ? "shared" : "own";
+        var start = new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true };
+        start.Environment["FAST_PEER_KEPT"] = "1";
         using var process = Process.Start(start)!;
+        var ending = Word with { Id = "end" };
         try
         {
             await process.StandardInput.BaseStream.WriteAsync(Word.ToText().Text!, stop);
             process.StandardInput.Close();
-            var printed = await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            var printed = process.StandardOutput.BaseStream;
+            using var answer = JsonDocument.Parse((await printed.Receive(Format.Most, stop).WaitAsync(TimeSpan.FromSeconds(15), stop))!);
+            // Both are pipes still.
+            Assert.Equal([3, 3], answer.RootElement.GetProperty("result").GetProperty("kept").EnumerateArray().Select(e => e.GetInt32()));
+            var end = printed.ReadAsync(new byte[1], stop).AsTask();
+            await Task.Delay(1000, stop);
+            Assert.False(end.IsCompleted, "Its output has ended.");
             Assert.False(process.HasExited);
-            // Nothing but the answer, or this would not be read.
-            using var answer = JsonDocument.Parse(printed);
-            var result = answer.RootElement.GetProperty("result");
-            // ucrtbase.dll and msvcrt.dll, and in Rust also the copy that the program has inside.
-            var runtimes = result.GetProperty("runtimes").EnumerateArray().ToArray();
-            var count = variable == "FAST_PEER_RUST" ? 3 : 2;
-            Assert.Equal(count, runtimes.Length);
-            foreach (var runtime in runtimes)
-            {
-                Assert.Equal([true, true, shared], runtime.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
-                Assert.Equal([3, 3], runtime.GetProperty("written").EnumerateArray().Select(e => e.GetInt32()));
-            }
-            process.Kill();
-            Assert.Equal(shared ? "" : string.Concat(Enumerable.Repeat("crt", count)), await process.StandardError.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
-        }
-        finally { if (!process.HasExited) process.Kill(); }
-    }
-
-    /// <summary>
-    /// The program is started as _spawn of the C runtime does it, with the handles handed on for its C runtimes. A
-    /// runtime that it loads after the take-over must not find them there.
-    /// </summary>
-    [Theory]
-    [InlineData("FAST_PEER_CSHARP")]
-    [InlineData("FAST_PEER_RUST")]
-    public async Task ARuntimeThatIsLoadedLaterNotesNoneOfTheHandlesHandedOn(string variable)
-    {
-        OnlyOnWindows();
-        var file = Environment.GetEnvironmentVariable(variable);
-        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
-        var stop = TestContext.Current.CancellationToken;
-        // A copy under a name of its own is a C runtime that nothing has loaded yet.
-        var late = Path.Combine(AppContext.BaseDirectory, $"late-{Guid.NewGuid():N}.dll");
-        File.Copy(Path.Combine(Environment.SystemDirectory, "ucrtbase.dll"), late);
-        using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
-        using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
-        using var error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
-        AnonymousPipeServerStream[] pipes = [input, output, error];
-        nint[] passed = [.. pipes.Select(p => p.ClientSafePipeHandle.DangerousGetHandle())];
-        Process? process = null;
-        try
-        {
-            Environment.SetEnvironmentVariable("FAST_PEER_CRT", "passed");
-            Environment.SetEnvironmentVariable("FAST_PEER_CRT_LATE", late);
-            try { process = StartWithHandlesForTheRuntime(file, passed); }
-            finally
-            {
-                Environment.SetEnvironmentVariable("FAST_PEER_CRT", null);
-                Environment.SetEnvironmentVariable("FAST_PEER_CRT_LATE", null);
-            }
-            foreach (var pipe in pipes) pipe.DisposeLocalCopyOfClientHandle();
-            await input.WriteAsync(Word.ToText().Text!, stop);
-            input.Dispose();
-            var printed = await new StreamReader(output).ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
-            using var answer = JsonDocument.Parse(printed);
-            var result = answer.RootElement.GetProperty("result");
-            // Those loaded at the start had noted what was handed on: standard input and output of it were replaced.
-            foreach (var runtime in result.GetProperty("runtimes").EnumerateArray())
-                Assert.Equal([true, true, false], runtime.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
-            // The later one has none for the two, and standard error as it is.
-            Assert.Equal([-2, -2, (long)passed[2]], result.GetProperty("late").EnumerateArray().Select(e => e.GetInt64()));
+            Assert.Equal(Delivery.Answered, (await PipeClient.Ask(program, file, ending)).Delivery);
+            Assert.Equal(0, await end.WaitAsync(TimeSpan.FromSeconds(10), stop));
+            await process.WaitForExitAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop);
         }
         finally
         {
-            if (process is not null)
-            {
-                if (!process.HasExited) process.Kill();
-                process.WaitForExit(10_000);
-                process.Dispose();
-            }
-            try { File.Delete(late); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            _ = await PipeClient.Ask(program, file, ending);
+            if (!process.HasExited) process.Kill();
         }
     }
 
-    /// <summary>Hands the three handles on as _spawn does: their number, a byte of flags for each, then the handles.</summary>
-    private static Process StartWithHandlesForTheRuntime(string file, nint[] handles)
+    [Theory]
+    [InlineData("whole", true)]
+    [InlineData("more", true)]
+    [InlineData("long", false)]
+    [InlineData("cut", false)]
+    [InlineData("plain", false)]
+    public async Task OnlyAWholeAnswerWithItsLengthCounts(string says, bool counts)
     {
-        const byte openPipe = 0x01 | 0x08;
-        const int useHandles = 0x100;
-        byte[] notes = [3, 0, 0, 0, openPipe, openPipe, openPipe, .. handles.SelectMany(h => BitConverter.GetBytes((long)h))];
-        var pinned = GCHandle.Alloc(notes, GCHandleType.Pinned);
-        try
-        {
-            var startup = new StandardRequest.StartupInfo
-            {
-                Size = (uint)Marshal.SizeOf<StandardRequest.StartupInfo>(), Flags = useHandles, Input = handles[0], Output = handles[1],
-                Error = handles[2], Reserved2Size = (ushort)notes.Length, Reserved2 = pinned.AddrOfPinnedObject(),
-            };
-            Assert.NotEqual(0, CreateProcessW(file, $"\"{file}\" --request\0".ToCharArray(), 0, 0, 1, 0, 0, 0, ref startup, out var made));
-            var process = Process.GetProcessById((int)made.ProcessId);
-            _ = CloseHandle(made.Process);
-            _ = CloseHandle(made.Thread);
-            return process;
-        }
-        finally { pinned.Free(); }
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable("FAST_PEER_CSHARP");
+        Assert.SkipWhen(file is null, "FAST_PEER_CSHARP names the program to start.");
+        Reply reply;
+        var clock = Stopwatch.StartNew();
+        Environment.SetEnvironmentVariable("FAST_PEER_SAYS", says);
+        try { reply = await PipeClient.StartWith(file, Word); }
+        finally { Environment.SetEnvironmentVariable("FAST_PEER_SAYS", null); }
+        // Neither waits for a program that goes on.
+        Assert.InRange(clock.ElapsedMilliseconds, 0, 12_000);
+        Assert.Equal((counts ? Delivery.Answered : Delivery.NoAnswer, counts ? Code.Taken : (Code?)null), (reply.Delivery, reply.Answer?.Code));
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ProcessInformation
-    {
-        public nint Process, Thread;
-        public uint ProcessId, ThreadId;
-    }
-
-    [DllImport("kernel32", CharSet = CharSet.Unicode)]
-    private static extern int CreateProcessW(string application, char[] command, nint process, nint thread, int inherit, uint flags,
-        nint environment, nint directory, ref StandardRequest.StartupInfo startup, out ProcessInformation information);
-    [DllImport("kernel32")]
-    private static extern int CloseHandle(nint handle);
 
     [Theory]
     [InlineData("FAST_PEER_CSHARP", "")]

@@ -23,7 +23,7 @@ use super::channel::{Channel, Until};
 use super::identity::{owner_of, Identity};
 use super::{ok, owned, raw, wide, EXCHANGE};
 use crate::path::{is_same_file, Seen};
-use crate::{text, Answer, Code, Program, Request, MOST};
+use crate::{frame, text, Answer, Code, Program, Request, MOST};
 
 /// Why there is no answer. Only after `NotRunning` may the same request be sent in the other way.
 #[derive(Debug)]
@@ -216,9 +216,10 @@ fn server_of(channel: &Channel) -> io::Result<(u32, std::path::PathBuf, OwnedHan
     Ok((id, std::ffi::OsString::from_wide(&path[..length as usize]).into(), process))
 }
 
-/// Runs a program with one argument and collects what it prints until it closes its output. It is not ended: with
-/// `--request` it goes on as the window, and so it starts in its own folder and does not hold on to the one of this
-/// program. None when it takes too long or prints too much; two threads and the pipes stay until it closes them.
+/// Runs a program with one argument and collects what it prints: with `--request` as much as the length in front says,
+/// else all until it closes its output. It is not ended: with `--request` it goes on as the window, and so it starts in
+/// its own folder and does not hold on to the one of this program. None when what it prints takes too long, is cut off
+/// or is too much; two threads and the pipes then stay until it closes them.
 fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) -> io::Result<Option<Vec<u8>>> {
     if !file.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -239,10 +240,18 @@ fn output(file: &Path, argument: &str, input: Option<Vec<u8>>, limit: Duration) 
         }
     });
     let (done, answer) = mpsc::channel();
+    let framed = argument == "--request";
     let read = std::thread::Builder::new().spawn(move || {
-        let mut text = Vec::new();
-        let read = printing.as_mut().map(|p| p.take(MOST as u64 + 1).read_to_end(&mut text));
-        _ = done.send(matches!(read, Some(Ok(length)) if length <= MOST).then_some(text));
+        // This end is closed as soon as this thread has read it.
+        let text = printing.take().and_then(|mut pipe| {
+            if framed {
+                return frame::receive(MOST, |place| pipe.read_exact(place), || Ok(())).ok().flatten();
+            }
+            let mut text = Vec::new();
+            let read = pipe.take(MOST as u64 + 1).read_to_end(&mut text);
+            matches!(read, Ok(length) if length <= MOST).then_some(text)
+        });
+        _ = done.send(text);
     });
     // The program has started: without the threads there is no answer, which is not the same as nothing sent.
     if sent.is_err() || read.is_err() {
