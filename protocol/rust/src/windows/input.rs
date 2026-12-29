@@ -57,7 +57,8 @@ impl Reply {
     }
 }
 
-/// Reads the request and, when this program is already open, passes it on.
+/// Reads the request and, when this program is already open, passes it on. Call this first when the program starts,
+/// before anything has asked for standard input, output or error: a handle that was got before must not be used any more.
 pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming {
     let start = Instant::now();
     let (Ok(input), Ok(output)) = (take(STD_INPUT_HANDLE), take(STD_OUTPUT_HANDLE)) else {

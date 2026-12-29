@@ -24,7 +24,8 @@ public sealed partial class StandardRequest
 
     /// <summary>
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
-    /// to do but to end with the exit code.
+    /// to do but to end with the exit code. Call this first when the program starts, before anything has asked for
+    /// standard input, output or error: a writer or handle that was got before must not be used any more.
     /// </summary>
     public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
         Read(program, offered, Take);
@@ -38,6 +39,8 @@ public sealed partial class StandardRequest
         try
         {
             nint first = take(inputNumber), second = take(outputNumber);
+            // A Console.Out that was asked for before holds on to the number of standard output, which is closed later.
+            Console.SetOut(TextWriter.Null);
             // Before anything can close them.
             LeaveSharedError(first, second);
             var (input, output) = Owners(first, second);
