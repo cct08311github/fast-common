@@ -1,8 +1,9 @@
 //! What tests/start.rs starts: a program without a window that takes `word` and, slowly, `status`. It says which way
 //! the request came, under which id and, through the pipe, from which process, and ends by itself: after 60 s, or once
 //! it has answered a request with the id "end" that came through the pipe, so that a test leaves none behind.
-//! With FAST_PEER_CRT set it says after --request what became of the handles that the C runtime noted, writes through
-//! them, and stays 20 s; "shared" gives the runtime the handle of standard output for standard error first.
+//! With FAST_PEER_CRT set it loads the shared C runtimes, says after --request for them and for its own what became of
+//! the handles that each noted, writes through them, and stays 20 s; "shared" gives each the handle of standard output
+//! for standard error first.
 //! It takes `lock` as well, and with `--wait` it only runs until its input ends.
 //! With `--ask` and the program file of the peer in C#, it asks that one and prints which process that one saw.
 #[cfg(not(windows))]
@@ -46,7 +47,7 @@ fn main() {
         }
     }
 
-    use std::ffi::c_int;
+    use std::ffi::{c_int, CStr};
 
     extern "C" {
         fn _get_osfhandle(number: c_int) -> isize;
@@ -55,38 +56,97 @@ fn main() {
         fn _close(number: c_int) -> c_int;
     }
 
+    type GetOsfhandle = unsafe extern "C" fn(c_int) -> isize;
+    type OpenOsfhandle = unsafe extern "C" fn(isize, c_int) -> c_int;
+    type Write = unsafe extern "C" fn(c_int, *const u8, u32) -> c_int;
+    type Close = unsafe extern "C" fn(c_int) -> c_int;
+
+    struct Runtime {
+        get_osfhandle: GetOsfhandle,
+        open_osfhandle: OpenOsfhandle,
+        write: Write,
+        close: Close,
+    }
+
+    impl Runtime {
+        fn handles(&self) -> [isize; 3] {
+            // SAFETY: the three numbers are open.
+            [0, 1, 2].map(|number| unsafe { (self.get_osfhandle)(number) })
+        }
+    }
+
+    /// A shared C runtime of Windows, loaded now if it was not yet.
+    fn shared(name: &str) -> Runtime {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a library of Windows, and the name ends with a zero.
+        let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        assert!(!module.is_null());
+        // SAFETY: as above.
+        let find = |function: &CStr| unsafe { GetProcAddress(module, function.as_ptr().cast()) }.unwrap();
+        type Found = unsafe extern "system" fn() -> isize;
+        // SAFETY: the C runtime of Windows declares the functions like this.
+        unsafe {
+            Runtime {
+                get_osfhandle: std::mem::transmute::<Found, GetOsfhandle>(find(c"_get_osfhandle")),
+                open_osfhandle: std::mem::transmute::<Found, OpenOsfhandle>(find(c"_open_osfhandle")),
+                write: std::mem::transmute::<Found, Write>(find(c"_write")),
+                close: std::mem::transmute::<Found, Close>(find(c"_close")),
+            }
+        }
+    }
+
     let (end, ended) = mpsc::channel();
     let peer = Arc::new(Peer(end));
     match std::env::args().nth(1).as_deref() {
         Some("--capabilities") => println!("{}", capabilities(Program::FastVault, "1.0.0", &["word", "status"])),
         Some("--request") if std::env::var_os("FAST_PEER_CRT").is_some() => {
-            use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE};
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+            };
+            let linked = Runtime {
+                get_osfhandle: _get_osfhandle,
+                open_osfhandle: _open_osfhandle,
+                write: _write,
+                close: _close,
+            };
+            let runtimes = [linked, shared("ucrtbase.dll"), shared("msvcrt.dll")];
             if std::env::var_os("FAST_PEER_CRT").is_some_and(|how| how == "shared") {
-                // SAFETY: nothing else uses standard error, and the runtime takes the handle of standard output.
-                let number = unsafe {
-                    _close(2);
-                    _open_osfhandle(GetStdHandle(STD_OUTPUT_HANDLE) as isize, 0)
-                };
-                if number != 2 {
-                    std::process::exit(3);
+                // SAFETY: nothing else uses standard error, and the runtimes take the handle of standard output. All are
+                // closed before any takes it: nothing may get the closed number in between.
+                unsafe {
+                    let output = GetStdHandle(STD_OUTPUT_HANDLE);
+                    for runtime in &runtimes {
+                        (runtime.close)(2);
+                    }
+                    for runtime in &runtimes {
+                        if (runtime.open_osfhandle)(output as isize, 0) != 2 {
+                            std::process::exit(3);
+                        }
+                    }
+                    if SetStdHandle(STD_ERROR_HANDLE, output) == 0 {
+                        std::process::exit(3);
+                    }
                 }
             }
-            // SAFETY: the three numbers are open.
-            let noted = [0, 1, 2].map(|number| unsafe { _get_osfhandle(number) });
+            let noted: Vec<_> = runtimes.iter().map(Runtime::handles).collect();
             let reply = match from_input(Program::FastVault, |action| peer.offers(action)) {
                 Incoming::Done(code) => std::process::exit(code),
                 Incoming::Mine(_, reply) => reply,
             };
-            // SAFETY: as above.
-            let turned = [0, 1, 2].map(|number| unsafe { _get_osfhandle(number) } != noted[number as usize]);
-            // Before the answer, while the pipe is open: what got into it would stand in front of the answer.
-            // SAFETY: as above, and the bytes are there.
-            let written = [1, 2].map(|number| unsafe { _write(number, b"crt".as_ptr(), 3) });
-            reply.send(&Answer::with(
-                [("turned".to_owned(), turned.to_vec().into()), ("written".to_owned(), written.to_vec().into())]
-                    .into_iter()
-                    .collect(),
-            ));
+            // Written before the answer, while the pipe is open: what got into it would stand in front of the answer.
+            let said: Vec<serde_json::Value> = runtimes
+                .iter()
+                .zip(noted)
+                .map(|(runtime, noted)| {
+                    let now = runtime.handles();
+                    let turned = [0, 1, 2].map(|number| now[number] != noted[number]);
+                    // SAFETY: the numbers are open, and the bytes are there.
+                    let written = [1, 2].map(|number| unsafe { (runtime.write)(number, b"crt".as_ptr(), 3) });
+                    serde_json::json!({ "turned": turned, "written": written })
+                })
+                .collect();
+            reply.send(&Answer::with([("runtimes".to_owned(), said.into())].into_iter().collect()));
             std::thread::sleep(Duration::from_secs(20));
         }
         Some("--request") => match from_input(Program::FastVault, |action| peer.offers(action)) {

@@ -1,5 +1,5 @@
 //! What a program does when it is started with `--request`.
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, CStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
@@ -17,9 +17,10 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 use super::client::{limit, pass_on, Failed};
-use super::{ok, owned, raw, EXCHANGE};
+use super::{ok, owned, raw, wide, EXCHANGE};
 use crate::{Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// What came through standard input.
@@ -189,24 +190,71 @@ extern "C" {
     fn _close(number: c_int) -> c_int;
 }
 
-/// The C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
-/// through those notes. Where a note holds a handle that is closed later, NUL takes its place.
-// A DLL that brings a C runtime of its own and is loaded after this notes none, so it needs nothing. One that was loaded
-// before keeps its notes, which cannot be reached from here.
+type GetOsfhandle = unsafe extern "C" fn(c_int) -> isize;
+type Open = unsafe extern "C" fn(*const c_char, c_int, ...) -> c_int;
+type Dup2 = unsafe extern "C" fn(c_int, c_int) -> c_int;
+type Close = unsafe extern "C" fn(c_int) -> c_int;
+
+/// What it takes to replace a note of one C runtime.
+struct Runtime {
+    get_osfhandle: GetOsfhandle,
+    open: Open,
+    dup2: Dup2,
+    close: Close,
+}
+
+const LINKED: Runtime = Runtime { get_osfhandle: _get_osfhandle, open: _open, dup2: _dup2, close: _close };
+
+/// The shared C runtime of this name, when the process has loaded it. It is not loaded for this: one that comes later
+/// notes no handle.
+fn loaded(name: &str) -> io::Result<Option<Runtime>> {
+    // SAFETY: the name ends with a zero.
+    let module = unsafe { GetModuleHandleW(wide(name).as_ptr()) };
+    if module.is_null() {
+        return Ok(None);
+    }
+    let find = |function: &CStr| {
+        // SAFETY: the module stays loaded, and the name ends with a zero.
+        unsafe { GetProcAddress(module, function.as_ptr().cast()) }.ok_or_else(io::Error::last_os_error)
+    };
+    type Found = unsafe extern "system" fn() -> isize;
+    // SAFETY: the C runtime of Windows declares the four functions like this.
+    unsafe {
+        Ok(Some(Runtime {
+            get_osfhandle: std::mem::transmute::<Found, GetOsfhandle>(find(c"_get_osfhandle")?),
+            open: std::mem::transmute::<Found, Open>(find(c"_open")?),
+            dup2: std::mem::transmute::<Found, Dup2>(find(c"_dup2")?),
+            close: std::mem::transmute::<Found, Close>(find(c"_close")?),
+        }))
+    }
+}
+
+/// Each C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
+/// through those notes. Where a note of a runtime that the process has loaded holds a handle that is closed later, NUL
+/// takes its place.
+// A runtime that is loaded after this notes none. A DLL that was loaded before and has a runtime of its own inside keeps
+// its notes, which cannot be reached from here.
 fn leave_runtime_handles(input: HANDLE, output: HANDLE) -> io::Result<()> {
+    let runtimes = [Some(LINKED), loaded("ucrtbase.dll")?, loaded("msvcrt.dll")?];
     // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
     // SAFETY: only asked for.
     let error = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     let mut turned = false;
-    for number in 0..3 {
-        // SAFETY: the numbers of standard input, output and error stay open in the C runtime.
-        let handle = unsafe { _get_osfhandle(number) } as HANDLE;
-        // -2 stands for none.
-        if handle.is_null() || handle as isize == -1 || handle as isize == -2 || (handle != input && handle != output) {
-            continue;
+    for runtime in runtimes.iter().flatten() {
+        for number in 0..3 {
+            // SAFETY: the numbers of standard input, output and error stay open in a C runtime.
+            let handle = unsafe { (runtime.get_osfhandle)(number) } as HANDLE;
+            // -2 stands for none.
+            if handle.is_null()
+                || handle as isize == -1
+                || handle as isize == -2
+                || (handle != input && handle != output)
+            {
+                continue;
+            }
+            turn_to_nul(runtime, number, handle)?;
+            turned = true;
         }
-        turn_to_nul(number, handle)?;
-        turned = true;
     }
     if turned {
         // SAFETY: as in `take`.
@@ -220,7 +268,7 @@ fn leave_runtime_handles(input: HANDLE, output: HANDLE) -> io::Result<()> {
 }
 
 /// The handle stays open: the C runtime closes it on the way, which is refused while it is protected.
-fn turn_to_nul(number: c_int, handle: HANDLE) -> io::Result<()> {
+fn turn_to_nul(runtime: &Runtime, number: c_int, handle: HANDLE) -> io::Result<()> {
     // Read only, write only, not inherited and binary, as the C runtime numbers them.
     const READ_ONLY: c_int = 0;
     const WRITE_ONLY: c_int = 1;
@@ -236,10 +284,10 @@ fn turn_to_nul(number: c_int, handle: HANDLE) -> io::Result<()> {
     // SAFETY: the path ends with a zero. The new number is only used here, and `number` is open. The C runtime ignores
     // that it could not close the handle of `number`, which nobody else closes meanwhile.
     let done = unsafe {
-        let nul = _open(c"NUL".as_ptr(), how | BINARY | NO_INHERIT);
-        let done = nul >= 0 && _dup2(nul, number) == 0;
+        let nul = (runtime.open)(c"NUL".as_ptr(), how | BINARY | NO_INHERIT);
+        let done = nul >= 0 && (runtime.dup2)(nul, number) == 0;
         if nul >= 0 {
-            _close(nul);
+            (runtime.close)(nul);
         }
         done
     };

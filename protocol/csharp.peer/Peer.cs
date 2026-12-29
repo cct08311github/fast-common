@@ -8,8 +8,8 @@ using Microsoft.Win32.SafeHandles;
 // Takes `word` and, slowly, `status`, says which way the request came, under which id and, through the pipe, from which
 // process, and ends by itself: after 60 s, or once it has answered a request with the id "end" that came through the
 // pipe, so that a test leaves none behind. It takes `lock` as well, and with `--wait` it only runs until its input ends.
-// With FAST_PEER_CRT set it says after --request what became of the handles that the C runtime noted, writes through
-// them, and stays 20 s; "shared" gives the runtime the handle of standard output for standard error first.
+// With FAST_PEER_CRT set it loads the shared C runtimes, says after --request for each what became of the handles that
+// it noted, writes through them, and stays 20 s; "shared" gives each the handle of standard output for standard error.
 // With FAST_PEER_DEAF set it answers --request without reading it, says something on standard error and stays 20 s.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
@@ -31,18 +31,26 @@ switch (args)
         return 0;
     case ["--request"] when Environment.GetEnvironmentVariable("FAST_PEER_CRT") is { } crt:
     {
+        CRuntime[] runtimes = [new("ucrtbase.dll"), new("msvcrt.dll")];
         if (crt == "shared")
         {
-            _ = Close(2);
-            if (OpenOsfHandle(GetStdHandle(-11), 0) != 2) return 3;
+            var output = GetStdHandle(-11);
+            // All are closed before any takes the other handle: nothing may get the closed number in between.
+            foreach (var runtime in runtimes) _ = runtime.Close(2);
+            foreach (var runtime in runtimes)
+                if (runtime.OpenOsfHandle(output, 0) != 2) return 3;
+            if (SetStdHandle(-12, output) == 0) return 3;
         }
-        var noted = new[] { GetOsfHandle(0), GetOsfHandle(1), GetOsfHandle(2) };
+        var noted = runtimes.Select(r => r.Handles()).ToArray();
         var (asked, code) = StandardRequest.Read(FastProgram.FastPdf, me.Offers);
         if (asked is null) return code;
-        var turned = new JsonArray([.. noted.Select((handle, number) => (JsonNode)(GetOsfHandle(number) != handle))]);
-        // Before the answer, while the pipe is open: what got into it would stand in front of the answer.
-        var written = new JsonArray(Write(1, "crt"u8.ToArray(), 3), Write(2, "crt"u8.ToArray(), 3));
-        asked.Reply(new(Code.Taken, Result: new JsonObject { ["turned"] = turned, ["written"] = written }));
+        // Written before the answer, while the pipe is open: what got into it would stand in front of the answer.
+        var said = new JsonArray([.. runtimes.Select((r, i) => (JsonNode)new JsonObject
+        {
+            ["turned"] = new JsonArray([.. r.Handles().Select((handle, number) => (JsonNode)(handle != noted[i][number]))]),
+            ["written"] = new JsonArray(r.Write(1, "crt"u8.ToArray(), 3), r.Write(2, "crt"u8.ToArray(), 3)),
+        })]);
+        asked.Reply(new(Code.Taken, Result: new JsonObject { ["runtimes"] = said }));
         Thread.Sleep(20_000);
         return 0;
     }
@@ -70,14 +78,31 @@ internal static partial class Program
 {
     [DllImport("kernel32")]
     private static extern nint GetStdHandle(int number);
-    [DllImport("ucrtbase", EntryPoint = "_get_osfhandle", CallingConvention = CallingConvention.Cdecl)]
-    private static extern nint GetOsfHandle(int number);
-    [DllImport("ucrtbase", EntryPoint = "_open_osfhandle", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int OpenOsfHandle(nint handle, int how);
-    [DllImport("ucrtbase", EntryPoint = "_write", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int Write(int number, byte[] bytes, int count);
-    [DllImport("ucrtbase", EntryPoint = "_close", CallingConvention = CallingConvention.Cdecl)]
-    private static extern int Close(int number);
+    [DllImport("kernel32")]
+    private static extern int SetStdHandle(int number, nint handle);
+}
+
+/// <summary>A shared C runtime of Windows, loaded now if it was not yet.</summary>
+internal sealed class CRuntime(string name)
+{
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate nint GetOsfHandleOf(int number);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int OpenOsfHandleOf(nint handle, int how);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int WriteTo(int number, byte[] bytes, int count);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] public delegate int CloseOf(int number);
+
+    private readonly nint _module = NativeLibrary.Load(name, typeof(CRuntime).Assembly, DllImportSearchPath.System32);
+
+    private T Find<T>(string function) => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(_module, function));
+
+    public OpenOsfHandleOf OpenOsfHandle => Find<OpenOsfHandleOf>("_open_osfhandle");
+    public WriteTo Write => Find<WriteTo>("_write");
+    public CloseOf Close => Find<CloseOf>("_close");
+
+    public nint[] Handles()
+    {
+        var get = Find<GetOsfHandleOf>("_get_osfhandle");
+        return [get(0), get(1), get(2)];
+    }
 }
 
 internal sealed class Peer : IReceiver

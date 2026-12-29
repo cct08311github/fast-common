@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -136,32 +135,65 @@ public sealed partial class StandardRequest
         Console.SetError(TextWriter.Null);
     }
 
+    /// <summary>What it takes to replace a note of one C runtime.</summary>
+    private unsafe struct Runtime
+    {
+        public delegate* unmanaged[Cdecl]<int, nint> GetOsfHandle;
+        public delegate* unmanaged[Cdecl]<byte*, int, int> Open;
+        public delegate* unmanaged[Cdecl]<int, int, int> Dup2;
+        public delegate* unmanaged[Cdecl]<int, int> Close;
+    }
+
     /// <summary>
-    /// The C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
-    /// through those notes. Where a note holds a handle that is closed later, NUL takes its place.
+    /// The shared C runtime of this name, when the process has loaded it. It is not loaded for this: one that comes later
+    /// notes no handle.
     /// </summary>
-    // A DLL that brings a C runtime of its own and is loaded after this notes none, so it needs nothing. One that was
-    // loaded before keeps its notes, which cannot be reached from here.
-    private static void LeaveRuntimeHandles(nint input, nint output)
+    private static unsafe Runtime? Loaded(string name)
+    {
+        var module = GetModuleHandleW(name);
+        if (module == 0) return null;
+        nint Find(string function) => NativeLibrary.TryGetExport(module, function, out var found) ? found : throw new Win32Exception();
+        return new Runtime
+        {
+            GetOsfHandle = (delegate* unmanaged[Cdecl]<int, nint>)Find("_get_osfhandle"),
+            Open = (delegate* unmanaged[Cdecl]<byte*, int, int>)Find("_open"),
+            Dup2 = (delegate* unmanaged[Cdecl]<int, int, int>)Find("_dup2"),
+            Close = (delegate* unmanaged[Cdecl]<int, int>)Find("_close"),
+        };
+    }
+
+    /// <summary>
+    /// Each C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
+    /// through those notes. Where a note of a runtime that the process has loaded holds a handle that is closed later,
+    /// NUL takes its place.
+    /// </summary>
+    // A runtime that is loaded after this notes none. A DLL that was loaded before and has a runtime of its own inside
+    // keeps its notes, which cannot be reached from here. The native build of .NET links ucrtbase.dll, not a copy of it.
+    private static unsafe void LeaveRuntimeHandles(nint input, nint output)
     {
         const int inputNumber = -10, outputNumber = -11, errorNumber = -12;
+        Runtime?[] runtimes = [Loaded("ucrtbase.dll"), Loaded("msvcrt.dll")];
         // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
         var error = GetStdHandle(errorNumber);
         var turned = false;
-        for (var number = 0; number < 3; number++)
+        foreach (var runtime in runtimes)
         {
-            var handle = GetOsfHandle(number);
-            // -2 stands for none.
-            if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
-            TurnToNul(number, handle);
-            turned = true;
+            if (runtime is not { } one) continue;
+            for (var number = 0; number < 3; number++)
+            {
+                var handle = one.GetOsfHandle(number);
+                // -2 stands for none.
+                if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
+                TurnToNul(one, number, handle);
+                turned = true;
+            }
         }
         if (turned && (SetStdHandle(inputNumber, 0) == 0 || SetStdHandle(outputNumber, 0) == 0 || SetStdHandle(errorNumber, error) == 0))
             throw new Win32Exception();
     }
 
     /// <summary>The handle stays open: the C runtime closes it on the way, which is refused while it is protected.</summary>
-    private static void TurnToNul(int number, nint handle)
+    private static unsafe void TurnToNul(Runtime runtime, int number, nint handle)
     {
         const uint protect = 2;
         const int readOnly = 0, writeOnly = 1, noInherit = 0x80, binary = 0x8000;
@@ -169,10 +201,11 @@ public sealed partial class StandardRequest
         bool done;
         try
         {
-            var nul = Open("NUL", (number == 0 ? readOnly : writeOnly) | binary | noInherit);
+            int nul;
+            fixed (byte* path = "NUL\0"u8) nul = runtime.Open(path, (number == 0 ? readOnly : writeOnly) | binary | noInherit);
             // The C runtime ignores that it could not close the handle.
-            done = nul >= 0 && Dup2(nul, number) == 0;
-            if (nul >= 0) _ = Close(nul);
+            done = nul >= 0 && runtime.Dup2(nul, number) == 0;
+            if (nul >= 0) _ = runtime.Close(nul);
         }
         finally
         {
@@ -209,14 +242,7 @@ public sealed partial class StandardRequest
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GetHandleInformation(nint handle, out uint flags);
-    [LibraryImport("ucrtbase", EntryPoint = "_get_osfhandle"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial nint GetOsfHandle(int number);
-    [LibraryImport("ucrtbase", EntryPoint = "_open", StringMarshalling = StringMarshalling.Utf8), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int Open(string path, int how);
-    [LibraryImport("ucrtbase", EntryPoint = "_dup2"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int Dup2(int from, int to);
-    [LibraryImport("ucrtbase", EntryPoint = "_close"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial int Close(int number);
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint GetModuleHandleW(string name);
     [LibraryImport("kernel32", SetLastError = true)]
     private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }

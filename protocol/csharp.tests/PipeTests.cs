@@ -693,10 +693,17 @@ public sealed class PipeTests
             // Nothing but the answer, or this would not be read.
             using var answer = JsonDocument.Parse(printed);
             var result = answer.RootElement.GetProperty("result");
-            Assert.Equal([true, true, shared], result.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
-            Assert.Equal([3, 3], result.GetProperty("written").EnumerateArray().Select(e => e.GetInt32()));
+            // ucrtbase.dll and msvcrt.dll, and in Rust also the copy that the program has inside.
+            var runtimes = result.GetProperty("runtimes").EnumerateArray().ToArray();
+            var count = variable == "FAST_PEER_RUST" ? 3 : 2;
+            Assert.Equal(count, runtimes.Length);
+            foreach (var runtime in runtimes)
+            {
+                Assert.Equal([true, true, shared], runtime.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
+                Assert.Equal([3, 3], runtime.GetProperty("written").EnumerateArray().Select(e => e.GetInt32()));
+            }
             process.Kill();
-            Assert.Equal(shared ? "" : "crt", await process.StandardError.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
+            Assert.Equal(shared ? "" : string.Concat(Enumerable.Repeat("crt", count)), await process.StandardError.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
         }
         finally { if (!process.HasExited) process.Kill(); }
     }

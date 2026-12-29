@@ -105,12 +105,13 @@ fn the_handles_that_the_c_runtime_noted_are_turned_to_nul(shared: bool) {
     // Nothing but the answer, or this would not be read.
     let answer: serde_json::Value = serde_json::from_slice(&child.printed(Duration::from_secs(15))).unwrap();
     assert!(child.0.try_wait().unwrap().is_none());
-    assert_eq!(answer["result"]["turned"], serde_json::json!([true, true, shared]));
-    assert_eq!(answer["result"]["written"], serde_json::json!([3, 3]));
+    // The copy that the program has inside, ucrtbase.dll and msvcrt.dll.
+    let each = serde_json::json!({ "turned": [true, true, shared], "written": [3, 3] });
+    assert_eq!(answer["result"]["runtimes"], serde_json::json!([each.clone(), each.clone(), each]));
     child.0.kill().unwrap();
     let mut said = String::new();
     child.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
-    assert_eq!(said, if shared { "" } else { "crt" });
+    assert_eq!(said, if shared { "" } else { "crtcrtcrt" });
 }
 
 fn ending() -> Request {
