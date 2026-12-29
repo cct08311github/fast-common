@@ -59,7 +59,7 @@ git show origin/main:public-check/check.py > "$(git rev-parse --git-dir)/public-
 
 ## 誤報
 
-確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。例外只對找到它的地方有效：同一段內容在別處用還原才看得出的寫法出現時，仍會擋下。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。可以寫例外的規則只有 `secret`、`email`、`private-address`、`private-host`、`home-folder`、`project-link`、`file-name`、`author`。`commit-email`、`unreadable`、`private-term` 沒有例外，寫進檔案會讓檢查以錯誤中止。
+確認過可以公開的內容，寫進儲存庫根目錄的 `.public-check-allow`，每行 `規則 檔案樣式 正規表示式`，要符合整段找到的內容。例外也適用於同一段內容還原後才看得出的寫法，所以寫了例外，就等於同意這段內容以任何寫法公開。檢查以推送的提交裡那一份為準，還沒提交的不算。`reviewed <完整提交編號>` 表示那個提交以前的歷史已經看過。可以寫例外的規則只有 `secret`、`email`、`private-address`、`private-host`、`home-folder`、`project-link`、`file-name`、`author`。`commit-email`、`unreadable`、`private-term` 沒有例外，寫進檔案會讓檢查以錯誤中止。
 
 工作階段連結（`claude.ai/code/session_…`）刻意不擋：開啟需要該帳號，而且是提交訊息的固定標示。
 

@@ -476,7 +476,8 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
             if (outer.Lines) outer.Cell.Add(new(RunMarks.None, "\n"));
             outer.Lines = true;
             // What was held for the inner row is now held for the outer one, with what parts its cells.
-            var moved = table.Held + 7L * table.Cells.Count;
+            // A row without cells is a line too.
+            var moved = table.Held + 7L * Math.Max(1, table.Cells.Count);
             Release(table);
             Hold(outer, moved);
             for (var i = 0; i < table.Cells.Count; i++)

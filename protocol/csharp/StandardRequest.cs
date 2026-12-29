@@ -37,7 +37,10 @@ public sealed partial class StandardRequest
         FileStream source, answers;
         try
         {
-            var (input, output) = Owners(take(inputNumber), take(outputNumber));
+            nint first = take(inputNumber), second = take(outputNumber);
+            // Before anything can close them.
+            LeaveSharedError(first, second);
+            var (input, output) = Owners(first, second);
             if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
             source = new FileStream(input, FileAccess.Read, 0);
             answers = new FileStream(output, FileAccess.Write, 0);
@@ -110,6 +113,21 @@ public sealed partial class StandardRequest
         var handle = GetStdHandle(number);
         if (SetStdHandle(number, 0) == 0) throw new Win32Exception();
         return handle;
+    }
+
+    /// <summary>
+    /// A caller may give one handle as standard output, or input, and as standard error. Its number would go to whatever
+    /// is opened after it is closed, and an error message with it, so this program then has no standard error.
+    /// </summary>
+    private static void LeaveSharedError(nint input, nint output)
+    {
+        const int errorNumber = -12;
+        var error = GetStdHandle(errorNumber);
+        if (error != input && error != output) return;
+        // There is nothing to do when this fails.
+        _ = SetStdHandle(errorNumber, 0);
+        // A Console.Error that was asked for before holds on to the number.
+        Console.SetError(TextWriter.Null);
     }
 
     /// <summary>

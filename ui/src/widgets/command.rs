@@ -107,7 +107,8 @@ impl CommandList {
     /// that opens it. Not for new results while it stays, which is [`CommandList::reset`].
     pub fn appear(&mut self) {
         self.unpicked = false;
-        // Nothing stays held on the button of the input box.
+        // Nothing stays held: no row, not the scrollbar, not the button of the input box.
+        self.list.release();
         if let Some(b) = self.input.as_mut().and_then(|i| i.button.as_mut()) {
             b.release();
         }
@@ -352,6 +353,30 @@ mod tests {
         l.update(&ids(100));
         assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
         assert_eq!(l.event(&Event::Up(x, y), &items), None);
+    }
+
+    #[test]
+    fn closing_lets_go_of_a_row_and_of_the_scrollbar() {
+        let items = ids(100);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(100, 8)));
+        l.update(&items);
+        let (row, bar, y) = (20.0, 300.0 - PAD - 2.0, PAD + 0.5 * ROW);
+        let close: [fn(&mut CommandList, &dyn Items); 2] = [
+            |l, items| assert_eq!(l.event(&Event::Key(Key::Escape), items), Some(CommandAction::Dismissed)),
+            |l, _| l.appear(),
+        ];
+        for close in close {
+            assert_eq!(l.event(&Event::Down(row, y), &items), None);
+            close(&mut l, &items);
+            assert_eq!(l.event(&Event::Up(row, y), &items), None);
+            // The thumb is not dragged along any more.
+            assert_eq!(l.event(&Event::Down(bar, y), &items), None);
+            close(&mut l, &items);
+            assert_eq!(l.event(&Event::Move(bar, y + 4.0 * ROW), &items), None);
+            assert_eq!(l.event(&Event::Down(row, y), &items), None);
+            assert_eq!(l.event(&Event::Up(row, y), &items), Some(CommandAction::Picked(0, items.id(0))));
+        }
     }
 
     #[test]

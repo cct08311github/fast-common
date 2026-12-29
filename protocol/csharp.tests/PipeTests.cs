@@ -6,6 +6,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 using FileIdInformation = Fast.Protocol.PipeClient.FileIdInformation;
 
@@ -122,6 +123,43 @@ public sealed class PipeTests
     {
         OnlyOnWindows();
         Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => number == -10 ? 0x7ffffff0 : 0x7ffffff4));
+    }
+
+    /// <summary>Files stand in for the handles: they are no pipe, so nothing is read after they were taken.</summary>
+    [Theory]
+    // Which of two files is standard input, output and error.
+    [InlineData(0, 1, 1, true)]
+    [InlineData(0, 1, 0, true)]
+    [InlineData(0, 0, 0, true)]
+    [InlineData(0, 1, 2, false)]
+    public void AStandardErrorThatIsOneOfTheTwoIsLeft(int input, int output, int error, bool left)
+    {
+        OnlyOnWindows();
+        const int errorNumber = -12;
+        // StandardRequest closes those that it takes.
+        var files = Enumerable.Range(0, 3).Select(i =>
+        {
+            var file = File.OpenHandle(ThisFile);
+            var handle = file.DangerousGetHandle();
+            file.SetHandleAsInvalid();
+            return handle;
+        }).ToArray();
+        var (mine, writer, said) = (GetStdHandle(errorNumber), Console.Error, new StringWriter());
+        try
+        {
+            Console.SetError(said);
+            Assert.NotEqual(0, SetStdHandle(errorNumber, files[error]));
+            Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => files[number == -10 ? input : output]));
+            Assert.Equal(left ? 0 : files[error], GetStdHandle(errorNumber));
+            Console.Error.Write("x");
+            Assert.Equal(left ? "" : "x", said.ToString());
+        }
+        finally
+        {
+            _ = SetStdHandle(errorNumber, mine);
+            Console.SetError(writer);
+            foreach (var i in Enumerable.Range(0, 3).Except([input, output])) new SafeFileHandle(files[i], true).Dispose();
+        }
     }
 
     [Fact]

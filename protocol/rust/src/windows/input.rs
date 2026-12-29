@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, SetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -63,6 +63,8 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     let (Ok(input), Ok(output)) = (take(STD_INPUT_HANDLE), take(STD_OUTPUT_HANDLE)) else {
         return Incoming::Done(2);
     };
+    // Before anything can close them.
+    leave_shared_error(input, output);
     let Ok((input, output)) = owners(input, output) else {
         return Incoming::Done(2);
     };
@@ -158,6 +160,19 @@ fn take(which: STD_HANDLE) -> io::Result<HANDLE> {
     }
 }
 
+/// A caller may give one handle as standard output, or input, and as standard error. Its number would go to whatever
+/// is opened after it is closed, and an error message with it, so this program then has no standard error.
+fn leave_shared_error(input: HANDLE, output: HANDLE) {
+    // SAFETY: the handles are only compared, and whoever asks for standard error later is told that there is none.
+    unsafe {
+        let error = GetStdHandle(STD_ERROR_HANDLE);
+        if error == input || error == output {
+            // There is nothing to do when this fails.
+            _ = SetStdHandle(STD_ERROR_HANDLE, null_mut());
+        }
+    }
+}
+
 /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started later
 /// gets either; otherwise the caller would never see the end of the answer.
 fn owners(input: HANDLE, output: HANDLE) -> io::Result<(OwnedHandle, OwnedHandle)> {
@@ -178,9 +193,34 @@ fn owners(input: HANDLE, output: HANDLE) -> io::Result<(OwnedHandle, OwnedHandle
 
 #[cfg(test)]
 mod tests {
-    use std::os::windows::io::IntoRawHandle;
+    use std::fs::File;
+    use std::os::windows::io::{AsRawHandle, IntoRawHandle};
 
-    use super::{owners, raw};
+    use windows_sys::Win32::System::Console::{GetStdHandle, SetStdHandle, STD_ERROR_HANDLE};
+
+    use super::{leave_shared_error, owners, raw};
+
+    /// One test for all of it, as standard error is that of the whole process. What stands in for it is open for reading
+    /// only, so that what other tests write meanwhile goes nowhere.
+    #[test]
+    fn standard_error_is_left_only_when_it_is_one_of_the_two() {
+        let files = [(); 3].map(|()| File::open(std::env::current_exe().unwrap()).unwrap());
+        let [input, output, other] = [0, 1, 2].map(|i| files[i].as_raw_handle() as _);
+        // SAFETY: the handles stay open until the one of the tests is back.
+        let mine = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+        let after = [(input, output, output), (input, output, input), (input, input, input), (input, output, other)]
+            .map(|(input, output, error)| {
+                // SAFETY: as above.
+                unsafe { SetStdHandle(STD_ERROR_HANDLE, error) };
+                leave_shared_error(input, output);
+                // SAFETY: as above.
+                unsafe { GetStdHandle(STD_ERROR_HANDLE) }
+            });
+        // SAFETY: as above.
+        unsafe { SetStdHandle(STD_ERROR_HANDLE, mine) };
+        assert!(after[..3].iter().all(|error| error.is_null()), "{after:?}");
+        assert_eq!(after[3], other);
+    }
 
     #[test]
     fn one_handle_for_both_does_not_get_two_owners() {

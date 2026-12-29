@@ -372,7 +372,7 @@ impl List {
         }
     }
 
-    fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
         self.press = Press::default();
         self.pressed = None;
         self.bar.event(&Event::CaptureLost);

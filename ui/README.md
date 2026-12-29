@@ -22,8 +22,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   target. Draw with `renderer.draw(&target, &shapes)` between `BeginDraw` and `EndDraw`.
 - Mouse: `Move`, `Down`, `Up`, `Leave`, and `DoubleClick` (the window class needs `CS_DBLCLKS`). Keep the capture
   from press to release.
-- Wheel: `Event::Wheel` is `GET_WHEEL_DELTA_WPARAM / 120`, positive towards the start as in Windows. Set each list's
-  `wheel` to `d2d::wheel_step()`.
+- Wheel: `Event::Wheel` is `GET_WHEEL_DELTA_WPARAM` divided by 120.0, not as whole numbers, positive towards the
+  start as in Windows. Set each list's `wheel` to `d2d::wheel_step()`.
 - Focus: keep one focus order (`next_focus`) and set each widget's `focus`. Buttons take Enter and Space only while
   focused. A held key repeats: pass on no repeat of Enter or Space that would press a button. Offer a shortcut for a
   toast's action and call `take_action`.

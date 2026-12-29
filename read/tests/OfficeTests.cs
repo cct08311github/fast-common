@@ -131,6 +131,28 @@ public sealed class OfficeTests
         Assert.Equal(["p0.0.0 a"], Texts($"<p:nvSpPr>{named}</p:nvSpPr><p:spTree>{Shape("a")}</p:spTree>"));
     }
 
+    [Fact]
+    public void Hidden_is_the_same_with_alternatives_around_it()
+    {
+        static string Other(string content) => $"<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Fallback>{content}</mc:Fallback></mc:AlternateContent>";
+        static string Shape(string text, string named) => $"<p:sp><p:nvSpPr>{named}</p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        const string hidden = "<p:cNvPr id='1' name='x' hidden='1'/>", seen = "<p:cNvPr id='2' name='y'/>";
+        // Around the name alone, around a whole shape, and both.
+        var tree = Shape("a", Other(hidden)) + Shape("b", seen) + Other(Shape("c", hidden)) + Shape("d", seen) + Other(Shape("e", Other(hidden))) + Shape("f", seen);
+        var file = Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<p:cSld><p:spTree>{tree}</p:spTree></p:cSld>");
+        Assert.Equal(["p0.0.0 <Hidden:a>", "p0.0.0 b", "p0.0.0 <Hidden:c>", "p0.0.0 d", "p0.0.0 <Hidden:e>", "p0.0.0 f"], Content(file, "Slides").Where(l => l.StartsWith('p')));
+    }
+
+    /// <summary>As in Word: the text of a branch is read, an element there is refused like any other.</summary>
+    [Fact]
+    public void Alternatives_inside_of_a_text_of_a_slide_are_text_alone()
+    {
+        static byte[] Slide(string branch) => Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml",
+            $"<a:p><a:r><a:t>A<mc:AlternateContent xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006'><mc:Fallback>{branch}</mc:Fallback></mc:AlternateContent>B</a:t></a:r></a:p>");
+        Assert.Equal(["p0.0.0 AcB"], Content(Slide("c"), "Slides").Where(l => l.StartsWith('p')));
+        Assert.Contains("refused Damaged", Blocks.Of(Slide("<a:br/>")));
+    }
+
     [Theory]
     [InlineData("<a:t>A<a:t/>B</a:t>")]
     [InlineData("<a:t>A<a:br/>B</a:t>")]
@@ -669,6 +691,7 @@ public sealed class OfficeTests
     [InlineData("paragraphs of a cell", "Answer")]
     [InlineData("paragraphs of a text box", "Answer")]
     [InlineData("text boxes", "Answer")]
+    [InlineData("empty rows of a table in a cell", "Answer")]
     [InlineData("cells of a slide", "Cells")]
     [InlineData("paragraphs of a cell of a slide", "Answer")]
     public void What_is_held_back_has_a_limit(string of, string limit)
@@ -680,6 +703,8 @@ public sealed class OfficeTests
             "paragraphs of a cell" => Make.Word($"<w:tbl><w:tr><w:tc>{Times(6_000_000, "<w:p/>")}</w:tc></w:tr></w:tbl>"),
             "paragraphs of a text box" => Make.Word($"<w:p><w:txbxContent>{Times(6_000_000, "<w:p/>")}</w:txbxContent></w:p>"),
             "text boxes" => Make.Word($"<w:tbl><w:tr><w:tc><w:p>{Times(1_000_000, "<w:txbxContent/>")}</w:p></w:tc></w:tr></w:tbl>"),
+            // What follows would be refused, so the limit has to stop the rows themselves.
+            "empty rows of a table in a cell" => Make.Word($"<w:tbl><w:tr><w:tc><w:tbl>{Times(6_000_000, "<w:tr/>")}</w:tbl><w:p><w:r><w:t><w:tab/></w:t></w:r></w:p></w:tc></w:tr></w:tbl>"),
             "cells of a slide" => Slide(Times(3_000_000, "<a:tc/>")),
             _ => Slide($"<a:tc>{Times(6_000_000, "<a:p/>")}</a:tc>"),
         };
