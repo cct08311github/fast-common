@@ -244,12 +244,6 @@ TITLE = Codes(TITLE_CODE, TITLE_LAST_CODE)
 NOT_TITLES = Codes(
     control_code(*TITLE_ESCAPE, titles=False), control_code(*TITLE_ESCAPE, before=r"\\", titles=False)
 )
-
-
-def kinds_of(text):
-    """The kinds of control codes to read a text with."""
-    signs = ((OTHER_SIGN, OTHER), (TITLE_SIGN, TITLE), (TITLE_SIGN, NOT_TITLES))
-    return [USUAL, *(codes for sign, codes in signs if sign.search(text))]
 # Without the control codes, as what looks like one may be the beginning of a thing.
 NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
 
@@ -854,6 +848,12 @@ def unhidden(text, hidden, code=" "):
     return "".join(pieces), where
 
 
+def kinds_of(text):
+    """The kinds of control codes to read a text with."""
+    signs = ((OTHER_SIGN, OTHER), (TITLE_SIGN, TITLE), (TITLE_SIGN, NOT_TITLES))
+    return [USUAL, *(codes for sign, codes in signs if sign.search(text))]
+
+
 def restored_forms(text):
     """Every way in which the text is read besides as it stands, each with its `where`, one at a time."""
     ways, spacing, coded = [], [], False
@@ -899,7 +899,9 @@ def composed(form, where, hidden, code=" "):
 
 def web_paths(text):
     """Where the web addresses of a text run, up to what they ask for or to the control code that follows them."""
-    return [(web.start(), web.start() + len(re.split("[?#\x1b]|%07|%1[bB]", web[0])[0])) for web in WEB_ADDRESS.finditer(text)]
+    # An escape written with a backslash, or as markup writes it, has ended the address or the path by itself.
+    ends = r"[?#\x1b]|\^\[|%07|%1[bB]"
+    return [(web.start(), web.start() + len(re.split(ends, web[0])[0])) for web in WEB_ADDRESS.finditer(text)]
 
 
 def pdf_name(raw):

@@ -1638,6 +1638,17 @@ class Hidden(unittest.TestCase):
                 text = f"%1B%5D8;;https://a.test/{code}{folder}"
                 self.assertEqual(self.text(text), {("home-folder", "a.txt:1")})
 
+    def test_every_escape_right_behind_a_web_address(self):
+        written = ("x1b", "x1B", "u001b", "u{1b}", "033", "33", "e", "E")
+        escapes = ["\x1b", "^[", "%1B", "%1b", "&#27;", "&#x1B;", "#x1B", *("\\" + name for name in written)]
+        for escape in escapes:
+            with self.subTest(escape):
+                text = f"https://a.test/a%20b{escape}[m{self.FOLDER}"
+                self.assertEqual(self.text(text), {("home-folder", "a.txt:1")})
+        # Either sign alone is a part of the address.
+        page = self.FOLDER.replace("/", "%2F")
+        self.assertEqual(self.text(f"https://a.test/a^b[1]/{page}"), set())
+
     def test_very_many_replacements_take_little_memory(self):
         text = "%41" * 200_000
         tracemalloc.start()
