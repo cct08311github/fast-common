@@ -109,17 +109,5 @@ internal static class IsolationCheck
         catch (IsolationException e) { return Failed(Findings.NotStarted(e.Step, e.NativeErrorCode)); }
     }
 
-    public static string Describe(IsolationResult result)
-    {
-        var name = result.Kind == ContainerKind.Strict ? "最嚴格" : "一般";
-        if (result.Failure is not null)
-            return $"{name}：不可用。{result.Failure}{(result.LetThrough.Any() ? $"；沒擋住：{string.Join("、", result.LetThrough)}" : "")}";
-        var time = $"{result.Milliseconds:0} 毫秒後就緒";
-        var refused = Attempts.All.Length - result.NotRefused.Count - result.Unclear.Count;
-        var unclear = result.Unclear.Count == 0 ? "" : $"；這幾種無法判斷：{string.Join("、", result.Unclear)}";
-        if (!result.RefusedAll) return $"{name}：啟動了，但沒擋住：{string.Join("、", result.NotRefused)}{unclear}（{time}）";
-        var settings = result.Open ? "；讀得到登錄設定，這是 Windows 對這一種的設計" : "";
-        if (!result.Holds) return $"{name}：擋下 {refused} 種越界動作，但這幾種無法判斷：{string.Join("、", result.Unclear)}{settings}（{time}）";
-        return $"{name}：可用，{refused} 種越界動作{(result.Open ? "" : "全部")}被擋下{settings}（{time}）";
-    }
+    public static string Describe(IsolationResult result) => Findings.Describe(result, Attempts.All.Length);
 }

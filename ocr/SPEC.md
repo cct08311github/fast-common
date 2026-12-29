@@ -40,7 +40,7 @@ The order can be wrong in these cases. With three or four columns, a heading ove
 
 **Time.** The reader has no clock. The caller waits 30 s for the first answer and sets a limit for each picture. After a wrong answer, one that comes too late or an end of the program, this reader is ended and never asked again; the lines of earlier pictures stay valid. The caller may start a new reader for the other pictures, but does not send it the same picture again by itself. It starts a new one at most once after a picture has failed; when a picture fails in that one too, it reports the failure and starts no other by itself. The first picture counts like any other. A reader that does not send its first answer, whether it is the first reader or a new one, has not started: the caller reports that and starts no other by itself. A picture that no reader has answered, the failed one and any that was not sent, is reported as not read, never as a picture without text.
 
-The answer is taken only from a reader that `sandbox/` has started and checked, in either of its two kinds of container: *strict*, or *ordinary*, where the strict one cannot be had. Which of them held is in what FastProbe reports.
+The answer is taken only from a reader that `sandbox/` has started and checked in its *strict* container. When that start fails, for whatever reason, there is no reading of text: no caller turns to the *ordinary* container or runs the reader without one. The ordinary one is there for FastProbe to compare.
 
 ## 2. The networks
 

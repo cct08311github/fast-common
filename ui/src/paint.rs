@@ -301,7 +301,7 @@ pub trait Measure {
     /// `measure` itself where that remembers nothing.
     fn measure_sensitive(&self, text: &str, font: Font, wrap: Option<f32>) -> (f32, f32) {
         let width = text.chars().count() as f32 * font.size();
-        let room = wrap.map_or(f32::INFINITY, |room| room.max(1.0));
+        let room = wrap.filter(|room| room.is_finite()).map_or(f32::INFINITY, |room| room.max(1.0));
         (width.min(room), (width / room).ceil().max(1.0) * font.line())
     }
     /// The size of `text` in its style, with its marks, which are bold: the whole of one
@@ -492,6 +492,11 @@ mod tests {
         let (w, h) = Remembers.measure_sensitive(&"秘".repeat(10), Font::Body, Some(3.0 * Font::Body.size()));
         assert_eq!((w, h), (3.0 * Font::Body.size(), 4.0 * Font::Body.line()));
         assert_eq!(Remembers.measure_sensitive("", Font::Body, Some(0.0)).1, Font::Body.line());
+        // A width that is no number is none.
+        for width in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            let (w, _) = Remembers.measure_sensitive("秘密", Font::Body, Some(width));
+            assert_eq!(w, 2.0 * Font::Body.size(), "{width}");
+        }
     }
 
     #[test]

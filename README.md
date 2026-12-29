@@ -18,7 +18,7 @@ Parts that the Fast tools share: the format they talk in, their look, and small 
 | `probe/` | FastProbe: tells whether a computer allows the container |
 | [`ui/`](ui/README.md) | fast-ui: small widgets for Windows desktop tools, and input methods for text a program draws itself |
 
-FastRead, FastOcr and FastPage run in the container only. Until a computer has shown that the container holds there, no tool starts them, and no tool contains their code.
+FastRead, FastOcr and FastPage run in the *strict* container only; a tool that cannot start one there does without what it gives. Until a computer has shown that the container holds there, no tool starts them, and no tool contains their code.
 
 A tool that takes a Rust part from here builds it with its own profile, and Cargo ignores the one in this repository. So each tool sets `overflow-checks = true` for its release build itself, as in `Cargo.toml` here. The same is true of the linker and compiler flags in `.cargo/config.toml`: a tool needs its own copy. `panic = "abort"` is the third: a program that keeps the error log must be built with it, because the log takes every panic for the end of the program. Lengths that come from outside are checked in the code and do not rely on `overflow-checks`.
 

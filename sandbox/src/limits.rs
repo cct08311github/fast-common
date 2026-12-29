@@ -171,8 +171,8 @@ impl Container {
             // Through the same handle. A refusal from further up stays beside the entry, so it is not asked about here.
             || {
                 let now = Rules::of(&folder)?;
-                let (granted, _) = now.read(self.0, all.0)?;
-                Ok((now, granted))
+                let kept = now.kept(self.0, all.0)?;
+                Ok((now, kept))
             },
         )?;
         Ok(())
@@ -268,6 +268,13 @@ impl Rules {
             return Err(ERROR_INVALID_ACL);
         }
         reads_already(self.list, container, all)
+    }
+
+    /// Whether what was written is still there and lets the container read. What others give it, such as entries from
+    /// further up, can be there without its own.
+    fn kept(&self, container: PSID, all: PSID) -> Result<bool, Code> {
+        let (granted, _) = self.read(container, all)?;
+        Ok(granted && self.read(container, container)?.0)
     }
 
     fn suffice(&self, container: PSID, all: PSID) -> Result<bool, Code> {
@@ -662,6 +669,40 @@ mod tests {
         // The second time from what is there by then.
         assert_eq!(run(2), (Ok(()), vec![0, 1]));
         assert_eq!(run(3), (Err(ERROR_BUSY), vec![0, 1]));
+    }
+
+    /// Entries from further up can let the container read while a refusal there makes its own entry needed.
+    #[test]
+    fn only_an_own_entry_counts_as_kept() {
+        let inherited = format!("(D;OICIID;FR;;;{ALL})(A;OICIID;FRFX;;;{ALL})");
+        let own = format!("(A;OICI;FRFX;;;{OWN}){inherited}");
+        let kept = |rules: &str| {
+            let text: Vec<u16> = format!("D:{rules}").encode_utf16().chain([0]).collect();
+            let mut descriptor = null_mut();
+            // SAFETY: the text ends with a zero, and Windows fills in the pointer.
+            ok(unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    text.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    null_mut(),
+                )
+            })?;
+            let descriptor = Local(descriptor);
+            let (mut present, mut list, mut defaulted) = (0, null_mut(), 0);
+            // SAFETY: the descriptor is alive, and Windows fills in the rest.
+            ok(unsafe { GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut list, &mut defaulted) })?;
+            Rules { list, _descriptor: descriptor }.kept(sid(OWN)?.0, sid(ALL)?.0)
+        };
+        assert_eq!(kept(&inherited), Ok(false));
+        assert_eq!(kept(&own), Ok(true));
+        // What is seen after each write decides: written over once, it is written again, and twice is too often.
+        let run = |seen: [&str; 2]| {
+            let mut looks = seen.iter();
+            widen_until_kept((), |()| Ok(()), || Ok(((), kept(looks.next().copied().unwrap_or_default())?)))
+        };
+        assert_eq!(run([&inherited, &own]), Ok(()));
+        assert_eq!(run([&inherited, &inherited]), Err(ERROR_BUSY));
     }
 
     #[test]

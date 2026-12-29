@@ -2,7 +2,7 @@
 
 A prototype. Nothing here is agreed, reviewed or used by any tool.
 
-PDFium reads every PDF inside the program that shows it, with all rights of the user. FastPage is a program of its own that holds PDFium and runs in the container of `sandbox/`.
+PDFium reads every PDF inside the program that shows it, with all rights of the user. FastPage is a program of its own that holds PDFium and runs in the *strict* container of `sandbox/`, never in another one.
 
 ## Proposal
 

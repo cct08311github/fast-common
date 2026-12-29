@@ -214,7 +214,7 @@ public sealed class IsolatedTests
     public async Task An_Exchange_after_the_input_was_closed_fails(bool taken)
     {
         var reader = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
-        var input = new FileStream(Path.Combine(AppContext.BaseDirectory, $"closed-{taken}"), FileMode.Create,
+        var input = new FileStream(Path.Combine(AppContext.BaseDirectory, "closed-" + Path.GetRandomFileName()), FileMode.Create,
             FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
         input.Dispose();
         typeof(Isolated).GetField("_input", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(reader, input);

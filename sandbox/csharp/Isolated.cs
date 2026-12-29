@@ -354,7 +354,7 @@ public sealed partial class Isolated : IDisposable
     private static unsafe partial uint fast_sandbox_start_2(char* program, nuint programLength, char* container, nuint containerLength, uint kind, nuint memory, char* folder, nuint folderLength, Started* started);
     [LibraryImport("fast_sandbox")]
     private static unsafe partial uint fast_sandbox_forget(char* container, nuint containerLength);
-    [LibraryImport("kernel32")] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
-    [LibraryImport("kernel32")] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
-    [LibraryImport("kernel32")] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial int TerminateJobObject(SafeFileHandle job, uint code);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial uint WaitForSingleObject(SafeWaitHandle handle, uint limit);
+    [LibraryImport("kernel32"), DefaultDllImportSearchPaths(DllImportSearchPath.System32)] private static partial int GetExitCodeProcess(SafeWaitHandle process, out uint code);
 }

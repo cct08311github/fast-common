@@ -42,6 +42,12 @@ impl Drop for Link {
     }
 }
 
+/// The tests that open folders take turns: one of them keeps the others out of every folder for a while.
+fn one_folder_test() -> std::sync::MutexGuard<'static, ()> {
+    static FOLDERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    FOLDERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The example next to this test program.
 fn child() -> PathBuf {
     let tests = std::env::current_exe().unwrap();
@@ -344,6 +350,7 @@ fn libraries_for_windows_do_not_load() {
 
 #[test]
 fn a_folder_can_be_opened_for_reading_only() {
+    let _turn = one_folder_test();
     let _forgotten = Forgotten("Fast.Test.Folder");
     let folder = std::env::temp_dir().join(format!("fast-sandbox-{}", std::process::id()));
     std::fs::create_dir_all(folder.join("inner")).unwrap();
@@ -375,8 +382,8 @@ fn a_folder_can_be_opened_for_reading_only() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "content");
 
     // While another one is changing the rules of a folder, a start that has nothing to change goes ahead. One that has
-    // waits, and then gives up. The holder is a thread of its own, because the one that holds a mutex gets it again. It
-    // is in this test, as the only one that opens folders when all of them run.
+    // waits, and then gives up. The holder is a thread of its own, because the one that holds a mutex gets it again. The
+    // other tests that open folders wait for this one.
     let fresh = folder.with_extension("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
     let turn: Vec<u16> = format!(r"Global\Fast.Sandbox.Folder.{}", user()).encode_utf16().chain([0]).collect();
@@ -429,6 +436,7 @@ fn a_folder_can_be_opened_for_reading_only() {
 /// program lies there too, as that of a tool on a removable drive does.
 #[test]
 fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
+    let _turn = one_folder_test();
     let Some(place) = std::env::var_os("FAST_SANDBOX_FAT") else {
         // Written past the capture of the tests, so that it is seen when they pass.
         writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_FAT names no folder on a FAT drive").unwrap();
@@ -472,6 +480,7 @@ fn a_program_on_a_fat_drive_gets_a_folder_only_in_an_ordinary_container() {
 /// folder on a drive with rules that is protected against writing and has not given the right before.
 #[test]
 fn a_folder_on_a_drive_that_cannot_be_written_says_so() {
+    let _turn = one_folder_test();
     let Some(folder) = std::env::var_os("FAST_SANDBOX_READONLY").map(PathBuf::from) else {
         // Written past the capture of the tests, so that it is seen when they pass.
         writeln!(std::io::stderr(), "SKIPPED: FAST_SANDBOX_READONLY names no folder").unwrap();

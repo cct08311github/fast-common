@@ -9,6 +9,8 @@ using System.Text.Json.Nodes;
 using Xunit;
 using FileIdInformation = Fast.Protocol.PipeClient.FileIdInformation;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Fast.Protocol.Tests;
 
 /// <summary>

@@ -7,6 +7,8 @@ using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Fast.Log;
 
 /// <summary>
@@ -207,7 +209,7 @@ public sealed partial class ErrorLog
             {
                 var key = (stage, file, line, cause);
                 var isOwn = _seen.ContainsKey(key) || _seen.Count < MostCounted;
-                count = isOwn ? _seen[key] = _seen.GetValueOrDefault(key) + 1 : ++_others;
+                count = isOwn ? _seen[key] = More(_seen.GetValueOrDefault(key)) : _others = More(_others);
                 if (!IsPowerOfTen(count) || _noted > MostErrors) return;
                 isFull = ++_noted > MostErrors;
                 // A shared count says nothing about this error, so it is not written.
@@ -225,6 +227,9 @@ public sealed partial class ErrorLog
         }
         catch (Exception) { /* Not even a full disk may turn an error into a crash. */ }
     }
+
+    /// <summary>One more, which stays at the highest number instead of going on below zero.</summary>
+    private static int More(int count) => count == int.MaxValue ? count : count + 1;
 
     /// <summary>
     /// What makes two exceptions in one place the same: what a line says of each layer, without the calls, and with

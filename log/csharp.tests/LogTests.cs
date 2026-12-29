@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Reflection;
 using Xunit;
 
 namespace Fast.Log.Tests;
@@ -367,6 +369,23 @@ public sealed class LogTests
         for (var i = 0; i < 1234; i++) log.Error("Draw", null, 1, "a.cs", 1);
         log.Close();
         Assert.Equal(["", " count=10", " count=100", " count=1000"], Lines().Select(line => line[(line.IndexOf("0x00000001", StringComparison.Ordinal) + 10)..]));
+    }
+
+    [Fact]
+    public void ACountStaysAtItsHighestNumber()
+    {
+        var log = Open();
+        for (var code = 0; code < 64; code++) log.Error("Draw", null, code, "a.cs", 1);
+        object? Field(string name) => typeof(ErrorLog).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(log);
+        var seen = (Dictionary<(string, string, int, string), int>)Field("_seen")!;
+        var key = seen.Keys.First();
+        seen[key] = int.MaxValue;
+        typeof(ErrorLog).GetField("_others", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(log, int.MaxValue);
+        log.Error("Draw", null, int.Parse(key.Item4[2..], NumberStyles.HexNumber), "a.cs", 1);
+        log.Error("Draw", null, 1000, "a.cs", 1);
+        Assert.Equal(int.MaxValue, seen[key]);
+        Assert.Equal(int.MaxValue, Field("_others"));
+        log.Close();
     }
 
     [Fact]

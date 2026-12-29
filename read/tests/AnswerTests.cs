@@ -24,7 +24,7 @@ public sealed class AnswerTests
         return output.ToArray();
     }
 
-    private static byte[] Block(byte type, params byte[] content) => [type, (byte)content.Length, 0, 0, 0, .. content];
+    private static byte[] Block(byte type, params byte[] content) => [type, .. BitConverter.GetBytes(content.Length), .. content];
     private static byte[] Row(params byte[] cells) => Block(6, [1, 0, 0, 0, 0, .. cells]);
     private static byte[] Cell(byte column, byte kind = 1, byte marks = 0, byte format = 0) => [column, 0, 0, 0, kind, marks, format, .. new byte[15]];
     // A cell that takes its formula, with its place; and the same with a formula "a".

@@ -107,6 +107,10 @@ impl CommandList {
     /// that opens it. Not for new results while it stays, which is [`CommandList::reset`].
     pub fn appear(&mut self) {
         self.unpicked = false;
+        // Nothing stays held on the button of the input box.
+        if let Some(b) = self.input.as_mut().and_then(|i| i.button.as_mut()) {
+            b.release();
+        }
     }
 
     /// See [`List::reset`].
@@ -147,9 +151,13 @@ impl CommandList {
                 None => {}
             }
         }
+        // Before asking where the scrollbar is: the data may have changed since the list was laid out.
+        if let Event::DoubleClick(..) = event {
+            self.list.follow(items);
+        }
         let action = match *event {
             Event::Key(Key::Escape) => {
-                self.unpicked = false;
+                self.appear();
                 return Some(CommandAction::Dismissed);
             }
             Event::Key(Key::Tab) => self.list.event(&Event::Key(Key::Enter), items),
@@ -326,6 +334,43 @@ mod tests {
             l.update(&items);
             l.paint(&mut p, &items);
             assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+            assert_eq!(l.event(&Event::Up(x, y), &items), None);
+        }
+    }
+
+    #[test]
+    fn a_scrollbar_that_the_data_no_longer_need_is_not_double_clicked() {
+        let items = ids(3);
+        let mut l = CommandList::new("");
+        l.set_rect(Rect::new(0.0, 0.0, 300.0, l.height(100, 8)));
+        l.update(&items);
+        // Where the scrollbar of a long list is.
+        let (x, y) = (300.0 - PAD - 2.0, PAD + 1.5 * ROW);
+        assert_eq!(l.event(&Event::Down(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), Some(CommandAction::Picked(1, items.id(1))));
+        // Longer in between, and short again before anything has looked.
+        l.update(&ids(100));
+        assert_eq!(l.event(&Event::DoubleClick(x, y), &items), None);
+        assert_eq!(l.event(&Event::Up(x, y), &items), None);
+    }
+
+    #[test]
+    fn closing_lets_go_of_the_button_of_the_input_box() {
+        let items = ids(3);
+        let mut l = CommandList::with_input("", "");
+        if let Some(i) = &mut l.input {
+            i.button = Some(crate::widgets::Button::icon_only(Icon::Close, "清除"));
+        }
+        l.set_rect(Rect::new(0.0, 0.0, 400.0, l.height(3, 8)));
+        let r = l.input.as_ref().and_then(|i| i.button.as_ref()).unwrap().rect;
+        let (x, y) = (r.x + 1.0, r.y + 1.0);
+        let close: [fn(&mut CommandList, &dyn Items); 2] = [
+            |l, items| assert_eq!(l.event(&Event::Key(Key::Escape), items), Some(CommandAction::Dismissed)),
+            |l, _| l.appear(),
+        ];
+        for close in close {
+            assert_eq!(l.event(&Event::Down(x, y), &items), None);
+            close(&mut l, &items);
             assert_eq!(l.event(&Event::Up(x, y), &items), None);
         }
     }

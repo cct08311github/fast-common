@@ -49,6 +49,7 @@ public sealed class PackageTests
         Assert.Equal("Damaged", Read([.. Good, 0]));
         Assert.Equal("Damaged", Read(Good[..^1]));
         Assert.Equal("Damaged", Read(Make.Zip(("a", "1"), ("A", "2"))));
+        Assert.Equal("Damaged", Read(Make.Zip(("a", "1"), ("a", "2"))));
         Assert.Equal("Damaged", Read([.. "PK\x03\x04"u8]));
     }
 
@@ -230,6 +231,21 @@ public sealed class PackageTests
         // With the true size it is read, so the claim is what is refused.
         Assert.Equal("a:3", Claiming((ulong)packed.Length));
         foreach (var size in (ulong[])[long.MaxValue, long.MaxValue - 10, 1UL << 62, ulong.MaxValue]) Assert.Equal("Damaged", Claiming(size));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_record_after_the_data_that_is_wrong_is_refused(bool far)
+    {
+        var width = far ? 8 : 4;
+        // The CRC, the packed size and the size, behind the sign.
+        foreach (var field in (int[])[4, 8, 8 + width])
+        {
+            var file = Zip(["abc"u8.ToArray()], far, sizesAfter: true);
+            file[Find(file, "PK\u0007\u0008") + field] ^= 1;
+            Assert.Equal("Damaged", Read(file));
+        }
     }
 
     /// <summary>One stored entry "a" with "abc", with an end record of ZIP64 before the old one.</summary>

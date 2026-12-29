@@ -3,6 +3,8 @@ using System.Text.Json.Nodes;
 using Fast.Protocol;
 using Microsoft.Win32.SafeHandles;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 // Takes `word` and, slowly, `status`, says which way the request came, under which id and, through the pipe, from which
 // process, and ends by itself: after 60 s, or once it has answered a request with the id "end" that came through the
 // pipe, so that a test leaves none behind. It takes `lock` as well, and with `--wait` it only runs until its input ends.

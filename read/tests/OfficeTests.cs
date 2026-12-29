@@ -115,6 +115,40 @@ public sealed class OfficeTests
     }
 
     [Fact]
+    public void Hidden_counts_only_in_the_properties_of_the_shape_around()
+    {
+        static string Shape(string text) => $"<p:sp><p:nvSpPr><p:cNvPr id='1' name='s'/></p:nvSpPr><p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>";
+        static string Group(string content) => $"<p:grpSp><p:nvGrpSpPr><p:cNvPr id='2' name='g'/></p:nvGrpSpPr>{content}</p:grpSp>";
+        const string named = "<p:cNvPr id='3' name='x' hidden='1'/>";
+        static byte[] Slide(string tree) => Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<p:cSld>{tree}</p:cSld>");
+        static IEnumerable<string> Texts(string tree) => Content(Slide(tree), "Slides").Where(l => l.StartsWith('p'));
+        // Not a shape, after shapes that stood deeper.
+        Assert.Equal(["p0.0.0 a", "p0.0.0 b"], Texts($"<p:spTree>{Group(Group(Shape("a")))}<p:extLst>{named}</p:extLst>{Shape("b")}</p:spTree>"));
+        // Properties after the shapes inside are those of the shape around them.
+        var late = $"<p:grpSp>{Group(Shape("a"))}<p:nvGrpSpPr>{named}</p:nvGrpSpPr>{Shape("b")}</p:grpSp>";
+        Assert.Equal(["p0.0.0 a", "p0.0.0 <Hidden:b>", "p0.0.0 c"], Texts($"<p:spTree>{late}{Shape("c")}</p:spTree>"));
+        // Outside of every shape there is nothing to hide.
+        Assert.Equal(["p0.0.0 a"], Texts($"<p:nvSpPr>{named}</p:nvSpPr><p:spTree>{Shape("a")}</p:spTree>"));
+    }
+
+    [Theory]
+    [InlineData("<a:t>A<a:t/>B</a:t>")]
+    [InlineData("<a:t>A<a:br/>B</a:t>")]
+    [InlineData("<m:t xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>A<m:t/>B</m:t>")]
+    public void An_element_inside_of_a_text_of_a_slide_is_refused(string text) =>
+        Assert.Contains("refused Damaged", Blocks.Of(Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", $"<a:p><a:r>{text}</a:r></a:p>")));
+
+    [Theory]
+    [InlineData("<p:text>A<p:text/>B</p:text>")]
+    [InlineData("<p:text>A<a:br/>B</p:text>")]
+    public void An_element_inside_of_a_text_of_a_comment_is_refused(string text)
+    {
+        var file = Deck("<p:sldId id='256' r:id='r1'/>", "r1 slide slides/slide1.xml", "", Make.Links("r1 comments ../comments/comment1.xml"),
+            ("ppt/comments/comment1.xml", Make.Slide("cmLst", $"<p:cm>{text}</p:cm>")));
+        Assert.Contains("refused Damaged", Blocks.Of(file));
+    }
+
+    [Fact]
     public void Text_of_hidden_shapes_of_a_locked_canvas_is_marked()
     {
         static string Shape(string text, string hidden = "") => $"<a:sp><a:nvSpPr><a:cNvPr id='1' name='s'{hidden}/></a:nvSpPr><a:txSp><a:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody></a:txSp></a:sp>";
@@ -1882,6 +1916,7 @@ public sealed class OfficeTests
     [InlineData("h%201.xml", "word/h 1.xml", "word/h%201.xml")]
     // Decoding would make another path, or no text.
     [InlineData("a%2Fh.xml", "word/a/h.xml", null)]
+    [InlineData("%2e%2e/h.xml", "h.xml", null)]
     [InlineData("a%5Ch.xml", "word/a/h.xml", null)]
     [InlineData("h%09.xml", "word/h\t.xml", null)]
     [InlineData("h%FF.xml", "word/h\u00ff.xml", null)]
@@ -1927,10 +1962,10 @@ public sealed class OfficeTests
     [InlineData("<p:sldId id='256' r:id='r2'/>", "r1 slide slides/slide1.xml")]
     public void A_slide_whose_part_cannot_be_found_is_refused(string id, string link) => Assert.Contains("refused Damaged", Blocks.Of(Deck(id, link, "")));
 
-    private static byte[] Deck(string ids, string link, string slide, string? slideLinks = null) => Make.Zip(
+    private static byte[] Deck(string ids, string link, string slide, string? slideLinks = null, params (string, string)[] more) => Make.Zip(
         [("_rels/.rels", Make.Links("r1 officeDocument ppt/presentation.xml")), ("ppt/presentation.xml", Make.Slide("presentation", $"<p:sldIdLst>{ids}</p:sldIdLst>")),
             ("ppt/_rels/presentation.xml.rels", Make.Links(link)), ("ppt/slides/slide1.xml", Make.Slide("sld", slide)),
-            .. slideLinks is null ? [] : (ReadOnlySpan<(string, string)>)[("ppt/slides/_rels/slide1.xml.rels", slideLinks)]]);
+            .. slideLinks is null ? [] : (ReadOnlySpan<(string, string)>)[("ppt/slides/_rels/slide1.xml.rels", slideLinks)], .. more]);
 
     [Fact]
     public void Macros_and_objects_are_told_of_under_any_name()

@@ -1,6 +1,11 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.Versioning;
+using Fast.Sandbox;
+using Microsoft.Win32.SafeHandles;
 using Microsoft.ML.OnnxRuntime;
 using Xunit;
 
@@ -201,6 +206,28 @@ public sealed class OcrTests(ITestOutputHelper log)
         Assert.Throws<ArgumentException>(() => OcrFormat.Write([Some with { Characters = [new(new string('é', 128), 0, 1)] }]));
     }
 
+    /// <summary>Needs no reader: its answer lies in a file, where the pipe from it would be.</summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public async Task A_wrong_answer_ends_the_reader()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Ending a reader calls Windows.");
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        static FileStream Temporary() => new(Path.Combine(AppContext.BaseDirectory, "pipe-" + Path.GetRandomFileName()),
+            FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        var program = (Isolated)RuntimeHelpers.GetUninitializedObject(typeof(Isolated));
+        using var answer = Temporary();
+        // One byte, which is no version that there is.
+        answer.Write([1, 0, 0, 0, 9]);
+        answer.Position = 0;
+        using var job = new SafeFileHandle(0, true);
+        foreach (var (field, value) in new (string, object)[] { ("_input", Temporary()), ("_output", answer), ("_job", job), ("_process", new SafeWaitHandle(0, true)) })
+            typeof(Isolated).GetField(field, hidden)!.SetValue(program, value);
+        var reader = (PictureReader)typeof(PictureReader).GetConstructor(hidden, [typeof(Isolated)])!.Invoke([program]);
+        Assert.Null(await reader.Read(new byte[4], 1, 1, TimeSpan.FromSeconds(30)));
+        Assert.True(job.IsClosed);
+    }
+
     /// <summary>The line of pack.ps1 that fills the licences of the reader, run on a folder that has files that stay out.</summary>
     [Fact]
     public void Hidden_and_dot_files_are_not_packed_with_the_licences()
@@ -227,7 +254,11 @@ public sealed class OcrTests(ITestOutputHelper log)
             var script = Path.Combine(folder, "try.ps1");
             File.WriteAllText(script, $"$ErrorActionPreference = 'Stop'\n$part = \"$PSScriptRoot/part\"\n{line}\n");
             using var run = Process.Start(new ProcessStartInfo("pwsh", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script]))!;
-            run.WaitForExit();
+            if (!run.WaitForExit(TimeSpan.FromMinutes(1)))
+            {
+                run.Kill(true);
+                Assert.Fail("pwsh did not end.");
+            }
             Assert.Equal(0, run.ExitCode);
             Assert.Equal(["seen.txt"], Directory.GetFiles(Path.Combine(folder, "part", "licenses")).Select(Path.GetFileName));
         }

@@ -46,8 +46,8 @@ use crate::win::{last, ok, owned, raw, wide, Code};
 pub enum Kind {
     /// Not even what Windows opens to all containers.
     Strict,
-    /// Also some system files and COM objects, and most of the user's settings in the registry, for reading only. Only for
-    /// computers on which `Strict` does not work.
+    /// Also some system files and COM objects, and most of the user's settings in the registry, for reading only. Tools
+    /// use `Strict` alone and never turn to this one when a start fails; it is for a probe to compare the two.
     Ordinary,
 }
 

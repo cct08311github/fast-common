@@ -60,6 +60,8 @@ public sealed class ContainerTests(ITestOutputHelper log)
     [Fact]
     public async Task A_large_workbook_is_read_while_it_arrives()
     {
+        // Skips before the workbook is made.
+        var program = Program();
         const int rows = 200_000, columns = 5;
         var sheet = new System.Text.StringBuilder("<sheetData>");
         for (var row = 1; row <= rows; row++)
@@ -72,7 +74,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
         const string name = "Fast.Test.Read.Large";
         try
         {
-            using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
+            using (var reader = Isolated.Start(program, name, ContainerKind.Strict, 256 << 20))
             {
                 var clock = Stopwatch.StartNew();
                 var (first, cells) = (TimeSpan.Zero, 0L);
@@ -91,7 +93,7 @@ public sealed class ContainerTests(ITestOutputHelper log)
                 Assert.Equal((new EndBlock(true, Reached.None), (long)rows * columns), (end, cells));
             }
             // Too little time: the program is ended, and the result is null whatever was made of the output.
-            using (var reader = Isolated.Start(Program(), name, ContainerKind.Strict, 256 << 20))
+            using (var reader = Isolated.Start(program, name, ContainerKind.Strict, 256 << 20))
                 Assert.Null(await reader.Exchange(input, (output, code) => DocumentAnswer.Read(output, Purpose.OnlyCells, code).Last(), TimeSpan.FromMilliseconds(100)));
         }
         finally { Forget(name); }
@@ -100,6 +102,8 @@ public sealed class ContainerTests(ITestOutputHelper log)
     [Fact]
     public async Task Much_goes_through()
     {
+        // Skips before the text is made.
+        _ = Program();
         try
         {
             var text = new byte[40 << 20];

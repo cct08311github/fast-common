@@ -282,7 +282,7 @@ class Check(unittest.TestCase):
                                  ({"equal": ["ab"], "unequal": good}, "equal: 'ab' is not two texts"),
                                  ({"equal": [["a"]], "unequal": good}, "equal: ['a'] is not two texts"),
                                  ({"equal": [["a", 1]], "unequal": good}, "equal: ['a', 1] is not two texts")):
-            with self.subTest(message):
+            with self.subTest(message, content=content):
                 self.rewritten("folding-cases.json", content, message)
 
     def test_version_names_of_another_shape(self):
@@ -290,7 +290,7 @@ class Check(unittest.TestCase):
                                  ({}, "there are no version name cases"),
                                  ({"cases": 1}, "there are no version name cases"),
                                  ({"cases": [1]}, "the version name case 1 is not an object")):
-            with self.subTest(message):
+            with self.subTest(message, content=content):
                 self.rewritten("version-names.json", content, message)
 
     def top(self, name, change, message):

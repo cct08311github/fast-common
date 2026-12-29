@@ -50,6 +50,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             if (forms.Skips(reader)) return;
             // Comments are a plain text, or since 2021 paragraphs as on a slide.
             var start = reader.NodeType == XmlNodeType.Element;
+            // As in Word: what follows an element inside of a text would be lost.
+            if (inText && start) throw RefusedException.Damaged;
             if (reader.Is("text", P) || reader.Is("t", A)) inText = start && !reader.IsEmptyElement;
             else if (start && reader.Is("br", A)) runs.Add("\n");
             else if (inText && reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace) runs.Add(reader.Value);
@@ -78,8 +80,10 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
         string? target = null;
         // A link is that of a text only in the properties of its run; a shape or the end of a paragraph has links too.
         var (inRun, inProperties) = (false, false);
-        // The depth of the shape that began last, and of the hidden one that all up to its end stands in, or -1.
-        var (shape, hidden) = (-1, -1);
+        // The depths of the shapes around, of the properties that hold the name of one, and of the hidden shape that all up
+        // to its end stands in, or -1.
+        var shapes = new Stack<int>();
+        var (naming, hidden) = (-1, -1);
         RunMarks Hidden() => hidden < 0 ? RunMarks.None : RunMarks.Hidden;
         Xml.Read(package, part, limits, root => root.Is(kind == SectionKind.Slide ? "sld" : "notes", P), reader =>
         {
@@ -90,6 +94,8 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
                 answer.Section(kind, name, reader.GetAttribute("show") is "0" or "false" ? SectionMarks.Hidden : 0);
             }
             if (forms.Skips(reader)) return;
+            // As in Word: what follows an element inside of a text would be lost.
+            if (inText && start) throw RefusedException.Damaged;
             if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace)
             {
                 if (inText) runs.Add(reader.Value, Hidden());
@@ -98,10 +104,20 @@ internal sealed class SlideReader(Package package, Limits limits, Answer answer)
             // A locked canvas has shapes of its own, under the same names in DrawingML.
             if (reader.NamespaceURI is P or A)
             {
-                // What a shape is called and whether it is hidden comes first in it, before a shape inside of it.
-                if (start && !reader.IsEmptyElement && reader.LocalName is "spTree" or "grpSp" or "sp" or "graphicFrame" or "cxnSp" or "pic" or "contentPart") shape = reader.Depth;
-                else if (start && reader.LocalName == "cNvPr" && hidden < 0 && Xml.IsTrue(reader.GetAttribute("hidden"))) hidden = shape;
-                else if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == hidden) hidden = -1;
+                // What a shape is called and whether it is hidden stands in its non-visual properties; a cNvPr elsewhere
+                // says nothing of a shape.
+                if (start && !reader.IsEmptyElement)
+                {
+                    if (reader.LocalName is "spTree" or "grpSp" or "sp" or "graphicFrame" or "cxnSp" or "pic" or "contentPart") shapes.Push(reader.Depth);
+                    else if (reader.LocalName is "nvSpPr" or "nvGrpSpPr" or "nvGraphicFramePr" or "nvCxnSpPr" or "nvPicPr" or "nvContentPartPr") naming = reader.Depth;
+                }
+                if (start && reader.LocalName == "cNvPr" && reader.Depth == naming + 1 && hidden < 0 && Xml.IsTrue(reader.GetAttribute("hidden"))) hidden = shapes.TryPeek(out var around) ? around : -1;
+                else if (reader.NodeType == XmlNodeType.EndElement)
+                {
+                    if (reader.Depth == naming) naming = -1;
+                    if (shapes.TryPeek(out var shape) && reader.Depth == shape) shapes.Pop();
+                    if (reader.Depth == hidden) hidden = -1;
+                }
             }
             if (reader.NamespaceURI == P)
             {

@@ -58,7 +58,7 @@ public sealed class PageTests(ITestOutputHelper log)
     {
         byte[] pad = Convert.FromHexString("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A");
         byte[] id = new byte[16], allowed = [0xFC, 0xFF, 0xFF, 0xFF];
-        byte[] padded = [.. Encoding.ASCII.GetBytes(password), .. pad];
+        byte[] padded = [.. Encoding.Latin1.GetBytes(password), .. pad];
         padded = padded[..32];
         var owner = Rc4(MD5.HashData(padded)[..5], padded);
         var key = MD5.HashData([.. padded, .. owner, .. allowed, .. id])[..5];
@@ -189,6 +189,20 @@ public sealed class PageTests(ITestOutputHelper log)
         }));
         Assert.Equal((0, 0, 255), Color(pixels, Side, 100, 900));
         Assert.Equal((255, 255, 255), Color(pixels, Side, 900, 100));
+    }
+
+    [Fact]
+    public async Task A_password_of_other_letters_or_of_great_length_does_no_harm()
+    {
+        var document = Document(0, "0 g", "/Type1 /BaseFont /Helvetica", password: "caf\u00e9");
+        Assert.True(await Talk(ContainerKind.Strict, document, talk =>
+        {
+            Assert.Equal(PageFailure.Password, talk.Open("\u5bc6\u78bc").Failure);
+            // The most that its length in front can say, and one more, of which nothing is sent.
+            Assert.Equal(PageFailure.Password, talk.Open(new string('x', ushort.MaxValue)).Failure);
+            Assert.Throws<OverflowException>(() => talk.Open(new string('x', ushort.MaxValue + 1)));
+            Assert.NotNull(talk.Open("caf\u00e9").Pages);
+        }));
     }
 
     [Fact]

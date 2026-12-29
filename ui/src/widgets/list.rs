@@ -382,7 +382,7 @@ impl List {
     }
 
     /// Updates if the data no longer match what is held.
-    fn follow(&mut self, items: &dyn Items) {
+    pub(crate) fn follow(&mut self, items: &dyn Items) {
         let count = items.count();
         let gone = |(i, id): (usize, u64)| i >= count || items.id(i) != id || !items.enabled(i);
         if count == self.count && !self.selected.is_some_and(gone) {
