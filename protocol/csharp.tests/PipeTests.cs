@@ -122,9 +122,14 @@ public sealed class PipeTests
     public void AStandardHandleThatIsNotOneEndsWithTwo()
     {
         OnlyOnWindows();
-        var writer = Console.Out;
+        // Asking for a reader reads nothing.
+        var (reader, writer) = (Console.In, Console.Out);
         try { Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => number == -10 ? 0x7ffffff0 : 0x7ffffff4)); }
-        finally { Console.SetOut(writer); }
+        finally
+        {
+            Console.SetIn(reader);
+            Console.SetOut(writer);
+        }
     }
 
     /// <summary>Files stand in for the handles: they are no pipe, so nothing is read after they were taken.</summary>
@@ -147,12 +152,14 @@ public sealed class PipeTests
             return handle;
         }).ToArray();
         var (mine, writer, said) = (GetStdHandle(errorNumber), Console.Error, new StringWriter());
-        // Standard output is left in every case, as it is closed later.
+        // Standard input and output are left in every case, as they are closed later.
         var (printer, printed) = (Console.Out, new StringWriter());
+        var reader = Console.In;
         try
         {
             Console.SetError(said);
             Console.SetOut(printed);
+            Console.SetIn(new StringReader("x"));
             Assert.NotEqual(0, SetStdHandle(errorNumber, files[error]));
             Assert.Equal((null, 2), StandardRequest.Read(FastProgram.FastPdf, _ => true, number => files[number == -10 ? input : output]));
             Assert.Equal(left ? 0 : files[error], GetStdHandle(errorNumber));
@@ -160,12 +167,14 @@ public sealed class PipeTests
             Assert.Equal(left ? "" : "x", said.ToString());
             Console.Out.Write("x");
             Assert.Equal("", printed.ToString());
+            Assert.Equal(-1, Console.In.Read());
         }
         finally
         {
             _ = SetStdHandle(errorNumber, mine);
             Console.SetError(writer);
             Console.SetOut(printer);
+            Console.SetIn(reader);
             foreach (var i in Enumerable.Range(0, 3).Except([input, output])) new SafeFileHandle(files[i], true).Dispose();
         }
     }

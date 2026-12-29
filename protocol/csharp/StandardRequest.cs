@@ -40,7 +40,9 @@ public sealed partial class StandardRequest
         try
         {
             nint first = take(inputNumber), second = take(outputNumber);
-            // A Console.Out that was asked for before holds on to the number of standard output, which is closed later.
+            // A Console.In or Console.Out that was asked for before holds on to a number that is closed later, so that
+            // reading or writing could meet a file that got the number since.
+            Console.SetIn(TextReader.Null);
             Console.SetOut(TextWriter.Null);
             // Before anything can close them.
             LeaveSharedError(first, second);
