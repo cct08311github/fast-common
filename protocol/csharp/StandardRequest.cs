@@ -146,49 +146,101 @@ public sealed partial class StandardRequest
         public delegate* unmanaged[Cdecl]<int, int> Close;
     }
 
-    /// <summary>
-    /// The shared C runtime of this name, when the process has loaded it. It is not loaded for this: one that comes later
-    /// notes no handle.
-    /// </summary>
-    private static unsafe Runtime? Loaded(string name)
+    /// <summary>The C runtime in this module. A module without all four functions is none.</summary>
+    private static unsafe Runtime? In(nint module)
     {
-        var module = GetModuleHandleW(name);
-        if (module == 0) return null;
-        nint Find(string function) => NativeLibrary.TryGetExport(module, function, out var found) ? found : throw new Win32Exception();
+        if (!NativeLibrary.TryGetExport(module, "_get_osfhandle", out var get) || !NativeLibrary.TryGetExport(module, "_open", out var open)
+            || !NativeLibrary.TryGetExport(module, "_dup2", out var dup2) || !NativeLibrary.TryGetExport(module, "_close", out var close)) return null;
         return new Runtime
         {
-            GetOsfHandle = (delegate* unmanaged[Cdecl]<int, nint>)Find("_get_osfhandle"),
-            Open = (delegate* unmanaged[Cdecl]<byte*, int, int>)Find("_open"),
-            Dup2 = (delegate* unmanaged[Cdecl]<int, int, int>)Find("_dup2"),
-            Close = (delegate* unmanaged[Cdecl]<int, int>)Find("_close"),
+            GetOsfHandle = (delegate* unmanaged[Cdecl]<int, nint>)get,
+            Open = (delegate* unmanaged[Cdecl]<byte*, int, int>)open,
+            Dup2 = (delegate* unmanaged[Cdecl]<int, int, int>)dup2,
+            Close = (delegate* unmanaged[Cdecl]<int, int>)close,
         };
+    }
+
+    /// <summary>Every module that the process has loaded.</summary>
+    private static unsafe nint[] Modules()
+    {
+        const nint thisProcess = -1;
+        var modules = new nint[256];
+        while (true)
+        {
+            var size = (uint)(modules.Length * sizeof(nint));
+            uint needed;
+            fixed (nint* list = modules)
+                if (K32EnumProcessModules(thisProcess, list, size, out needed) == 0) throw new Win32Exception();
+            var count = (int)(needed / (uint)sizeof(nint));
+            if (needed <= size) return modules[..count];
+            // Far more than any process has.
+            if (count > 1 << 16) throw new Win32Exception();
+            // Another thread can load some in between.
+            modules = new nint[count + 64];
+        }
+    }
+
+    /// <summary>Puts NUL where this C runtime notes one of the two handles, and says whether it did.</summary>
+    private static unsafe bool Turn(Runtime runtime, nint input, nint output)
+    {
+        var turned = false;
+        for (var number = 0; number < 3; number++)
+        {
+            var handle = runtime.GetOsfHandle(number);
+            // -2 stands for none.
+            if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
+            TurnToNul(runtime, number, handle);
+            turned = true;
+        }
+        return turned;
+    }
+
+    /// <summary>STARTUPINFOW.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct StartupInfo
+    {
+        public uint Size;
+        public nint Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public ushort Show, Reserved2Size;
+        public nint Reserved2, Input, Output, Error;
+    }
+
+    /// <summary>
+    /// Whoever started this program can hand it the handles for its C runtimes, as _spawn of the C runtime does. A
+    /// runtime reads their number first, so none that is loaded from now on notes one of them.
+    /// </summary>
+    private static void ForgetHandedOnHandles()
+    {
+        GetStartupInfoW(out var startup);
+        // It points into the parameters of this process, which has room for the number, at any place.
+        if (startup.Reserved2Size >= 4 && startup.Reserved2 != 0) Marshal.WriteInt32(startup.Reserved2, 0);
     }
 
     /// <summary>
     /// Each C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
     /// through those notes. Where a note of a runtime that the process has loaded holds a handle that is closed later,
-    /// NUL takes its place.
+    /// NUL takes its place. A runtime that is loaded later notes none of the two.
     /// </summary>
-    // A runtime that is loaded after this notes none. A DLL that was loaded before and has a runtime of its own inside
-    // keeps its notes, which cannot be reached from here. The native build of .NET links ucrtbase.dll, not a copy of it.
-    private static unsafe void LeaveRuntimeHandles(nint input, nint output)
+    // A DLL that was loaded before and has a runtime inside that it does not export keeps its notes, which cannot be
+    // reached from here. The native build of .NET links ucrtbase.dll, not a copy of it.
+    private static void LeaveRuntimeHandles(nint input, nint output)
     {
         const int inputNumber = -10, outputNumber = -11, errorNumber = -12;
-        Runtime?[] runtimes = [Loaded("ucrtbase.dll"), Loaded("msvcrt.dll")];
+        const uint fromAddress = 4;
+        ForgetHandedOnHandles();
         // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
         var error = GetStdHandle(errorNumber);
         var turned = false;
-        foreach (var runtime in runtimes)
+        foreach (var found in Modules())
         {
-            if (runtime is not { } one) continue;
-            for (var number = 0; number < 3; number++)
+            // Held, so that no other thread unloads it meanwhile. One that is gone already needs nothing.
+            if (GetModuleHandleExW(fromAddress, found, out var held) == 0) continue;
+            try
             {
-                var handle = one.GetOsfHandle(number);
-                // -2 stands for none.
-                if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
-                TurnToNul(one, number, handle);
-                turned = true;
+                if (In(held) is { } runtime) turned |= Turn(runtime, input, output);
             }
+            finally { _ = FreeLibrary(held); }
         }
         if (turned && (SetStdHandle(inputNumber, 0) == 0 || SetStdHandle(outputNumber, 0) == 0 || SetStdHandle(errorNumber, error) == 0))
             throw new Win32Exception();
@@ -244,7 +296,10 @@ public sealed partial class StandardRequest
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GetHandleInformation(nint handle, out uint flags);
-    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)] private static partial nint GetModuleHandleW(string name);
+    [LibraryImport("kernel32", SetLastError = true)] private static unsafe partial int K32EnumProcessModules(nint process, nint* modules, uint size, out uint needed);
+    [LibraryImport("kernel32")] private static partial int GetModuleHandleExW(uint flags, nint address, out nint module);
+    [LibraryImport("kernel32")] private static partial int FreeLibrary(nint module);
+    [LibraryImport("kernel32")] private static partial void GetStartupInfoW(out StartupInfo startup);
     [LibraryImport("kernel32", SetLastError = true)]
     private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }

@@ -8,7 +8,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+    FreeLibrary, GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+    HANDLE_FLAG_PROTECT_FROM_CLOSE, HMODULE,
 };
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
@@ -17,10 +18,14 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleHandleExW, GetProcAddress, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+};
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetStartupInfoW, STARTUPINFOW};
 
 use super::client::{limit, pass_on, Failed};
-use super::{ok, owned, raw, wide, EXCHANGE};
+use super::{ok, owned, raw, EXCHANGE};
 use crate::{Action, Answer, Code, Program, Request, MOST, MOST_WITH_CAPTURE};
 
 /// What came through standard input.
@@ -205,56 +210,97 @@ struct Runtime {
 
 const LINKED: Runtime = Runtime { get_osfhandle: _get_osfhandle, open: _open, dup2: _dup2, close: _close };
 
-/// The shared C runtime of this name, when the process has loaded it. It is not loaded for this: one that comes later
-/// notes no handle.
-fn loaded(name: &str) -> io::Result<Option<Runtime>> {
-    // SAFETY: the name ends with a zero.
-    let module = unsafe { GetModuleHandleW(wide(name).as_ptr()) };
-    if module.is_null() {
-        return Ok(None);
-    }
-    let find = |function: &CStr| {
-        // SAFETY: the module stays loaded, and the name ends with a zero.
-        unsafe { GetProcAddress(module, function.as_ptr().cast()) }.ok_or_else(io::Error::last_os_error)
-    };
+/// The C runtime in this module. A module without all four functions is none.
+fn runtime_in(module: HMODULE) -> Option<Runtime> {
+    // SAFETY: the module is held by the caller, and the name ends with a zero.
+    let find = |function: &CStr| unsafe { GetProcAddress(module, function.as_ptr().cast()) };
     type Found = unsafe extern "system" fn() -> isize;
     // SAFETY: the C runtime of Windows declares the four functions like this.
     unsafe {
-        Ok(Some(Runtime {
+        Some(Runtime {
             get_osfhandle: std::mem::transmute::<Found, GetOsfhandle>(find(c"_get_osfhandle")?),
             open: std::mem::transmute::<Found, Open>(find(c"_open")?),
             dup2: std::mem::transmute::<Found, Dup2>(find(c"_dup2")?),
             close: std::mem::transmute::<Found, Close>(find(c"_close")?),
-        }))
+        })
+    }
+}
+
+/// Every module that the process has loaded.
+fn modules() -> io::Result<Vec<HMODULE>> {
+    let mut modules: Vec<HMODULE> = vec![null_mut(); 256];
+    loop {
+        let size = std::mem::size_of_val(modules.as_slice()) as u32;
+        let mut needed = 0;
+        // SAFETY: the list has the size that is said.
+        ok(unsafe { K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), size, &mut needed) })?;
+        let count = needed as usize / size_of::<HMODULE>();
+        if needed <= size {
+            modules.truncate(count);
+            return Ok(modules);
+        }
+        // Far more than any process has.
+        if count > 1 << 16 {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        // Another thread can load some in between.
+        modules.resize(count + 64, null_mut());
+    }
+}
+
+/// Puts NUL where this C runtime notes one of the two handles, and says whether it did.
+fn turn_runtime(runtime: &Runtime, input: HANDLE, output: HANDLE) -> io::Result<bool> {
+    let mut turned = false;
+    for number in 0..3 {
+        // SAFETY: the numbers of standard input, output and error stay open in a C runtime.
+        let handle = unsafe { (runtime.get_osfhandle)(number) } as HANDLE;
+        // -2 stands for none.
+        if handle.is_null() || handle as isize == -1 || handle as isize == -2 || (handle != input && handle != output) {
+            continue;
+        }
+        turn_to_nul(runtime, number, handle)?;
+        turned = true;
+    }
+    Ok(turned)
+}
+
+/// Whoever started this program can hand it the handles for its C runtimes, as `_spawn` of the C runtime does. A runtime
+/// reads their number first, so none that is loaded from now on notes one of them.
+fn forget_handed_on_handles() {
+    // SAFETY: a structure of numbers and pointers, for which zero is a value, and Windows fills it in.
+    let startup = unsafe {
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        GetStartupInfoW(&mut startup);
+        startup
+    };
+    if startup.cbReserved2 >= 4 && !startup.lpReserved2.is_null() {
+        // SAFETY: it points into the parameters of this process, which has room for the number, at any place.
+        unsafe { startup.lpReserved2.cast::<u32>().write_unaligned(0) };
     }
 }
 
 /// Each C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
 /// through those notes. Where a note of a runtime that the process has loaded holds a handle that is closed later, NUL
-/// takes its place.
-// A runtime that is loaded after this notes none. A DLL that was loaded before and has a runtime of its own inside keeps
-// its notes, which cannot be reached from here.
+/// takes its place. A runtime that is loaded later notes none of the two.
+// A DLL that was loaded before and has a runtime inside that it does not export keeps its notes, which cannot be reached
+// from here.
 fn leave_runtime_handles(input: HANDLE, output: HANDLE) -> io::Result<()> {
-    let runtimes = [Some(LINKED), loaded("ucrtbase.dll")?, loaded("msvcrt.dll")?];
+    forget_handed_on_handles();
     // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
     // SAFETY: only asked for.
     let error = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-    let mut turned = false;
-    for runtime in runtimes.iter().flatten() {
-        for number in 0..3 {
-            // SAFETY: the numbers of standard input, output and error stay open in a C runtime.
-            let handle = unsafe { (runtime.get_osfhandle)(number) } as HANDLE;
-            // -2 stands for none.
-            if handle.is_null()
-                || handle as isize == -1
-                || handle as isize == -2
-                || (handle != input && handle != output)
-            {
-                continue;
-            }
-            turn_to_nul(runtime, number, handle)?;
-            turned = true;
+    let mut turned = turn_runtime(&LINKED, input, output)?;
+    for found in modules()? {
+        let mut held = null_mut();
+        // Held, so that no other thread unloads it meanwhile. One that is gone already needs nothing.
+        // SAFETY: with this flag the second argument is only an address.
+        if unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, found.cast(), &mut held) } == 0 {
+            continue;
         }
+        let done = runtime_in(held).map_or(Ok(false), |runtime| turn_runtime(&runtime, input, output));
+        // SAFETY: the reference that was just taken.
+        unsafe { FreeLibrary(held) };
+        turned |= done?;
     }
     if turned {
         // SAFETY: as in `take`.

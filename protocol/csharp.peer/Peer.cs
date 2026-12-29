@@ -10,6 +10,7 @@ using Microsoft.Win32.SafeHandles;
 // pipe, so that a test leaves none behind. It takes `lock` as well, and with `--wait` it only runs until its input ends.
 // With FAST_PEER_CRT set it loads the shared C runtimes, says after --request for each what became of the handles that
 // it noted, writes through them, and stays 20 s; "shared" gives each the handle of standard output for standard error.
+// With FAST_PEER_CRT_LATE naming a copy of a C runtime it loads that one afterwards and says what it noted.
 // With FAST_PEER_DEAF set it answers --request without reading it, says something on standard error and stays 20 s.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
@@ -50,7 +51,10 @@ switch (args)
             ["turned"] = new JsonArray([.. r.Handles().Select((handle, number) => (JsonNode)(handle != noted[i][number]))]),
             ["written"] = new JsonArray(r.Write(1, "crt"u8.ToArray(), 3), r.Write(2, "crt"u8.ToArray(), 3)),
         })]);
-        asked.Reply(new(Code.Taken, Result: new JsonObject { ["runtimes"] = said }));
+        var result = new JsonObject { ["runtimes"] = said };
+        if (Environment.GetEnvironmentVariable("FAST_PEER_CRT_LATE") is { } late)
+            result["late"] = new JsonArray([.. new CRuntime(late).Handles().Select(handle => (JsonNode)(long)handle)]);
+        asked.Reply(new(Code.Taken, Result: result));
         Thread.Sleep(20_000);
         return 0;
     }

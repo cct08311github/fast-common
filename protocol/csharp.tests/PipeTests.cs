@@ -717,6 +717,99 @@ public sealed class PipeTests
         finally { if (!process.HasExited) process.Kill(); }
     }
 
+    /// <summary>
+    /// The program is started as _spawn of the C runtime does it, with the handles handed on for its C runtimes. A
+    /// runtime that it loads after the take-over must not find them there.
+    /// </summary>
+    [Theory]
+    [InlineData("FAST_PEER_CSHARP")]
+    [InlineData("FAST_PEER_RUST")]
+    public async Task ARuntimeThatIsLoadedLaterNotesNoneOfTheHandlesHandedOn(string variable)
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
+        var stop = TestContext.Current.CancellationToken;
+        // A copy under a name of its own is a C runtime that nothing has loaded yet.
+        var late = Path.Combine(AppContext.BaseDirectory, $"late-{Guid.NewGuid():N}.dll");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "ucrtbase.dll"), late);
+        using var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+        using var output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        using var error = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+        AnonymousPipeServerStream[] pipes = [input, output, error];
+        nint[] passed = [.. pipes.Select(p => p.ClientSafePipeHandle.DangerousGetHandle())];
+        Process? process = null;
+        try
+        {
+            Environment.SetEnvironmentVariable("FAST_PEER_CRT", "passed");
+            Environment.SetEnvironmentVariable("FAST_PEER_CRT_LATE", late);
+            try { process = StartWithHandlesForTheRuntime(file, passed); }
+            finally
+            {
+                Environment.SetEnvironmentVariable("FAST_PEER_CRT", null);
+                Environment.SetEnvironmentVariable("FAST_PEER_CRT_LATE", null);
+            }
+            foreach (var pipe in pipes) pipe.DisposeLocalCopyOfClientHandle();
+            await input.WriteAsync(Word.ToText().Text!, stop);
+            input.Dispose();
+            var printed = await new StreamReader(output).ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            using var answer = JsonDocument.Parse(printed);
+            var result = answer.RootElement.GetProperty("result");
+            // Those loaded at the start had noted what was handed on: standard input and output of it were replaced.
+            foreach (var runtime in result.GetProperty("runtimes").EnumerateArray())
+                Assert.Equal([true, true, false], runtime.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
+            // The later one has none for the two, and standard error as it is.
+            Assert.Equal([-2, -2, (long)passed[2]], result.GetProperty("late").EnumerateArray().Select(e => e.GetInt64()));
+        }
+        finally
+        {
+            if (process is not null)
+            {
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit(10_000);
+                process.Dispose();
+            }
+            try { File.Delete(late); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>Hands the three handles on as _spawn does: their number, a byte of flags for each, then the handles.</summary>
+    private static Process StartWithHandlesForTheRuntime(string file, nint[] handles)
+    {
+        const byte openPipe = 0x01 | 0x08;
+        const int useHandles = 0x100;
+        byte[] notes = [3, 0, 0, 0, openPipe, openPipe, openPipe, .. handles.SelectMany(h => BitConverter.GetBytes((long)h))];
+        var pinned = GCHandle.Alloc(notes, GCHandleType.Pinned);
+        try
+        {
+            var startup = new StandardRequest.StartupInfo
+            {
+                Size = (uint)Marshal.SizeOf<StandardRequest.StartupInfo>(), Flags = useHandles, Input = handles[0], Output = handles[1],
+                Error = handles[2], Reserved2Size = (ushort)notes.Length, Reserved2 = pinned.AddrOfPinnedObject(),
+            };
+            Assert.NotEqual(0, CreateProcessW(file, $"\"{file}\" --request\0".ToCharArray(), 0, 0, 1, 0, 0, 0, ref startup, out var made));
+            var process = Process.GetProcessById((int)made.ProcessId);
+            _ = CloseHandle(made.Process);
+            _ = CloseHandle(made.Thread);
+            return process;
+        }
+        finally { pinned.Free(); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public nint Process, Thread;
+        public uint ProcessId, ThreadId;
+    }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode)]
+    private static extern int CreateProcessW(string application, char[] command, nint process, nint thread, int inherit, uint flags,
+        nint environment, nint directory, ref StandardRequest.StartupInfo startup, out ProcessInformation information);
+    [DllImport("kernel32")]
+    private static extern int CloseHandle(nint handle);
+
     [Theory]
     [InlineData("FAST_PEER_CSHARP", "")]
     [InlineData("FAST_PEER_CSHARP", """{"version":1,"request_id":"r1",""")]

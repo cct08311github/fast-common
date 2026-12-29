@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Claude，2026-12-29 18:10，分支 `claude/project-thread-b0sqt4`。第十輪（`5123d65`）審完，沒有中風險以上；查證時發現的一處已修，code review 通過，送第十一輪。
+**接力棒：** 進行中，Claude，2026-12-29 18:10，分支 `claude/project-thread-b0sqt4`。第十輪（`5123d65`）審完，沒有中風險以上；查證與送審前獨立審查發現的都已修，補審與檢查通過後送第十一輪。
 
 **主線這一版尚未完成全版審查（2026-12-28）：** 使用者決定這一次先合併到 `main`（[PR 15](https://github.com/cct08311github/fast-common/pull/15)）、之後補審，不是審查通過。**不可從這一版發佈**。補審與修正在 `claude/project-thread-b0sqt4` 進行，它已含 `main` 的全部內容。
 

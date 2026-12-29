@@ -3,7 +3,8 @@
 //! it has answered a request with the id "end" that came through the pipe, so that a test leaves none behind.
 //! With FAST_PEER_CRT set it loads the shared C runtimes, says after --request for them and for its own what became of
 //! the handles that each noted, writes through them, and stays 20 s; "shared" gives each the handle of standard output
-//! for standard error first.
+//! for standard error first. With FAST_PEER_CRT_LATE naming a copy of a C runtime it loads that one afterwards and says
+//! what it noted.
 //! It takes `lock` as well, and with `--wait` it only runs until its input ends.
 //! With `--ask` and the program file of the peer in C#, it asks that one and prints which process that one saw.
 #[cfg(not(windows))]
@@ -146,7 +147,11 @@ fn main() {
                     serde_json::json!({ "turned": turned, "written": written })
                 })
                 .collect();
-            reply.send(&Answer::with([("runtimes".to_owned(), said.into())].into_iter().collect()));
+            let mut result = vec![("runtimes".to_owned(), said.into())];
+            if let Ok(late) = std::env::var("FAST_PEER_CRT_LATE") {
+                result.push(("late".to_owned(), shared(&late).handles().to_vec().into()));
+            }
+            reply.send(&Answer::with(result.into_iter().collect()));
             std::thread::sleep(Duration::from_secs(20));
         }
         Some("--request") => match from_input(Program::FastVault, |action| peer.offers(action)) {

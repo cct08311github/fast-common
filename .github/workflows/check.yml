@@ -99,6 +99,7 @@ jobs:
             try { Invoke-DiskPart "select vdisk file=`"$disk`"", 'detach vdisk' }
             catch { Write-Host "$_" }
           }
+          exit 0
       # Built together, one package can get a feature that only another one asks for. The target is Windows, as the
       # features that matter are those of its calls.
       - name: Check each package on its own
