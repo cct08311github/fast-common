@@ -94,6 +94,25 @@ fn lock_is_not_taken_while_another_one_runs() {
     }
 }
 
+/// What C code would write after the take-over goes to NUL, and the noted handles are closed all the same: the output
+/// ends while the program still runs.
+fn the_handles_that_the_c_runtime_noted_are_turned_to_nul(shared: bool) {
+    let mut command = Command::new(peer());
+    command.arg("--request").env("FAST_PEER_CRT", if shared { "shared" } else { "own" });
+    let mut child =
+        Running(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    child.0.stdin.take().unwrap().write_all(&request(r"C:\a.pdf").to_text().unwrap()).unwrap();
+    // Nothing but the answer, or this would not be read.
+    let answer: serde_json::Value = serde_json::from_slice(&child.printed(Duration::from_secs(15))).unwrap();
+    assert!(child.0.try_wait().unwrap().is_none());
+    assert_eq!(answer["result"]["turned"], serde_json::json!([true, true, shared]));
+    assert_eq!(answer["result"]["written"], serde_json::json!([3, 3]));
+    child.0.kill().unwrap();
+    let mut said = String::new();
+    child.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!(said, if shared { "" } else { "crt" });
+}
+
 fn ending() -> Request {
     Request { id: "end".into(), ..request(r"C:\a.pdf") }
 }
@@ -227,6 +246,9 @@ fn bad_starts() {
     assert!(matches!(start_with(&relative, &request(r"C:\a.pdf")), Err(Failed::NotSent(_))));
     // Nothing is sent when the receiver would refuse it anyway.
     assert!(matches!(start_with(&peer(), &request(r"..\a.pdf")), Err(Failed::Invalid(Code::PATH))));
+    for shared in [false, true] {
+        the_handles_that_the_c_runtime_noted_are_turned_to_nul(shared);
+    }
     // Standard input must be a pipe.
     let mut command = Command::new(peer());
     let mut child = Running(command.arg("--request").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap());

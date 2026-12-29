@@ -666,6 +666,41 @@ public sealed class PipeTests
         finally { if (!process.HasExited) process.Kill(); }
     }
 
+    /// <summary>
+    /// What C code would write after the take-over goes to NUL, and the noted handles are closed all the same: the output
+    /// ends while the program still runs.
+    /// </summary>
+    [Theory]
+    [InlineData("FAST_PEER_CSHARP", false)]
+    [InlineData("FAST_PEER_CSHARP", true)]
+    [InlineData("FAST_PEER_RUST", false)]
+    [InlineData("FAST_PEER_RUST", true)]
+    public async Task TheHandlesThatTheCRuntimeNotedAreTurnedToNul(string variable, bool shared)
+    {
+        OnlyOnWindows();
+        var file = Environment.GetEnvironmentVariable(variable);
+        Assert.SkipWhen(file is null, $"{variable} names the program to start.");
+        var stop = TestContext.Current.CancellationToken;
+        var start = new ProcessStartInfo(file, "--request") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.Environment["FAST_PEER_CRT"] = shared ? "shared" : "own";
+        using var process = Process.Start(start)!;
+        try
+        {
+            await process.StandardInput.BaseStream.WriteAsync(Word.ToText().Text!, stop);
+            process.StandardInput.Close();
+            var printed = await process.StandardOutput.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(15), stop);
+            Assert.False(process.HasExited);
+            // Nothing but the answer, or this would not be read.
+            using var answer = JsonDocument.Parse(printed);
+            var result = answer.RootElement.GetProperty("result");
+            Assert.Equal([true, true, shared], result.GetProperty("turned").EnumerateArray().Select(e => e.GetBoolean()));
+            Assert.Equal([3, 3], result.GetProperty("written").EnumerateArray().Select(e => e.GetInt32()));
+            process.Kill();
+            Assert.Equal(shared ? "" : "crt", await process.StandardError.ReadToEndAsync(stop).WaitAsync(TimeSpan.FromSeconds(10), stop));
+        }
+        finally { if (!process.HasExited) process.Kill(); }
+    }
+
     [Theory]
     [InlineData("FAST_PEER_CSHARP", "")]
     [InlineData("FAST_PEER_CSHARP", """{"version":1,"request_id":"r1",""")]

@@ -8,6 +8,8 @@ using Microsoft.Win32.SafeHandles;
 // Takes `word` and, slowly, `status`, says which way the request came, under which id and, through the pipe, from which
 // process, and ends by itself: after 60 s, or once it has answered a request with the id "end" that came through the
 // pipe, so that a test leaves none behind. It takes `lock` as well, and with `--wait` it only runs until its input ends.
+// With FAST_PEER_CRT set it says after --request what became of the handles that the C runtime noted, writes through
+// them, and stays 20 s; "shared" gives the runtime the handle of standard output for standard error first.
 // With FAST_PEER_DEAF set it answers --request without reading it, says something on standard error and stays 20 s.
 if (!OperatingSystem.IsWindows()) return 1;
 var me = new Peer();
@@ -27,6 +29,23 @@ switch (args)
             output.Write(new Answer(Code.Taken).ToText("deaf"));
         Thread.Sleep(20_000);
         return 0;
+    case ["--request"] when Environment.GetEnvironmentVariable("FAST_PEER_CRT") is { } crt:
+    {
+        if (crt == "shared")
+        {
+            _ = Close(2);
+            if (OpenOsfHandle(GetStdHandle(-11), 0) != 2) return 3;
+        }
+        var noted = new[] { GetOsfHandle(0), GetOsfHandle(1), GetOsfHandle(2) };
+        var (asked, code) = StandardRequest.Read(FastProgram.FastPdf, me.Offers);
+        if (asked is null) return code;
+        var turned = new JsonArray([.. noted.Select((handle, number) => (JsonNode)(GetOsfHandle(number) != handle))]);
+        // Before the answer, while the pipe is open: what got into it would stand in front of the answer.
+        var written = new JsonArray(Write(1, "crt"u8.ToArray(), 3), Write(2, "crt"u8.ToArray(), 3));
+        asked.Reply(new(Code.Taken, Result: new JsonObject { ["turned"] = turned, ["written"] = written }));
+        Thread.Sleep(20_000);
+        return 0;
+    }
     case ["--request"]:
         var (request, exitCode) = StandardRequest.Read(FastProgram.FastPdf, me.Offers);
         if (request is null) return exitCode;
@@ -51,6 +70,14 @@ internal static partial class Program
 {
     [DllImport("kernel32")]
     private static extern nint GetStdHandle(int number);
+    [DllImport("ucrtbase", EntryPoint = "_get_osfhandle", CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint GetOsfHandle(int number);
+    [DllImport("ucrtbase", EntryPoint = "_open_osfhandle", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int OpenOsfHandle(nint handle, int how);
+    [DllImport("ucrtbase", EntryPoint = "_write", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int Write(int number, byte[] bytes, int count);
+    [DllImport("ucrtbase", EntryPoint = "_close", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int Close(int number);
 }
 
 internal sealed class Peer : IReceiver

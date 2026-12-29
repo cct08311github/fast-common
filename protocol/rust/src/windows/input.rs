@@ -1,4 +1,5 @@
 //! What a program does when it is started with `--request`.
+use std::ffi::{c_char, c_int};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::OwnedHandle;
@@ -6,7 +7,9 @@ use std::ptr::null_mut;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::Foundation::{
+    GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAG_PROTECT_FROM_CLOSE,
+};
 use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, SetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -59,6 +62,7 @@ impl Reply {
 
 /// Reads the request and, when this program is already open, passes it on. Call this first when the program starts,
 /// before anything has asked for standard input, output or error: a handle that was got before must not be used any more.
+/// What the C runtime has noted of them itself is turned to NUL too.
 pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming {
     let start = Instant::now();
     let (Ok(input), Ok(output)) = (take(STD_INPUT_HANDLE), take(STD_OUTPUT_HANDLE)) else {
@@ -66,6 +70,9 @@ pub fn from_input(program: Program, offered: impl Fn(&str) -> bool) -> Incoming 
     };
     // Before anything can close them.
     leave_shared_error(input, output);
+    if leave_runtime_handles(input, output).is_err() {
+        return Incoming::Done(2);
+    }
     let Ok((input, output)) = owners(input, output) else {
         return Incoming::Done(2);
     };
@@ -171,6 +178,80 @@ fn leave_shared_error(input: HANDLE, output: HANDLE) {
             // There is nothing to do when this fails.
             _ = SetStdHandle(STD_ERROR_HANDLE, null_mut());
         }
+    }
+}
+
+// Of the C runtime that this program is linked with.
+extern "C" {
+    fn _get_osfhandle(number: c_int) -> isize;
+    fn _open(path: *const c_char, how: c_int, ...) -> c_int;
+    fn _dup2(from: c_int, to: c_int) -> c_int;
+    fn _close(number: c_int) -> c_int;
+}
+
+/// The C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
+/// through those notes. Where a note holds a handle that is closed later, NUL takes its place.
+// A DLL that brings a C runtime of its own and is loaded after this notes none, so it needs nothing. One that was loaded
+// before keeps its notes, which cannot be reached from here.
+fn leave_runtime_handles(input: HANDLE, output: HANDLE) -> io::Result<()> {
+    // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
+    // SAFETY: only asked for.
+    let error = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    let mut turned = false;
+    for number in 0..3 {
+        // SAFETY: the numbers of standard input, output and error stay open in the C runtime.
+        let handle = unsafe { _get_osfhandle(number) } as HANDLE;
+        // -2 stands for none.
+        if handle.is_null() || handle as isize == -1 || handle as isize == -2 || (handle != input && handle != output) {
+            continue;
+        }
+        turn_to_nul(number, handle)?;
+        turned = true;
+    }
+    if turned {
+        // SAFETY: as in `take`.
+        unsafe {
+            ok(SetStdHandle(STD_INPUT_HANDLE, null_mut()))?;
+            ok(SetStdHandle(STD_OUTPUT_HANDLE, null_mut()))?;
+            ok(SetStdHandle(STD_ERROR_HANDLE, error))?;
+        }
+    }
+    Ok(())
+}
+
+/// The handle stays open: the C runtime closes it on the way, which is refused while it is protected.
+fn turn_to_nul(number: c_int, handle: HANDLE) -> io::Result<()> {
+    // Read only, write only, not inherited and binary, as the C runtime numbers them.
+    const READ_ONLY: c_int = 0;
+    const WRITE_ONLY: c_int = 1;
+    const NO_INHERIT: c_int = 0x80;
+    const BINARY: c_int = 0x8000;
+    let mut flags = 0;
+    // SAFETY: the handle is open, and only its flags are changed.
+    unsafe {
+        ok(GetHandleInformation(handle, &mut flags))?;
+        ok(SetHandleInformation(handle, HANDLE_FLAG_PROTECT_FROM_CLOSE, HANDLE_FLAG_PROTECT_FROM_CLOSE))?;
+    }
+    let how = if number == 0 { READ_ONLY } else { WRITE_ONLY };
+    // SAFETY: the path ends with a zero. The new number is only used here, and `number` is open. The C runtime ignores
+    // that it could not close the handle of `number`, which nobody else closes meanwhile.
+    let done = unsafe {
+        let nul = _open(c"NUL".as_ptr(), how | BINARY | NO_INHERIT);
+        let done = nul >= 0 && _dup2(nul, number) == 0;
+        if nul >= 0 {
+            _close(nul);
+        }
+        done
+    };
+    // A handle that stayed protected could not be closed, and the caller would wait for the end of the answer.
+    // SAFETY: as above.
+    ok(unsafe {
+        SetHandleInformation(handle, HANDLE_FLAG_PROTECT_FROM_CLOSE, flags & HANDLE_FLAG_PROTECT_FROM_CLOSE)
+    })?;
+    if done {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::Other.into())
     }
 }
 

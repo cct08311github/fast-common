@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
@@ -25,7 +26,8 @@ public sealed partial class StandardRequest
     /// <summary>
     /// Reads the request and, when this program is already open, passes it on. Without a request there is nothing left
     /// to do but to end with the exit code. Call this first when the program starts, before anything has asked for
-    /// standard input, output or error: a writer or handle that was got before must not be used any more.
+    /// standard input, output or error: a writer or handle that was got before must not be used any more. What the C
+    /// runtime has noted of them itself is turned to NUL too.
     /// </summary>
     public static (StandardRequest? Request, int ExitCode) Read(FastProgram program, Func<string, bool> offered) =>
         Read(program, offered, Take);
@@ -43,6 +45,7 @@ public sealed partial class StandardRequest
             Console.SetOut(TextWriter.Null);
             // Before anything can close them.
             LeaveSharedError(first, second);
+            LeaveRuntimeHandles(first, second);
             var (input, output) = Owners(first, second);
             if (input is null || output is null || GetFileType(input) != pipe) return (null, notAsked);
             source = new FileStream(input, FileAccess.Read, 0);
@@ -134,6 +137,52 @@ public sealed partial class StandardRequest
     }
 
     /// <summary>
+    /// The C runtime notes the handles of standard input, output and error when it is loaded, and C and C++ code writes
+    /// through those notes. Where a note holds a handle that is closed later, NUL takes its place.
+    /// </summary>
+    // A DLL that brings a C runtime of its own and is loaded after this notes none, so it needs nothing. One that was
+    // loaded before keeps its notes, which cannot be reached from here.
+    private static void LeaveRuntimeHandles(nint input, nint output)
+    {
+        const int inputNumber = -10, outputNumber = -11, errorNumber = -12;
+        // A C runtime of a console program sets the standard handles along; they are set back to what they are now.
+        var error = GetStdHandle(errorNumber);
+        var turned = false;
+        for (var number = 0; number < 3; number++)
+        {
+            var handle = GetOsfHandle(number);
+            // -2 stands for none.
+            if (handle is 0 or -1 or -2 || handle != input && handle != output) continue;
+            TurnToNul(number, handle);
+            turned = true;
+        }
+        if (turned && (SetStdHandle(inputNumber, 0) == 0 || SetStdHandle(outputNumber, 0) == 0 || SetStdHandle(errorNumber, error) == 0))
+            throw new Win32Exception();
+    }
+
+    /// <summary>The handle stays open: the C runtime closes it on the way, which is refused while it is protected.</summary>
+    private static void TurnToNul(int number, nint handle)
+    {
+        const uint protect = 2;
+        const int readOnly = 0, writeOnly = 1, noInherit = 0x80, binary = 0x8000;
+        if (GetHandleInformation(handle, out var flags) == 0 || SetHandleInformation(handle, protect, protect) == 0) throw new Win32Exception();
+        bool done;
+        try
+        {
+            var nul = Open("NUL", (number == 0 ? readOnly : writeOnly) | binary | noInherit);
+            // The C runtime ignores that it could not close the handle.
+            done = nul >= 0 && Dup2(nul, number) == 0;
+            if (nul >= 0) _ = Close(nul);
+        }
+        finally
+        {
+            // A handle that stayed protected could not be closed, and the caller would wait for the end of the answer.
+            if (SetHandleInformation(handle, protect, flags & protect) == 0) throw new Win32Exception();
+        }
+        if (!done) throw new Win32Exception();
+    }
+
+    /// <summary>
     /// One owner for each of the two. Both can be the same handle, which must not be closed twice. No program started
     /// later gets either; otherwise the caller would never see the end of the answer.
     /// </summary>
@@ -159,6 +208,15 @@ public sealed partial class StandardRequest
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetStdHandle(int number, nint handle);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetHandleInformation(nint handle, uint what, uint flags);
     [LibraryImport("kernel32")] private static partial int GetFileType(SafeFileHandle file);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetHandleInformation(nint handle, out uint flags);
+    [LibraryImport("ucrtbase", EntryPoint = "_get_osfhandle"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial nint GetOsfHandle(int number);
+    [LibraryImport("ucrtbase", EntryPoint = "_open", StringMarshalling = StringMarshalling.Utf8), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int Open(string path, int how);
+    [LibraryImport("ucrtbase", EntryPoint = "_dup2"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int Dup2(int from, int to);
+    [LibraryImport("ucrtbase", EntryPoint = "_close"), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int Close(int number);
     [LibraryImport("kernel32", SetLastError = true)]
     private static partial int DuplicateHandle(nint fromProcess, nint handle, nint toProcess, out nint copy, uint access, int inherit, uint options);
 }
