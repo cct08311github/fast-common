@@ -187,14 +187,14 @@ SPACE_ESCAPE = re.compile(r"(?<!\\)\\+[ntr]")
 # The control codes of a terminal, with the escape as it is or written out: the sequences that begin `ESC [`, with
 # colours among them, the choice of a character set and `ESC ]` up to what ends it. No part may be the `\`, `%` or
 # `&` that begins another way of writing a character.
-def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+"):
+def control_code(bare, written, inside=r"[^\x07\x1b\\\n]", before=r"(?<!\\)\\+", slashes=("", ""), titles=True):
     """The pattern, for an escape that stands as one of `bare` or as backslashes and one of `written`."""
-    return (
-        rf"(?:{bare}|{before}{written})(?:\[[0-?]{{0,40}}[ -$'-/]{{0,4}}[@-\[\]-~]|[()][AB0]"
+    title = (
         rf"|\]{inside}{{0,2000}}(?:\x07|(?<!\\)\\+(?:a|x07|u0007|007)"
         # No backslash may follow what ends it, as that one could no longer begin a code.
-        rf"|(?:(?:{bare})\\|(?<!\\)\\+{written}\\\\)(?!\\)))"
+        rf"|(?:(?:{bare})\\{slashes[0]}|(?<!\\)\\+{written}\\\\{slashes[1]})(?!\\))"
     )
+    return rf"(?:{bare}|{before}{written})(?:\[[0-?]{{0,40}}[ -$'-/]{{0,4}}[@-\[\]-~]|[()][AB0]{title if titles else ''})"
 
 
 USUAL_ESCAPE = (r"\x1b", r"(?:x1[bB]|u001[bB]|033|e)")
@@ -208,6 +208,14 @@ LAST_CODE = control_code(*USUAL_ESCAPE, before=r"\\")
 OTHER_INSIDE = r"(?:(?!\^\[\]|#x1[bB]\])[^\x07\x1b\\\n])"
 OTHER_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE)
 OTHER_LAST_CODE = control_code(*OTHER_ESCAPE, OTHER_INSIDE, before=r"\\")
+# Once more for the text within `ESC ]`, which may end in further ways: `ESC` written `\u{1b}`, the backslash of
+# `ESC \\` twice or, behind an escape that is written out, once, and `^[\\` before what reads like another end.
+TITLE_ESCAPE = (OTHER_ESCAPE[0], r"(?:x1[bB]|u001[bB]|u\{0{0,4}1[bB]\}|0?33|[eE])")
+TITLE_SIGN = re.compile(rf"(?:{OTHER_ESCAPE[0]}|\\{TITLE_ESCAPE[1]})\]")
+TITLE_INSIDE = r"(?:(?!\^\[[\]\\]|#x1[bB][\]\\])[^\x07\x1b\\\n])"
+TITLE_SLASHES = (r"{1,2}", r"?")
+TITLE_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, slashes=TITLE_SLASHES)
+TITLE_LAST_CODE = control_code(*TITLE_ESCAPE, TITLE_INSIDE, before=r"\\", slashes=TITLE_SLASHES)
 # One character of a web address written with percent signs, in as many bytes as UTF-8 takes for it.
 TRAIL = "%[89ABab][0-9A-Fa-f]"
 PERCENT = (
@@ -231,6 +239,17 @@ class Codes:
 USUAL = Codes(CODE, LAST_CODE)
 # Read besides the usual ones, never instead: `^[` is common in expressions, where it begins no code.
 OTHER = Codes(OTHER_CODE, OTHER_LAST_CODE)
+TITLE = Codes(TITLE_CODE, TITLE_LAST_CODE)
+# And with titles left as they are: what ends one may take the backslash of the code that follows.
+NOT_TITLES = Codes(
+    control_code(*TITLE_ESCAPE, titles=False), control_code(*TITLE_ESCAPE, before=r"\\", titles=False)
+)
+
+
+def kinds_of(text):
+    """The kinds of control codes to read a text with."""
+    signs = ((OTHER_SIGN, OTHER), (TITLE_SIGN, TITLE), (TITLE_SIGN, NOT_TITLES))
+    return [USUAL, *(codes for sign, codes in signs if sign.search(text))]
 # Without the control codes, as what looks like one may be the beginning of a thing.
 NO_CODES = (re.compile(rf"(?P<percent>{PERCENT})|{ESCAPE.pattern}"), ESCAPE)
 
@@ -838,7 +857,7 @@ def unhidden(text, hidden, code=" "):
 def restored_forms(text):
     """Every way in which the text is read besides as it stands, each with its `where`, one at a time."""
     ways, spacing, coded = [], [], False
-    for codes in (USUAL, OTHER) if OTHER_SIGN.search(text) else (USUAL,):
+    for codes in kinds_of(text):
         ways += [(codes.hidden, " "), (codes.and_spaces, " ")]
         spacing.append(codes.and_spaces)
         if codes.alone.search(text):
@@ -859,7 +878,7 @@ def restored_forms(text):
     # control code is seen only after that. A real escape elsewhere in the text says nothing about these.
     form, where = unhidden(text, NO_CODES[0])
     if form.count("\x1b") > text.count("\x1b"):
-        for codes in (USUAL, OTHER) if OTHER_SIGN.search(form) else (USUAL,):
+        for codes in kinds_of(form):
             for code in (" ", ""):
                 again, within = composed(form, where, codes.alone, code)
                 yield again, within
@@ -879,8 +898,8 @@ def composed(form, where, hidden, code=" "):
 
 
 def web_paths(text):
-    """Where the web addresses of a text run, up to what they ask for."""
-    return [(web.start(), web.start() + len(re.split("[?#\x1b]", web[0])[0])) for web in WEB_ADDRESS.finditer(text)]
+    """Where the web addresses of a text run, up to what they ask for or to the control code that follows them."""
+    return [(web.start(), web.start() + len(re.split("[?#\x1b]|%07|%1[bB]", web[0])[0])) for web in WEB_ADDRESS.finditer(text)]
 
 
 def pdf_name(raw):

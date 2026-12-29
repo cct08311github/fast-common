@@ -1,5 +1,7 @@
 target/
 bin/
+# Where Cargo looks for the sources of programs.
+!**/src/bin/
 obj/
 artifacts/
 *.user

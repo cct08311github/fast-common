@@ -1562,6 +1562,7 @@ class Hidden(unittest.TestCase):
     def test_the_codes_that_take_one_backslash_differ(self):
         self.assertNotEqual(check.LAST_CODE, check.CODE)
         self.assertNotEqual(check.OTHER_LAST_CODE, check.OTHER_CODE)
+        self.assertNotEqual(check.TITLE_LAST_CODE, check.TITLE_CODE)
 
     def test_what_looks_like_an_escape_of_another_tool_is_read_as_well(self):
         # The first letter would end a code that `^[[` begins, and a real code stands inside the thing.
@@ -1585,6 +1586,48 @@ class Hidden(unittest.TestCase):
         for form in ("^[", "^[[", "^[]", "#x1B]", "%1B", "%1B%5B", "%1B%5D", "&#27;]", "\\E]"):
             self.text(form * (400_000 // len(form)), terms=["zorblax"])
         self.assertLess(time.monotonic() - start, 30)
+
+    def test_the_end_of_a_title_or_link_in_the_middle_of_a_thing(self):
+        things = (("secret", SAMPLE, 5), ("private-term 1", "ACME", 2))
+        for escape in ("\\u{1b}", "\\u{01b}", "\\u{00001B}"):
+            # As Rust writes a string: the backslash of `ESC \` twice.
+            for rule, thing, at in things:
+                with self.subTest(rule, escape=escape):
+                    text = f"{thing[:at]}{escape}]0;t{escape}\\\\{thing[at:]}"
+                    self.assertEqual(self.text(text, terms=["ACME"]), {(rule, "a.txt:1")})
+        # As `cat -v` shows it, with the backslash then doubled, as JSON does.
+        self.assertEqual(self.text("AC^[]0;t^[\\\\ME", terms=["ACME"]), {("private-term 1", "a.txt:1")})
+        # What follows it reads as another end once it is restored.
+        text = "AC\\u{1b}]0;t\\u{1b}\\\\u0007cd"
+        self.assertEqual(self.text(text, terms=["ACu0007cd"]), {("private-term 1", "a.txt:1")})
+        # What follows `ESC \` begins like another end of a title.
+        for rest in ("abcd", "x07cd", "u0007cd", "007cd"):
+            for escape in ("^[", "#x1B"):
+                with self.subTest(rest, escape=escape):
+                    text = f"AC{escape}]0;t{escape}\\{rest}"
+                    self.assertEqual(self.text(text, terms=["AC" + rest]), {("private-term 1", "a.txt:1")})
+
+    def test_the_one_backslash_behind_a_written_escape(self):
+        written = ("x1b", "x1B", "u001b", "u{1b}", "033", "33", "e", "E")
+        for escape in ("\\" + name for name in written):
+            for body in ("0;t", "8;;https://a.test/"):
+                with self.subTest(escape, body=body):
+                    text = f"{SAMPLE[:5]}{escape}]{body}{escape}\\{SAMPLE[5:]}"
+                    self.assertEqual(self.text(text), {("secret", "a.txt:1")})
+
+    def test_a_code_right_behind_a_title_that_ends_in_one_backslash(self):
+        # What ends the title and the backslash of the next code read as the two backslashes of one end.
+        for escape in ("\\x1b", "\\e", "\\033"):
+            with self.subTest(escape):
+                text = f"{escape}]0;t{escape}\\{escape}[m{self.FOLDER}"
+                self.assertEqual(self.text(text), {("home-folder", "a.txt:1")})
+
+    def test_a_web_address_ends_at_a_control_code_written_with_percent_signs(self):
+        folder = self.FOLDER
+        for code in ("%07", "%1B%5C", "%1b%5c"):
+            with self.subTest(code):
+                text = f"%1B%5D8;;https://a.test/{code}{folder}"
+                self.assertEqual(self.text(text), {("home-folder", "a.txt:1")})
 
     def test_very_many_replacements_take_little_memory(self):
         text = "%41" * 200_000

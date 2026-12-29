@@ -36,7 +36,9 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
   nothing and is not kept. A mouse press likewise does nothing unless the last painting showed that item (or the empty
   list's button) there, as after new data, a scroll, a move or `reset`, on the press and on the release. A painting
   counts for the selected row also where that row is scrolled out of view, so Enter then opens an item that replaced it
-  there. While a list has no room for a row, its scroll position is kept.
+  there: never bind what cannot be undone, such as deleting or overwriting, straight to Enter. `row_at` says which row
+  lies there, whether it has been painted or not: a context menu names the item it was opened for, keeps its id, and
+  checks before it acts that the item is still there. While a list has no room for a row, its scroll position is kept.
 - Command list: a click picks at once and the second half of a double click is swallowed, also after `reset`; only
   where the first press picked nothing, as on an item not drawn yet or on a list still empty, is it a press of its
   own. If you close the panel on a click, **swallow the remaining `DoubleClick` and `Up` of those clicks yourself**. Call
@@ -102,7 +104,7 @@ IME.with(|i| i.place(hwnd, caret_rect));   // after every drawing
 // the result arrives during the call and belongs to the document still shown.
 let how = IME.with(|i| i.commit(hwnd));
 if !IME.with(Ime::composing) { /* drop the composed text still shown */ }
-if how == Finish::GivenUp { /* the result may come late, for this document */ }
+if how == Finish::GivenUp { /* the result may come late, for this document: keep it noted until the next composition begins, also when a later call says Ended */ }
 
 // A password field takes the keyboard.
 if !IME.with(|i| i.disable(hwnd)) { /* accept no input in the field */ }
