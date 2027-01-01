@@ -118,14 +118,16 @@ if !IME.with(|i| i.enable(hwnd)) { /* only typing without composing is left */ }
 - Create a system caret on `WM_SETFOCUS` and destroy it on `WM_KILLFOCUS`.
 - While composing, ignore `VK_PROCESSKEY`. Do not wait for `WM_KILLFOCUS` to commit.
 - `commit`, `cancel`, `disable`, `enable` and `place` can have messages sent to the window during the call.
-- A result that cannot be read from the input method is lost. The 64 KiB preview limit does not limit a commit.
-  If the input method reports a nonempty result but the read fails, its length stays inconsistent or the result
-  exceeds 16 MiB of UTF-16, `IncompleteResult` reports the failure without inserting a prefix. An active preview
-  is cancelled first. A missing input context may give no result at all.
+- The 64 KiB preview limit does not limit a commit. On the first length query, zero or `IMM_ERROR_NODATA` (-1,
+  also used for a missing input context) means no result. `IMM_ERROR_GENERAL` (-2) triggers `IncompleteResult`.
+  After a nonempty length, a failed read or retry, a persistently inconsistent length or a result over 16 MiB
+  of UTF-16 also triggers this event. No prefix is inserted. An active preview is cancelled first, and a new
+  composition can start in the same message.
 - Secret fields must not use composition, as the input method may keep what was typed. Disabling applies to the whole window and does not cover the touch keyboard and its predictions, handwriting, the clipboard or programs that watch the keyboard.
 - Not covered: reconversion, the Text Services Framework, text layout and clause boundaries.
 
-The gallery has a small text area to try it.
+The gallery shows a message above its text area after an incomplete result. It stays visible through previews
+and cancellations until the next committed text or typed character is inserted.
 
 ## Limits
 

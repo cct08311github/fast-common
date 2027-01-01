@@ -533,7 +533,7 @@ fn a_long_result_is_committed_in_full_before_the_next_composition() {
 
 #[test]
 fn a_partial_result_never_replaces_a_selection() {
-    for (size, copied) in [(6, 2), (2, 6), (3, 3), (4, 3), (4, -1), (2, 0)] {
+    for (size, copied) in [(6, 2), (2, 6), (3, 3), (4, 3), (4, -2), (4, -1), (2, 0)] {
         let ime = Ime::new();
         ime.start_message();
         let events = ime.composition(RESULT, |what, b| {
@@ -598,6 +598,23 @@ fn a_second_length_change_ends_the_old_preview_and_leaves_the_new_one_in_place()
 }
 
 #[test]
+fn a_result_error_before_or_during_a_retry_keeps_the_next_composition() {
+    for replies in [&[-2][..], &[6, 2, -2], &[6, 2, -1], &[6, 2, 0], &[6, 2, 2, -2]] {
+        let ime = Ime::new();
+        ime.start_message();
+        let mut calls = replies.iter();
+        let held = Held { comp: wide("下"), cursor: 1, ..Held::default() };
+        let events = ime.composition(RESULT | COMP, |what, b| match what {
+            RESULT => *calls.next().unwrap(),
+            _ => held.get(what, b),
+        });
+        assert_eq!(calls.next(), None);
+        assert_eq!(events, [Cancelled, Event::IncompleteResult, Started, updated("下")], "{replies:?}");
+        assert!(ime.composing());
+    }
+}
+
+#[test]
 fn an_impossible_result_is_reported_without_reading_or_losing_the_next_composition() {
     for size in [RESULT_BYTES as i32 + 2, i32::MAX - 1, i32::MAX] {
         let ime = Ime::new();
@@ -617,9 +634,14 @@ fn an_impossible_result_is_reported_without_reading_or_losing_the_next_compositi
 
 #[test]
 fn failures_and_lengths_that_change() {
-    // Every call fails, as without a context.
+    // A general error differs from no data (also returned when the context is gone).
     let ime = Ime::new();
-    assert_eq!(ime.composition(RESULT | COMP, |_, _| -2), []);
+    assert_eq!(ime.composition(RESULT | COMP, |_, _| -2), [Event::IncompleteResult]);
+    for absent in [-1, 0] {
+        assert_eq!(ime.composition(RESULT | COMP, |_, _| absent), []);
+        ime.start_message();
+        assert_eq!(ime.composition(RESULT, |_, _| absent), [Cancelled]);
+    }
     ime.start_message();
     assert_eq!(ime.composition(COMP, |_, _| -1), [Cancelled]);
     // Lengths the two calls answer with, and what is kept of a content of sevens.

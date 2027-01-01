@@ -9,8 +9,8 @@
 //! - [`Event::Updated`]: show this text at the caret in place of the previous one.
 //! - [`Event::Committed`]: drop the composed text, if any, and insert this.
 //! - [`Event::Cancelled`]: drop the composed text.
-//! - [`Event::IncompleteResult`]: the input method reported text we could not read
-//!   in full. Tell the user to enter it again. No part of it was committed.
+//! - [`Event::IncompleteResult`]: we could not read the result length or the full
+//!   text. Tell the user to enter it again. No part of it was committed.
 //!
 //! What the window has to do:
 //!
@@ -118,7 +118,7 @@ pub enum Event {
     Committed(String),
     /// The composed text is gone and nothing is to be inserted.
     Cancelled,
-    /// A nonempty result could not be read in full. Follows `Cancelled` if composing.
+    /// The result length or full text could not be read. Follows `Cancelled` if composing.
     /// This is a notification only; another composition can start in the same message.
     IncompleteResult,
 }
@@ -328,8 +328,9 @@ const RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// ask for a fresh length and content once. Never join parts of different readings.
 fn result_text(get: &mut impl FnMut(u32, Option<&mut [u8]>) -> i32) -> Result<String, ()> {
     let mut size = get(GCS_RESULTSTR, None);
-    if size <= 0 {
-        // No text reported, including when the input context is already gone.
+    if size == -1 || size == 0 {
+        // IMM_ERROR_NODATA (-1, also used for a missing context) or an empty result.
+        // IMM_ERROR_GENERAL (-2) is a read failure, even on the first length query.
         return Ok(String::new());
     }
     for attempt in 0..2 {
