@@ -9,6 +9,8 @@
 //! - [`Event::Updated`]: show this text at the caret in place of the previous one.
 //! - [`Event::Committed`]: drop the composed text, if any, and insert this.
 //! - [`Event::Cancelled`]: drop the composed text.
+//! - [`Event::IncompleteResult`]: the input method reported text we could not read
+//!   in full. Tell the user to enter it again. No part of it was committed.
 //!
 //! What the window has to do:
 //!
@@ -112,10 +114,13 @@ pub enum Event {
     Started,
     /// The composed text is now this.
     Updated(Composition),
-    /// This text is final and to be inserted. Never empty.
+    /// This text is final and to be inserted. Never empty or a truncated prefix.
     Committed(String),
     /// The composed text is gone and nothing is to be inserted.
     Cancelled,
+    /// A nonempty result could not be read in full. Follows `Cancelled` if composing.
+    /// This is a notification only; another composition can start in the same message.
+    IncompleteResult,
 }
 
 impl fmt::Debug for Event {
@@ -125,11 +130,13 @@ impl fmt::Debug for Event {
             Event::Updated(c) => f.debug_tuple("Updated").field(c).finish(),
             Event::Committed(_) => f.write_str("Committed(..)"),
             Event::Cancelled => f.write_str("Cancelled"),
+            Event::IncompleteResult => f.write_str("IncompleteResult"),
         }
     }
 }
 
-/// How [`Ime::commit`] or [`Ime::cancel`] ended.
+/// How a Windows call to `Ime::commit` or `Ime::cancel` ended. An ended composition
+/// may also be a cancellation. Insert only what [`Event::Committed`] reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[must_use]
 pub enum Finish {
@@ -261,10 +268,19 @@ impl Ime {
         // The result first: a new composition in the same message follows it.
         let result = flags & GCS_RESULTSTR != 0;
         if result {
-            let text = units(&read(&mut get, GCS_RESULTSTR));
-            if !text.is_empty() {
-                events.push(Event::Committed(String::from_utf16_lossy(&text)));
-                on = false;
+            match result_text(&mut get) {
+                Ok(text) if !text.is_empty() => {
+                    events.push(Event::Committed(text));
+                    on = false;
+                }
+                Ok(_) => {}
+                Err(()) => {
+                    if on {
+                        events.push(Event::Cancelled);
+                        on = false;
+                    }
+                    events.push(Event::IncompleteResult);
+                }
             }
         }
         let comp = flags & GCS_COMPSTR != 0;
@@ -301,8 +317,45 @@ impl Ime {
     }
 }
 
-/// The most bytes read of one composition. No one types that much before it is taken over.
+/// Bound the preview and its attributes separately from text to be inserted.
 const MOST: usize = 64 * 1024;
+
+/// Bound the memory spent on one message. Reject an oversized result as a whole.
+const RESULT_BYTES: usize = 16 * 1024 * 1024;
+
+/// IMM reports bytes copied, which can be just those that fit. Leave room for one
+/// more UTF-16 unit so growth cannot look like an exact fit. If the length changed,
+/// ask for a fresh length and content once. Never join parts of different readings.
+fn result_text(get: &mut impl FnMut(u32, Option<&mut [u8]>) -> i32) -> Result<String, ()> {
+    let mut size = get(GCS_RESULTSTR, None);
+    if size <= 0 {
+        // No text reported, including when the input context is already gone.
+        return Ok(String::new());
+    }
+    for attempt in 0..2 {
+        let n = usize::try_from(size).map_err(|_| ())?;
+        if n == 0 || n > RESULT_BYTES || !n.is_multiple_of(2) {
+            return Err(());
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(n + 2).map_err(|_| ())?;
+        bytes.resize(n + 2, 0);
+        let copied = get(GCS_RESULTSTR, Some(&mut bytes));
+        if copied == size {
+            let units = bytes[..n].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+            let mut text = String::new();
+            // Three UTF-8 bytes per unit also cover unpaired surrogates.
+            text.try_reserve_exact(n / 2 * 3).map_err(|_| ())?;
+            text.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+            return Ok(text);
+        }
+        if copied <= 0 || attempt == 1 {
+            break;
+        }
+        size = get(GCS_RESULTSTR, None);
+    }
+    Err(())
+}
 
 /// Asks for the length, then for the content, and keeps as much as came.
 fn read(get: &mut impl FnMut(u32, Option<&mut [u8]>) -> i32, what: u32) -> Vec<u8> {
