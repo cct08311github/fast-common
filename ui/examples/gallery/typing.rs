@@ -15,12 +15,15 @@ pub struct Typing {
     composition: Option<Composition>,
     /// How the last `commit` of a composition went, shown to check it by hand.
     pub finished: Option<Finish>,
+    /// Keep the warning through cancellation and the next preview.
+    incomplete: bool,
     /// The first half of a pair that came as two `WM_CHAR`.
     high: u16,
 }
 
 impl Typing {
     fn insert(&mut self, s: &str) {
+        self.incomplete = false;
         self.text.push_str(s);
         let over = self.text.chars().count().saturating_sub(MOST);
         self.text = self.text.chars().skip(over).collect();
@@ -36,6 +39,7 @@ impl Typing {
                     self.insert(&s);
                 }
                 Event::Cancelled => self.composition = None,
+                Event::IncompleteResult => self.incomplete = true,
                 _ => {}
             }
         }
@@ -72,7 +76,11 @@ impl Typing {
     pub fn paint(&self, p: &mut Painter, caret: bool) -> Rect {
         let (t, r) = (p.theme, self.rect);
         let label = Rect::new(r.x, r.y - Font::Body.line() - GAP, r.w, Font::Body.line());
-        let how = self.finished.map_or(String::new(), |how| format!("　上次確定：{how:?}"));
+        let how = if self.incomplete {
+            "　本次文字未插入，請重新輸入。".into()
+        } else {
+            self.finished.map_or(String::new(), |how| format!("　上次確定：{how:?}"))
+        };
         p.text(Text::new(label, &format!("自繪文字區（試輸入法）{how}"), Font::Body, t.text));
         p.fill(r, CORNER, t.control);
         p.frame(r, CORNER, 1.0, t.border);

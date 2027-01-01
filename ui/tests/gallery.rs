@@ -6,7 +6,7 @@ mod rules;
 #[path = "../examples/gallery/typing.rs"]
 mod typing;
 
-use fast_ui::ime::{Composition, Event as Composed};
+use fast_ui::ime::{Composition, Event as Composed, Finish};
 use fast_ui::input::{Event, Key};
 use fast_ui::paint::{Font, Measure, Painter, Rect, Shape};
 use fast_ui::theme::LIGHT;
@@ -131,15 +131,20 @@ fn area() -> Typing {
     t
 }
 
-/// What the text area draws, without its label.
-fn drawn(t: &Typing) -> String {
+/// The label and the contents of the text area, in drawing order.
+fn painted(t: &Typing) -> (String, String) {
     let mut p = Painter::new(LIGHT, 1.0, &Wide);
     t.paint(&mut p, false);
     let words = |s| match s {
         Shape::Text(t) => Some(t.text().to_string()),
         _ => None,
     };
-    p.finish().into_iter().filter_map(words).next_back().unwrap_or_default()
+    let mut text = p.finish().into_iter().filter_map(words);
+    (text.next().unwrap(), text.next().unwrap_or_default())
+}
+
+fn drawn(t: &Typing) -> String {
+    painted(t).1
 }
 
 fn typed(t: &mut Typing, s: &str) {
@@ -167,6 +172,33 @@ fn the_text_area_takes_pairs_backspace_and_no_more_than_it_holds() {
 }
 
 #[test]
+fn an_incomplete_result_warns_until_text_is_inserted() {
+    use Composed::{Cancelled, Committed, IncompleteResult, Started, Updated};
+    let mut t = area();
+    t.finished = Some(Finish::Ended);
+    typed(&mut t, "a");
+    let normal = painted(&t).0;
+    let preview = |s: &str| Updated(Composition { text: s.encode_utf16().collect(), cursor: 1, segments: vec![] });
+    t.apply(vec![Started, preview("舊")]);
+    t.apply(vec![Cancelled, IncompleteResult, Started, preview("新")]);
+    let (warning, shown) = painted(&t);
+    assert!(warning.contains("未插入") && warning.contains("請重新輸入") && !warning.contains("Ended"));
+    assert_eq!(shown, "a新");
+    t.apply(vec![Cancelled]);
+    assert_eq!(painted(&t), (warning.clone(), "a".into()));
+    t.apply(vec![Committed("好".into())]);
+    assert_eq!(painted(&t), (normal.clone(), "a好".into()));
+
+    t.apply(vec![IncompleteResult]);
+    t.drop_composition();
+    t.character(13);
+    t.character(0xD83D);
+    assert_eq!(painted(&t), (warning, "a好".into()));
+    t.character(0xDE00);
+    assert_eq!(painted(&t), (normal, "a好\u{1F600}".into()));
+}
+
+#[test]
 fn a_cancelled_composition_leaves_nothing() {
     let mut t = area();
     typed(&mut t, "a");
@@ -179,4 +211,44 @@ fn a_cancelled_composition_leaves_nothing() {
     t.apply(composing());
     t.apply(vec![Composed::Committed("注".into())]);
     assert_eq!(drawn(&t), "a注");
+}
+
+// Same writer as the gallery, even on systems without Windows Imaging Component.
+#[path = "../examples/gallery/output.rs"]
+mod output;
+
+#[test]
+fn a_failed_write_keeps_the_previous_picture_and_other_files() {
+    use std::fs;
+    use std::io::{self, Write};
+
+    let folder = std::path::PathBuf::from(format!(".work/png-{}", std::process::id()));
+    fs::create_dir_all(".work").unwrap();
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("舊圖.png");
+    fs::write(&path, b"original").unwrap();
+    let other = folder.join(format!(".gallery-{}-0.tmp", std::process::id()));
+    fs::write(&other, b"busy").unwrap();
+
+    let failure = output::replace(&path, |file| {
+        file.write_all(b"partial")?;
+        assert_eq!(fs::read(&path)?, b"original");
+        Err(io::Error::other("write interrupted"))
+    });
+    assert_eq!(failure.unwrap_err().to_string(), "write interrupted");
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+
+    output::replace(&path, |file| file.write_all(b"complete")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(fs::read(&other).unwrap(), b"busy");
+    let dir = folder.join("folder");
+    fs::create_dir(&dir).unwrap();
+    assert!(output::replace(&dir, |file| file.write_all(b"image")).is_err());
+    assert!(dir.is_dir());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+    fs::remove_dir(&dir).unwrap();
+    fs::remove_file(other).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(folder).unwrap();
 }

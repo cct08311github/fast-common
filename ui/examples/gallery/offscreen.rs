@@ -1,11 +1,16 @@
 //! Drawing into a bitmap in memory, and writing it as a PNG. Shared with the tests.
-use std::os::windows::ffi::OsStrExt;
+#[path = "output.rs"]
+mod output;
+use std::io::Write;
 use std::path::Path;
-use windows::core::{Result, PCWSTR};
-use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::core::Result;
+use windows::Win32::Foundation::{E_FAIL, HGLOBAL};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, StructuredStorage::CreateStreamOnHGlobal, CLSCTX_INPROC_SERVER,
+    COINIT_MULTITHREADED, STREAM_SEEK_END, STREAM_SEEK_SET,
+};
 
 /// Needed once on each thread before the rest.
 pub fn com() -> Result<()> {
@@ -49,17 +54,16 @@ pub fn pixels(bitmap: &IWICBitmap) -> Result<(Vec<u8>, usize)> {
 /// Writes the bitmap as a PNG file.
 #[allow(dead_code)]
 pub fn save(bitmap: &IWICBitmap, path: &Path) -> Result<()> {
-    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: every pointer is to a value that outlives its call.
-    unsafe {
+    // SAFETY: the stream allocates its own memory and frees it on release.
+    // All COM objects and output arguments live through the calls using them.
+    let stream = unsafe {
         let wic = wic()?;
-        let stream = wic.CreateStream()?;
-        stream.InitializeFromFilename(PCWSTR(name.as_ptr()), GENERIC_WRITE.0)?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
         let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
         let (mut frame, mut options) = (None, None);
         encoder.CreateNewFrame(&mut frame, &mut options)?;
-        let frame = frame.ok_or(windows::Win32::Foundation::E_FAIL)?;
+        let frame = frame.ok_or(E_FAIL)?;
         frame.Initialize(options.as_ref())?;
         let (mut w, mut h) = (0, 0);
         bitmap.GetSize(&mut w, &mut h)?;
@@ -68,6 +72,33 @@ pub fn save(bitmap: &IWICBitmap, path: &Path) -> Result<()> {
         frame.SetPixelFormat(&mut format)?;
         frame.WriteSource(bitmap, std::ptr::null())?;
         frame.Commit()?;
-        encoder.Commit()
+        encoder.Commit()?;
+        stream
+    };
+
+    let mut size = 0;
+    // SAFETY: the stream owns the completed PNG. Seek only writes to the supplied size.
+    unsafe {
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut size))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
     }
+    if size == 0 {
+        return Err(E_FAIL.into());
+    }
+    output::replace(path, |file| {
+        let mut bytes = [0u8; 32 * 1024];
+        while size > 0 {
+            let count = size.min(bytes.len() as u64) as u32;
+            let mut read = 0;
+            // SAFETY: count fits the buffer. The stream and both outputs live through this call.
+            unsafe { stream.Read(bytes.as_mut_ptr().cast(), count, Some(&mut read)).ok()? };
+            if read != count {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            file.write_all(&bytes[..read as usize])?;
+            size -= u64::from(read);
+        }
+        Ok(())
+    })?;
+    Ok(())
 }
