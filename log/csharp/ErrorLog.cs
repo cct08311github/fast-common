@@ -115,7 +115,7 @@ public sealed partial class ErrorLog
             }
             file = OpenReal(path, FileMode.Append, FileAccess.Write, FileShare.Read | FileShare.Delete);
             if (file is null) { running.Dispose(); return null; }
-            var log = new ErrorLog(file, running, version is null ? "unknown" : version.ToString(Math.Min(3, version.Build < 0 ? 2 : 3)));
+            var log = new ErrorLog(file, running, version?.ToString() ?? "unknown");
             // As if the run had noted all that it may: the first error gets the line that says so. A file whose size cannot
             // be read counts as too large.
             try { if (file.Length > TooLarge) log._noted = MostErrors; }

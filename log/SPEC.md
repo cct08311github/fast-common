@@ -23,10 +23,10 @@
 檔案是 ASCII 文字，每行以 LF 結尾。一行是開頭的時間，後面接著 `名稱=值`，中間各隔一個空格。順序固定是：時間、`version`、`kind`、`previousStart`、`stage`、`at`、`code` 或 `cause`、`frames`、`type`、`hr`、`win32`、`stack`，之後每一層內層例外依序是 `inner`、`hr`、`win32`、`stack`，最後是 `count`；沒有的欄位就不寫。`hr`、`win32`、`stack` 可能出現不只一次，屬於哪一層看順序：第一個 `inner` 之前的是最外層的，其後的屬於前面最近的那個 `inner`。其他名稱依名稱取值，不依賴順序。值裡沒有空格、等號或引號；程式寫死的字若含有其他字元，每個都換成 `?`。`frames` 與 `stack` 的項目用逗號分開。讀的時候要略過不認得的名稱與空行。任何一行都可能不完整，包括檔案中間的行，讀的一方要能接受。啟動時檔案不是空的、最後又不是 LF（或讀不到最後一個位元組），會先寫一個 LF 再寫第一筆。
 
 ```text
-2026-12-27T03:04:05.678Z version=1.0.0 kind=error stage=Save at=app/save.rs:120 code=0x00000005
-2026-12-27T03:05:06.789Z version=1.0.0 kind=crash stage=Panic at=app/win/frame.rs:88 frames=1A2B3,1A0F0
-2026-12-27T03:09:00.012Z version=1.0.0 kind=interrupted previousStart=2026-12-27T03:06:01.000Z
-2026-12-27T03:10:00.345Z version=1.0.0 kind=error stage=Connect at=Session.cs:42 type=Win32Exception hr=0x80004005 win32=10060 stack=Session.Open,Session.Start
+2026-12-27T03:04:05.678Z version=1.0.0.0 kind=error stage=Save at=app/save.rs:120 code=0x00000005
+2026-12-27T03:05:06.789Z version=1.0.0.0 kind=crash stage=Panic at=app/win/frame.rs:88 frames=1A2B3,1A0F0
+2026-12-27T03:09:00.012Z version=1.0.0.1 kind=interrupted previousStart=2026-12-27T03:06:01.000Z
+2026-12-27T03:10:00.345Z version=1.0.0.1 kind=error stage=Connect at=Session.cs:42 type=Win32Exception hr=0x80004005 win32=10060 stack=Session.Open,Session.Start
 ```
 
 | 欄位 | 意思 |
@@ -34,7 +34,7 @@
 | 開頭 | UTC 時間 |
 | `kind` | `error` 有處理的錯誤；`crash` 程式因此結束，或正要結束；`interrupted` 上次沒有正常結束，也沒有留下崩潰紀錄；`full` 這次執行不再記一般錯誤 |
 | `stage` | 正在做什麼，是程式裡寫死的字。`Panic`、`Fault`（Rust 以外的錯誤）、`FaultCalls`（同一次錯誤的呼叫位置）、`Unhandled`、`Unobserved`（C#：沒有人處理的例外、沒有人查看結果的背景工作）由日誌自己寫 |
-| `version` | 啟動日誌時由程式傳入的版本 |
+| `version` | 啟動日誌時由程式傳入的完整版本。四碼版本保留第四碼（修正版號），即使是 0 也要寫出。C# 收到兩碼或三碼時照原樣寫，未提供版本時寫 `unknown`。舊版日誌可能省略第四碼，不能據此推斷修正版號 |
 | `previousStart` | 上次啟動的時間；讀不出來時是 `unknown`。檔案被人改成格式對、但不存在的日期時，Rust 照寫，C# 寫 `unknown` |
 | `at` | 程式碼的檔案與行號。Rust 是套件名稱與 `src` 以下的路徑，C# 只有檔名，不是以 `.cs` 結尾的寫 `?` |
 | `code`、`cause` | Windows 的錯誤代碼，或錯誤種類的名稱 |
@@ -44,7 +44,7 @@
 
 欄位內容只留下英文字母、數字與少數符號，其他一律換成 `?`：Rust 的 `at` 可有 `. _ - / :`；C# 的名稱可有 ``. _ - + < > ` ``。
 
-`interrupted` 只表示程式沒走到正常結束的地方。可能是被強制關閉、斷電、Windows 直接結束程式，不能從這一行判斷是哪一種。
+`interrupted` 只表示程式沒走到正常結束的地方。可能是被強制關閉、斷電、Windows 直接結束程式，不能從這一行判斷是哪一種。這一行的 `version` 是這次啟動時的版本，`previousStart` 才是上一次的啟動時間。若兩次之間更新過程式，無法從這一行得知上次的版本。
 
 `frames` 要對照同一次建置的 `.pdb`：`llvm-symbolizer --relative-address --obj=<程式>.exe 0x1A2B2`。`stage=Fault` 那一行的位置照原值查；其他行（`Panic`、`FaultCalls`）的每個位置都是返回位址，先減 1 再查（例中日誌寫的是 `1A2B3`），才會落在呼叫的那一行。日誌只寫版本，不寫是哪一次建置，所以**每次散布出去的建置都要有自己的版本號，並保存那一次的 `.exe` 與 `.pdb`**。同一個版本重新建置過，位置就對不起來，而且看不出來。這個對照只人工確認過，沒有自動測試。
 

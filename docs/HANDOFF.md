@@ -1,14 +1,16 @@
 # fast-common 交接
 
-**接力棒：** 可接手，2027-01-01。[#21](https://github.com/cct08311github/fast-common/issues/21) 的修正若尚未合併，請先看 `codex/21-gallery-png` 的檢查結果。
+**接力棒：** 可接手，2027-01-01。[#18 登記](https://github.com/cct08311github/fast-common/issues/18#issuecomment-8275138196) 的分支是 `codex/18-log-revision`。若尚未合併，請先看該票 PR。
 
-**上一輪審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。工具固定前一個編號。
+**上一輪審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。這個舊版未含 #18 至 #21 的修正。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 
 ## 現況
 
-- [#21 登記](https://github.com/cct08311github/fast-common/issues/21#issuecomment-8274019582)。畫廊的 `--png` 先在記憶體完成編碼，再將同目錄的暫存檔寫完並同步，最後取代指定圖片。寫入或取代失敗時保留原檔。若清理失敗可能留下暫存檔。中斷、重名與舊檔佔用已補測，見 [563cc09 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096463331)。獨立 Code Review 和安全檢查已完成，ai-review 經本批限時豁免，未列為通過。整合後結果以該票 PR 為準。
+- #18 修正 C# 日誌遺漏的第四碼，保留兩碼、三碼與未傳版本的行為。`c60028f` 本機 40 項通過、2 項限 Windows，[八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53069009017)通過。已完成獨立 Code Review 及安全檢查，並依差異審查釐清版本欄與換版說明。本批 ai-review 未完成的部分經限時豁免，沒有列為通過。整合後的版本與驗收結果見 #18 的 PR。
+
+- [#21 登記](https://github.com/cct08311github/fast-common/issues/21#issuecomment-8274019582)。畫廊的 `--png` 先在記憶體完成編碼，再將同目錄的暫存檔寫完並同步，最後取代指定圖片。寫入或取代失敗時保留原檔。若清理失敗可能留下暫存檔。中斷、重名與舊檔佔用已補測，見 [563cc09 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096463331)。獨立 Code Review 和安全檢查已完成，ai-review 經本批限時豁免，未列為通過。[PR #24](https://github.com/cct08311github/fast-common/pull/24) 已合併至 `cd298fd`。
 
 - [#19 登記](https://github.com/cct08311github/fast-common/issues/19#issuecomment-8272391878)。輸入法一次確認超過 64 KiB 的文字可完整讀回。長度改變時重讀一次，仍不完整或超過 16 MiB 就保留原內容並通知呼叫端。讀取失敗與取消組字分開處理。長文字、邊界、重讀與失敗案例已補測，見 [b838b79 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096692746)。獨立 Code Review 與安全檢查已完成，[PR #23](https://github.com/cct08311github/fast-common/pull/23) 已合併至 `fed9ae7`。全版 ai-review 一度中斷，這批經授權限時豁免未完成部分，未列為通過。
 
@@ -20,7 +22,7 @@
 
 ## 下一步
 
-1. 各工具把固定的提交換成上面那一個，換版會碰到的改變見下一節；`--request` 的答案格式改了，兩邊都要換。
+1. 等 #18 合併並核對主線後，使用這批修正的工具固定該 PR 驗收過的來源提交。FastRemote 由該庫 #35 追蹤。FastPdf 的 `ProblemLog` 已自行寫出四碼。換版注意事項見下一節，`--request` 的答案格式改了，兩邊都要換。
 2. 下一版：修使用者保管的清單裡接受的項目，整理成一批再改。改完先做 code review 與安全檢查，通過才用 ai-review 審整版；做法、段數與收據以當時的審查技能條文為準，直接以 `main` 為目標不能代替整版。`ocr/tests/page.gray.gz` 要由使用者確認。合併與發佈前先問使用者。
 3. 先在 Windows 實際推送一次測試 hook（正常內容放行、假金鑰擋下），再更新其他七個儲存庫的 `.githooks/pre-push`。它們沒有自己的 `check.py`，由 hook 下載固定提交的那一份並核對 SHA-256，所以**不可整份換成這裡的**：下載與核對的部分要留著。要換的有四處：提交編號（連同註解裡的連結）用上面定案的那一個；SHA-256 是那個提交裡 `public-check/check.py` 的；參數檢查（`case $# in` 那一段，會把遠端位址交給 `check.py`）與試用 Python 的方式照這裡的寫法，並用試出來的那個 Python 核對與執行。換完在該儲存庫試三種情況：正常內容放行、假金鑰擋下、SHA-256 不符時停下。fast-pdf 換上後，三個加密的測試 PDF 可能要列入 `.public-check-allow` 的 `author`。同時把 AGENTS.md 的審查規則（「進行中」一條、長期規則第三條，共兩處）換成這裡的寫法：這裡先改了，其他七個還是舊的「Fable 與 Gemini 各自審查」。
 4. 和 FastPdf 商定 `page/DESIGN.md`。FastProbe 已在目標電腦執行（2026-12-28）：最嚴格隔離可用，要擋的動作全部擋下。
@@ -28,6 +30,7 @@
 
 ## 工具換提交時會碰到的改變
 
+- `log/csharp` 的 `version` 現在寫出傳入的全部版本欄位。讀日誌時要容許同一檔案裡的舊資料只有兩碼或三碼，不能把缺少的第四碼當成零。
 - 用 C# `PipeServer` 的工具必須換到 `cc4c323` 或之後。
 - `read` 的儲存格多一個「公式取自哪一格」（C# `TakenFrom`、Rust `taken_from`），備註多兩種 `Formula`、`UnknownForm`，有 `UnknownForm` 時不可說兩份文件相同。比較兩份活頁簿前先讀 [read/SPEC.md](../read/SPEC.md) 的「What may be called equal」。
 - 檔案識別碼的來源與位元組順序現在寫明在 [protocol/SPEC.md](../protocol/SPEC.md) 第 5 節：`file_id` 依記憶體順序寫，不先轉成數字。

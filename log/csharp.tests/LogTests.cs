@@ -38,6 +38,21 @@ public sealed class LogTests
         catch (Exception e) { return e; }
     }
 
+    [Theory]
+    [InlineData("1.8.2.1", "1.8.2.1")]
+    [InlineData("0.2.0.0", "0.2.0.0")]
+    [InlineData("1.2.3", "1.2.3")]
+    [InlineData("1.2", "1.2")]
+    [InlineData(null, "unknown")]
+    public void TheLogKeepsAllSuppliedVersionParts(string? supplied, string expected)
+    {
+        var log = ErrorLog.Open(_folder, supplied is null ? null : new Version(supplied));
+        Assert.NotNull(log);
+        log.Error("Save", null, 5, "a.cs", 7);
+        log.Close();
+        Assert.Equal($"version={expected} kind=error stage=Save at=a.cs:7 code=0x00000005", Assert.Single(Lines()));
+    }
+
     [Fact]
     public void ErrorsAreNotedWithoutTheirMessages()
     {
