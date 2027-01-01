@@ -13,7 +13,8 @@ paints into a `Painter` as a list of shapes. Only the `d2d` module and the Windo
 
 - Minimal: [`examples/minimal.rs`](examples/minimal.rs) (`cargo run -p fast-ui --example minimal`, any platform).
 - Complete window: [`examples/gallery/window.rs`](examples/gallery/window.rs) (`--example gallery`, Windows).
-  `--png out.png --theme light|dark|contrast --scale 1.5` draws every state to a picture. Without `--png`,
+  `--png out.png --theme light|dark|contrast --scale 1.5` draws every state to a picture. A new picture replaces
+  an existing one only after encoding and writing succeed. Without `--png`,
   `--theme` and `--scale` apply to the window; the system's high contrast comes before `--theme`.
 
 ## The caller's part

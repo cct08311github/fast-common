@@ -129,3 +129,30 @@ fn text_is_measured() {
     assert!(renderer.measure("iiii", Font::Mono, None).0 == renderer.measure("MMMM", Font::Mono, None).0);
     let _ = (fast_ui::d2d::system_theme(), fast_ui::d2d::wheel_step(), fast_ui::d2d::notification_time());
 }
+
+#[test]
+fn png_replaces_only_after_the_complete_image_is_ready() {
+    use std::fs::{self, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    offscreen::com().unwrap();
+    let image = offscreen::render((16, 8), 96.0, |_| {}).unwrap();
+    let dir = std::path::PathBuf::from(format!(".work/png-locked-{}", std::process::id()));
+    fs::create_dir_all(".work").unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("畫廊.png");
+    fs::write(&path, b"existing").unwrap();
+    let lock = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    assert!(offscreen::save(&image, &path).is_err());
+    drop(lock);
+    assert_eq!(fs::read(&path).unwrap(), b"existing");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    offscreen::save(&image, &path).unwrap();
+    let png = fs::read(&path).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(&png[16..24], &[0, 0, 0, 16, 0, 0, 0, 8]);
+    assert!(png.ends_with(b"\0\0\0\0IEND\xae\x42\x60\x82"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
