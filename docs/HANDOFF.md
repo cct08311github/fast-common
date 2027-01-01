@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手，2027-01-01。[#18 登記](https://github.com/cct08311github/fast-common/issues/18#issuecomment-8275138196) 的分支是 `codex/18-log-revision`。若尚未合併，請先看該票 PR。
+**接力棒：** 進行中，Codex，2027-01-01 16:58 +08:00。[#26 登記](https://github.com/cct08311github/fast-common/issues/26#issuecomment-8277460213)。從 `main` 的 `96423b7` 開出 `codex/26-word-equations`，只修 Word 段落外公式的文字順序和遺漏。
 
 **上一輪審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。這個舊版未含 #18 至 #21 的修正。
 
