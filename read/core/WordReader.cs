@@ -247,6 +247,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         public readonly Runs Paragraph = new();
         public readonly List<(List<Run> Runs, byte Level, byte Depth)> Done = [];
         public readonly Stack<Table> Tables = new();
+        public int ParagraphAt = -1;
         public byte Level, ListDepth;
         public bool HiddenByStyle, Hidden;
         public string? LinkTarget;
@@ -316,14 +317,13 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         if (_former.Skips(reader)) return;
         switch (reader.NodeType)
         {
-            case XmlNodeType.Element when IsKnown(reader):
+            case XmlNodeType.Element when Name(reader) is { } name:
                 var empty = reader.IsEmptyElement;
-                var name = reader.LocalName;
                 Start(reader, name);
                 if (empty) End(name);
                 break;
-            case XmlNodeType.EndElement when IsKnown(reader):
-                End(reader.LocalName);
+            case XmlNodeType.EndElement when Name(reader) is { } ending:
+                End(ending);
                 break;
             case XmlNodeType.Text or XmlNodeType.SignificantWhitespace or XmlNodeType.Whitespace or XmlNodeType.CDATA when _textKind is not null:
                 Add(reader.Value, _textKind is "instrText" or "delInstrText" ? RunMarks.FieldCode : RunMarks.None);
@@ -336,8 +336,15 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     /// <summary>A text box that no paragraph follows would be lost.</summary>
     public void Finish() => WriteBoxes();
 
-    /// <summary>Of an equation only the characters are read, not how they stand.</summary>
-    private static bool IsKnown(XmlReader reader) => reader.NamespaceURI == W || (reader.NamespaceURI == Xml.Math && reader.LocalName is "r" or "t");
+    /// <summary>An equation outside a paragraph is itself a paragraph. Inside one, including an oMathPara,
+    /// only its characters are read. Only the element that opened the paragraph may close it.</summary>
+    private string? Name(XmlReader reader) => reader.NamespaceURI switch
+    {
+        W => reader.LocalName,
+        Xml.Math when reader.LocalName is "r" or "t" => reader.LocalName,
+        Xml.Math when reader.LocalName is "oMathPara" or "oMath" && (_box.ParagraphAt < 0 || _box.ParagraphAt == reader.Depth) => "p",
+        _ => null,
+    };
 
     private RunMarks Changed => _changes.Count > 0 ? _changes.Peek() : RunMarks.None;
 
@@ -351,6 +358,7 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
         switch (name)
         {
             case "p":
+                _box.ParagraphAt = reader.Depth;
                 (_box.Level, _box.ListDepth, _box.HiddenByStyle) = (styles.Paragraph.Level, 0, styles.Paragraph.Hidden);
                 break;
             case "pStyle": (_box.Level, _box.HiddenByStyle) = styles.OfParagraph(reader.GetAttribute("val", W)); break;
@@ -407,7 +415,10 @@ internal sealed class Story(Answer answer, Styles styles, Links links, SectionKi
     {
         switch (name)
         {
-            case "p": Close(_box.Paragraph.Take(), _box.Level, _box.ListDepth); break;
+            case "p":
+                _box.ParagraphAt = -1;
+                Close(_box.Paragraph.Take(), _box.Level, _box.ListDepth);
+                break;
             case "pPr": _box.PropertiesOfMark = false; break;
             case "r": _box.Hidden = false; break;
             case "t" or "delText" or "instrText" or "delInstrText": _textKind = null; break;

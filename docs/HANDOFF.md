@@ -1,12 +1,14 @@
 # fast-common 交接
 
-**接力棒：** 進行中，Codex，2027-01-01 16:58 +08:00。[#26 登記](https://github.com/cct08311github/fast-common/issues/26#issuecomment-8277460213)。從 `main` 的 `96423b7` 開出 `codex/26-word-equations`，只修 Word 段落外公式的文字順序和遺漏。
+**接力棒：** 可接手，2027-01-01。[#26 登記](https://github.com/cct08311github/fast-common/issues/26#issuecomment-8277460213) 的分支是 `codex/26-word-equations`。若尚未合併，請先看該票 PR。
 
 **上一輪審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。這個舊版未含 #18 至 #21 的修正。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)。以前的紀錄、驗收連結與踩過的坑在 [history.md](history.md)，需要時才讀。
 
 ## 現況
+
+- #26 修正 Word 段落外公式和下一段併在一起、跨到下一格或在文末遺漏。一般段落中的公式仍在原段落。未改讀取格式及上限。以合成文件重現後，macOS 讀取測試 682 項通過，另 18 項須在 Windows 執行。Windows 隔離、各平台檢查與獨立複核結果見 #26 和對應 PR。本批依使用者授權在台北時間 2027-01-03 16:00 前暫免 ai-review，未做的審查不記為通過。
 
 - #18 修正 C# 日誌遺漏的第四碼，保留兩碼、三碼與未傳版本的行為。`c60028f` 本機 40 項通過、2 項限 Windows，[八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53069009017)通過。已完成獨立 Code Review 及安全檢查，並依差異審查釐清版本欄與換版說明。本批 ai-review 未完成的部分經限時豁免，沒有列為通過。整合後的版本與驗收結果見 #18 的 PR。
 

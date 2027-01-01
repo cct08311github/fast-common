@@ -1823,6 +1823,63 @@ public sealed class OfficeTests
         Assert.Equal(["Body 0 word/document.xml", "p0.0.0 so x2", "p1.0.0 title"], Styled(body, "<w:style w:styleId='H'><w:pPr><w:outlineLvl w:val='0'/></w:pPr></w:style>"));
     }
 
+    [Fact]
+    public void Word_equations_outside_a_paragraph_stand_on_their_own()
+    {
+        var body = """
+            <w:p><w:pPr><w:pStyle w:val='H'/></w:pPr><w:r><w:t>title</w:t></w:r></w:p>
+            <m:oMathPara xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>
+              <m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><m:oMath><m:r><m:t>+1</m:t></m:r></m:oMath>
+            </m:oMathPara>
+            <w:p><w:r><w:t>next</w:t></w:r></w:p>
+            <m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:r><m:t>y</m:t></m:r></m:oMath>
+            """;
+        Assert.Equal(["Body 0 word/document.xml", "p1.0.0 <Hidden:title>", "p0.0.0 x+1", "p0.0.0 next", "p0.0.0 y"],
+            Styled(body, "<w:style w:type='paragraph' w:styleId='H'><w:pPr><w:outlineLvl w:val='0'/></w:pPr><w:rPr><w:vanish/></w:rPr></w:style>"));
+    }
+
+    [Fact]
+    public void Word_equations_inside_a_paragraph_leave_it_open()
+    {
+        var body = """
+            <w:p xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>
+              <w:r><w:t>before</w:t></w:r>
+              <m:oMathPara><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></m:oMathPara>
+              <w:r><w:t>after</w:t></w:r>
+            </w:p>
+            """;
+        Assert.Equal(["Body 0 word/document.xml", "p0.0.0 beforexafter"], Content(Make.Word(body), "Word"));
+    }
+
+    [Fact]
+    public void Word_equations_at_the_end_are_subject_to_the_text_limit()
+    {
+        var text = new string('x', Limits.TextLength);
+        var body = $"<m:oMath xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'><m:r><m:t>{text}y</m:t></m:r></m:oMath>";
+        var lines = Blocks.Of(Make.Word(body));
+        Assert.Equal("end 0 Text", lines[^1]);
+        Assert.Equal("p0.0.0 " + text, lines[3]);
+    }
+
+    [Fact]
+    public void Word_equations_stay_in_their_cell_or_text_box()
+    {
+        var body = """
+            <w:tbl xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>
+              <w:tr><w:trPr><w:hidden/></w:trPr>
+                <w:tc><w:p/><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:tc>
+                <w:tc><w:p><w:r><w:t>next</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+            <w:p xmlns:m='http://schemas.openxmlformats.org/officeDocument/2006/math'>
+              <w:r><w:t>a</w:t><w:txbxContent><m:oMathPara><m:oMath><m:r><m:t>boxed</m:t></m:r></m:oMath></m:oMathPara></w:txbxContent></w:r>
+              <m:oMath><m:r><m:t>+b</m:t></m:r></m:oMath><w:r><w:t>=c</w:t></w:r>
+            </w:p>
+            """;
+        Assert.Equal(["Body 0 word/document.xml", "tr1 \n<Hidden:x> | <Hidden:next>", "p0.0.0 a+b=c", "TextBox 0", "p0.0.0 boxed", "Body 0 word/document.xml"],
+            Content(Make.Word(body), "Word"));
+    }
+
     [Theory]
     [InlineData("<w:p><w:r><w:rPr><w:rStyle w:val='C'/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r></w:p>", "<Hidden:a>b")]
     [InlineData("<w:p><w:r><w:rPr><w:rStyle w:val='D'/></w:rPr><w:t>a</w:t></w:r></w:p>", "<Hidden:a>")]
