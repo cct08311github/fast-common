@@ -212,3 +212,43 @@ fn a_cancelled_composition_leaves_nothing() {
     t.apply(vec![Composed::Committed("注".into())]);
     assert_eq!(drawn(&t), "a注");
 }
+
+// Same writer as the gallery, even on systems without Windows Imaging Component.
+#[path = "../examples/gallery/output.rs"]
+mod output;
+
+#[test]
+fn a_failed_write_keeps_the_previous_picture_and_other_files() {
+    use std::fs;
+    use std::io::{self, Write};
+
+    let folder = std::path::PathBuf::from(format!(".work/png-{}", std::process::id()));
+    fs::create_dir_all(".work").unwrap();
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("舊圖.png");
+    fs::write(&path, b"original").unwrap();
+    let other = folder.join(format!(".gallery-{}-0.tmp", std::process::id()));
+    fs::write(&other, b"busy").unwrap();
+
+    let failure = output::replace(&path, |file| {
+        file.write_all(b"partial")?;
+        assert_eq!(fs::read(&path)?, b"original");
+        Err(io::Error::other("write interrupted"))
+    });
+    assert_eq!(failure.unwrap_err().to_string(), "write interrupted");
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+
+    output::replace(&path, |file| file.write_all(b"complete")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"complete");
+    assert_eq!(fs::read(&other).unwrap(), b"busy");
+    let dir = folder.join("folder");
+    fs::create_dir(&dir).unwrap();
+    assert!(output::replace(&dir, |file| file.write_all(b"image")).is_err());
+    assert!(dir.is_dir());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 3);
+    fs::remove_dir(&dir).unwrap();
+    fs::remove_file(other).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(folder).unwrap();
+}

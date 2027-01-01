@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手，2027-01-01。[#19](https://github.com/cct08311github/fast-common/issues/19) 的修正若尚未合併，請先看 `codex/19-ime-result` 的檢查結果。
+**接力棒：** 可接手，2027-01-01。[#21](https://github.com/cct08311github/fast-common/issues/21) 的修正若尚未合併，請先看 `codex/21-gallery-png` 的檢查結果。
 
 **上一輪審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。工具固定前一個編號。
 
@@ -8,7 +8,9 @@
 
 ## 現況
 
-- [#19 登記](https://github.com/cct08311github/fast-common/issues/19#issuecomment-8272391878)。輸入法一次確認超過 64 KiB 的文字可完整讀回。長度改變時重讀一次，仍不完整或超過 16 MiB 就保留原內容並通知呼叫端。讀取失敗與取消組字分開處理。長文字、邊界、重讀與失敗案例已補測，見 [b838b79 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096692746)。獨立 Code Review 與安全檢查已完成，與主線整合後的結果以該票 PR 為準。全版 ai-review 一度中斷，這批經授權限時豁免未完成部分，未列為通過。
+- [#21 登記](https://github.com/cct08311github/fast-common/issues/21#issuecomment-8274019582)。畫廊的 `--png` 先在記憶體完成編碼，再將同目錄的暫存檔寫完並同步，最後取代指定圖片。寫入或取代失敗時保留原檔。若清理失敗可能留下暫存檔。中斷、重名與舊檔佔用已補測，見 [563cc09 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096463331)。獨立 Code Review 和安全檢查已完成，ai-review 經本批限時豁免，未列為通過。整合後結果以該票 PR 為準。
+
+- [#19 登記](https://github.com/cct08311github/fast-common/issues/19#issuecomment-8272391878)。輸入法一次確認超過 64 KiB 的文字可完整讀回。長度改變時重讀一次，仍不完整或超過 16 MiB 就保留原內容並通知呼叫端。讀取失敗與取消組字分開處理。長文字、邊界、重讀與失敗案例已補測，見 [b838b79 的八項檢查](https://github.com/cct08311github/fast-common/actions/runs/53096692746)。獨立 Code Review 與安全檢查已完成，[PR #23](https://github.com/cct08311github/fast-common/pull/23) 已合併至 `fed9ae7`。全版 ai-review 一度中斷，這批經授權限時豁免未完成部分，未列為通過。
 
 - [#20 登記](https://github.com/cct08311github/fast-common/issues/20#issuecomment-8272882110)。macOS 上 `273a6ec` 在日誌就緒後首次寫入多配置一次，原測試量到 14 次，預期 13 次。`d749e30` 在初始化時取得並釋放計數鎖，保留原測試和門檻。macOS 兩種組態的配置測試、獨立 Code Review、安全檢查、程式差異審查及 [八項 CI](https://github.com/cct08311github/fast-common/actions/runs/53088779696) 通過。[PR #22](https://github.com/cct08311github/fast-common/pull/22) 已合併至 `6e4eed0`。本批全版及最後差異 ai-review 未完成部分經限時豁免。這裡的 `f60e38a` 是上一輪供工具固定的版本，未含這次修正。換用的提交由本批修正整合後另行確認。
 
