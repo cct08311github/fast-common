@@ -485,6 +485,7 @@ fn any_order_of_messages_keeps_the_rules() {
                         ends += 1;
                         shown = false;
                     }
+                    Event::IncompleteResult => panic!("complete or absent results only: {at}"),
                 }
             }
             match finish {
@@ -516,10 +517,131 @@ fn any_order_of_messages_keeps_the_rules() {
 }
 
 #[test]
-fn failures_and_lengths_that_change() {
-    // Every call fails, as without a context.
+fn a_long_result_is_committed_in_full_before_the_next_composition() {
+    let edge = 32_768;
+    for (count, tail) in [(edge - 1, ""), (edge, ""), (edge + 1, ""), (edge - 1, "𠮷語"), (60_000, "。")] {
+        let text = "中".repeat(count) + tail;
+        let ime = Ime::new();
+        ime.start_message();
+        let events = send(&ime, RESULT | COMP, &text, "下");
+        assert_eq!(events, [committed(&text), Started, updated("下")], "{count}");
+        assert!(ime.composing());
+        assert_eq!(send(&ime, RESULT, "下一個", ""), [committed("下一個")]);
+        assert!(!ime.composing());
+    }
+}
+
+#[test]
+fn a_partial_result_never_replaces_a_selection() {
+    for (size, copied) in [(6, 2), (2, 6), (3, 3), (4, 3), (4, -2), (4, -1), (2, 0)] {
+        let ime = Ime::new();
+        ime.start_message();
+        let events = ime.composition(RESULT, |what, b| {
+            assert_eq!(what, RESULT);
+            if let Some(buffer) = b {
+                buffer.fill(7);
+                copied
+            } else {
+                size
+            }
+        });
+        assert_eq!(events, [Cancelled, Event::IncompleteResult], "{size} -> {copied}");
+        assert!(!ime.composing());
+    }
+}
+
+#[test]
+fn a_growing_result_is_read_again_even_if_only_the_bytes_that_fit_are_reported() {
+    let mut lengths = [2, 6].into_iter();
+    let raw = [b'a', 0, b'b', 0, b'c', 0];
+    let events = Ime::new().composition(RESULT, |what, b| {
+        assert_eq!(what, RESULT);
+        if let Some(buffer) = b {
+            let n = raw.len().min(buffer.len());
+            buffer[..n].copy_from_slice(&raw[..n]);
+            n as i32
+        } else {
+            lengths.next().unwrap()
+        }
+    });
+    assert_eq!(events, [committed("abc")]);
+    assert_eq!(lengths.next(), None);
+}
+
+#[test]
+fn the_result_limit_is_in_bytes_and_the_extra_unit_is_never_inserted() {
+    let events = Ime::new().composition(RESULT, |what, b| {
+        assert_eq!(what, RESULT);
+        if let Some(buffer) = b {
+            buffer[..RESULT_BYTES].fill(0x4e);
+        }
+        RESULT_BYTES as i32
+    });
+    let [Committed(text)] = events.as_slice() else { panic!("expected a whole result") };
+    assert_eq!(text.len(), RESULT_BYTES / 2 * 3);
+    assert!(text.chars().all(|c| c == '\u{4e4e}'));
+}
+
+#[test]
+fn a_second_length_change_ends_the_old_preview_and_leaves_the_new_one_in_place() {
     let ime = Ime::new();
-    assert_eq!(ime.composition(RESULT | COMP, |_, _| -2), []);
+    ime.start_message();
+    let mut lengths = [6, 2, 4, 6].into_iter();
+    let held = Held { comp: wide("下"), cursor: 1, ..Held::default() };
+    let events = ime.composition(RESULT | COMP, |what, b| match what {
+        RESULT => lengths.next().unwrap(),
+        _ => held.get(what, b),
+    });
+    assert_eq!(lengths.next(), None);
+    assert_eq!(events, [Cancelled, Event::IncompleteResult, Started, updated("下")]);
+    assert!(ime.composing());
+}
+
+#[test]
+fn a_result_error_before_or_during_a_retry_keeps_the_next_composition() {
+    for replies in [&[-2][..], &[6, 2, -2], &[6, 2, -1], &[6, 2, 0], &[6, 2, 2, -2]] {
+        let ime = Ime::new();
+        ime.start_message();
+        let mut calls = replies.iter();
+        let held = Held { comp: wide("下"), cursor: 1, ..Held::default() };
+        let events = ime.composition(RESULT | COMP, |what, b| match what {
+            RESULT => *calls.next().unwrap(),
+            _ => held.get(what, b),
+        });
+        assert_eq!(calls.next(), None);
+        assert_eq!(events, [Cancelled, Event::IncompleteResult, Started, updated("下")], "{replies:?}");
+        assert!(ime.composing());
+    }
+}
+
+#[test]
+fn an_impossible_result_is_reported_without_reading_or_losing_the_next_composition() {
+    for size in [RESULT_BYTES as i32 + 2, i32::MAX - 1, i32::MAX] {
+        let ime = Ime::new();
+        let held = Held { comp: wide("下"), cursor: 1, ..Held::default() };
+        let events = ime.composition(RESULT | COMP, |what, b| {
+            if what == RESULT {
+                assert!(b.is_none());
+                size
+            } else {
+                held.get(what, b)
+            }
+        });
+        assert_eq!(events, [Event::IncompleteResult, Started, updated("下")]);
+        assert!(ime.composing());
+    }
+}
+
+#[test]
+fn failures_and_lengths_that_change() {
+    // A general error differs from no data (also returned when the context is gone).
+    let ime = Ime::new();
+    assert_eq!(ime.composition(RESULT | COMP, |_, _| -2), [Event::IncompleteResult]);
+    for absent in [-1, 0] {
+        assert_eq!(ime.composition(RESULT | COMP, |_, _| absent), []);
+        ime.start_message();
+        assert_eq!(ime.composition(RESULT, |_, _| absent), [Cancelled]);
+    }
     ime.start_message();
     assert_eq!(ime.composition(COMP, |_, _| -1), [Cancelled]);
     // Lengths the two calls answer with, and what is kept of a content of sevens.

@@ -272,6 +272,8 @@ impl Log {
             // Room for all of it now: `error` is also called when no memory is left.
             counts: Mutex::new(Counts { seen: Vec::with_capacity(MOST_COUNTED), others: 0, noted }),
         };
+        // Some platforms allocate the mutex on its first lock. Do that before errors can be reported.
+        drop(log.counts.lock().unwrap_or_else(PoisonError::into_inner));
         Ok(log.begin())
     }
 
