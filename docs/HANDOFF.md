@@ -1,6 +1,6 @@
 # fast-common 交接
 
-**接力棒：** 可接手，2026-12-30，從 `main` 開新分支。
+**接力棒：** 進行中，Codex，2027-01-01 12:18 +08:00。[#20 登記](https://github.com/cct08311github/fast-common/issues/20#issuecomment-8272882110) 從 `main` 的 `273a6ec` 開出 `codex/20-log-ready`，修正日誌就緒後首次寫入的額外配置，維持測試與門檻不變。
 
 **審完定案、給各工具用的提交是 `f60e38acaaefc259b5db16d2c0125065ba5cc706`**，已用 merge commit `46eab4b660a1811c7ee37d4db3d594a159648bac` 併入 `main`（[PR 16](https://github.com/cct08311github/fast-common/pull/16)），內容完全相同（`git diff` 核對過）。工具固定前一個編號。
 
